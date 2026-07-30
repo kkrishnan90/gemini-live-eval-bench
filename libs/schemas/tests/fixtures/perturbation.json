@@ -1,0 +1,9 @@
+{
+  "id": "combined-cafe-telephony",
+  "accent": "en-IN-Chirp3-HD-Aoede",
+  "noise": {"bed": "cafe", "snr_db": 10.0},
+  "degradation": {"mulaw_8k": true, "drop_pct": 1.0, "jitter_ms": 40.0},
+  "behavior": "persona-impatient-terse",
+  "barge_in": {"prob": 0.3, "min_frac": 0.2, "max_frac": 0.8},
+  "seed": 1234
+}

@@ -1,0 +1,14 @@
+{"timestamp_ms": 100, "type": "output_transcription", "text": "Hello, ", "finished": false}
+{"timestamp_ms": 200, "type": "output_transcription", "text": "how can I help?", "finished": true}
+{"timestamp_ms": 2600, "type": "input_transcription", "text": "I want to check", "finished": false}
+{"timestamp_ms": 3900, "type": "input_transcription", "text": " my booking.", "finished": true}
+{"timestamp_ms": 4300, "type": "tool_call", "tool_name": "lookup_booking", "tool_call_id": "c1", "arguments": {"ref": "AB12"}}
+{"timestamp_ms": 4400, "type": "output_transcription", "text": "Your booking ", "finished": false}
+{"timestamp_ms": 4600, "type": "tool_response", "tool_name": "lookup_booking", "tool_call_id": "c1", "response": {"status": "found"}}
+{"timestamp_ms": 4700, "type": "output_transcription", "text": "is confirmed for Friday.", "finished": true}
+{"timestamp_ms": 8600, "type": "input_transcription", "text": "And what time does it leave?", "finished": true}
+{"timestamp_ms": 10000, "type": "output_transcription", "text": "It departs at 9 am", "finished": false}
+{"timestamp_ms": 12100, "type": "output_transcription", "text": " sharp.", "finished": true}
+{"timestamp_ms": 12500, "type": "input_transcription", "text": "Actually make it ten a m.", "finished": true}
+{"timestamp_ms": 13900, "type": "output_transcription", "text": "Sure, changed to 10 am. Goodbye.", "finished": true}
+{"timestamp_ms": 16100, "type": "usage_metadata", "usage": {"total_tokens": 1234}}

@@ -1,0 +1,519 @@
+"""Fully-faked end-to-end trial (task 4.4 — the Phase 4 local exit proof).
+
+Drives ``TrialWorker.run`` on a VirtualClock with every network surface
+faked: a scripted FakeLiveClient for the agent leg (3 audio turns + tool
+calls matching ``scenario_simple_rebook``), a scripted brain client
+(exercising the mechanical goodbye-then-end_call path), and a deterministic
+sine-PCM TTS adapter. Asserts the full §7.1 sequence produced the complete
+§7.5 artifact bundle with a Task Completion score of 1 — plus a negative
+trial where the agent never speaks and the worker times out.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, VirtualClock
+from eval_mocks.airline import AIRLINE_IGNORE_FIELDS, airline_toolset, scenario_simple_rebook
+from eval_schemas import AgentConfig, Persona
+from trial_worker import TrialSpec, TrialWorker
+from trial_worker.fakes import (
+    FakeFunctionCall,
+    FakeLiveClient,
+    FakeLiveSession,
+    FakeServerMessage,
+    FakeSetupComplete,
+    FakeToolCall,
+    FakeUsageMetadata,
+    audio_msg,
+    generation_complete_msg,
+    output_transcription_msg,
+    turn_complete_msg,
+)
+
+TTS_UTTERANCE_MS = 500.0
+AGENT_UTTERANCE_MS = 800.0
+
+# ------------------------------------------------------------------ helpers
+
+
+def sine_pcm(duration_ms: float, rate: int, freq: float = 440.0, amp: float = 0.3) -> bytes:
+    n = int(rate * duration_ms / 1000)
+    t = np.arange(n) / rate
+    return (np.sin(2 * np.pi * freq * t) * amp * 32767).astype("<i2").tobytes()
+
+
+async def drive_to_completion(coro: Any, clock: VirtualClock, step_ms: float = 20.0) -> Any:
+    """Run ``coro`` while advancing the virtual clock in small steps."""
+    task = asyncio.ensure_future(coro)
+    for _ in range(20_000):
+        for _ in range(30):  # settle: let woken tasks run to their next await
+            await asyncio.sleep(0)
+        if task.done():
+            return task.result()
+        clock.advance(step_ms)
+    task.cancel()
+    raise AssertionError("worker did not complete while driving the clock")
+
+
+def wav_duration_ms(path: Path) -> float:
+    with wave.open(str(path)) as w:
+        return w.getnframes() / w.getframerate() * 1000.0
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+# ---------------------------------------------------------------- brain fake
+
+
+def brain_response(text: str | None = None, end_call_reason: str | None = None) -> Any:
+    parts: list[Any] = []
+    if text is not None:
+        parts.append(SimpleNamespace(text=text, function_call=None))
+    if end_call_reason is not None:
+        parts.append(
+            SimpleNamespace(
+                text=None,
+                function_call=SimpleNamespace(name="end_call", args={"reason": end_call_reason}),
+            )
+        )
+    return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+
+
+class FakeBrainClient:
+    """Scripted ``client.aio.models.generate_content`` stand-in."""
+
+    def __init__(self, responses: list[Any], *, repeat_last: bool = False) -> None:
+        self._responses = list(responses)
+        self._repeat_last = repeat_last
+        self.calls: list[list[dict[str, Any]]] = []
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._generate))
+
+    async def _generate(self, *, model: str, contents: Any, config: Any) -> Any:
+        self.calls.append(list(contents))
+        assert self._responses, "FakeBrainClient script exhausted"
+        if self._repeat_last and len(self._responses) == 1:
+            return self._responses[0]
+        return self._responses.pop(0)
+
+
+class FakeTtsAdapter:
+    """Deterministic sine-PCM synthesis; no network, fixed duration per turn."""
+
+    def __init__(self, duration_ms: float = TTS_UTTERANCE_MS) -> None:
+        self.duration_ms = duration_ms
+        self.synthesized: list[str] = []
+
+    async def synthesize(self, text: str, profile: Any) -> bytes:
+        self.synthesized.append(text)
+        return sine_pcm(self.duration_ms, SAMPLE_RATE_USER)
+
+
+class SilentSession(FakeLiveSession):
+    """Agent leg session whose receive() never yields (agent never responds)."""
+
+    def __init__(self) -> None:
+        super().__init__(turns=[])
+
+    async def receive(self):
+        await asyncio.Event().wait()
+        yield  # pragma: no cover - never reached
+
+
+# ---------------------------------------------------------------- the script
+
+
+def usage_msg() -> FakeServerMessage:
+    return FakeServerMessage(
+        usage_metadata=FakeUsageMetadata(
+            total_token_count=100, prompt_token_count=60, response_token_count=40
+        )
+    )
+
+
+def scripted_airline_session() -> FakeLiveSession:
+    """Three agent audio turns + the simple-rebook tool calls (§7.1 order).
+
+    Model turn 1: greeting/question. Turns 2a/2b: tool-call-only turns
+    (verify_identity, then rebook_flight + send_confirmation after the tool
+    responses). Turn 2c: spoken confirmation. Turn 3: goodbye.
+    """
+    pcm = sine_pcm(AGENT_UTTERANCE_MS, SAMPLE_RATE_AGENT, freq=330.0)
+    turn1 = [
+        FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-1")),
+        audio_msg(pcm),
+        output_transcription_msg(
+            "Sure, I can help with that. Can I get your confirmation code and last name?",
+            finished=True,
+        ),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    turn2a = [
+        FakeServerMessage(
+            tool_call=FakeToolCall(
+                function_calls=[
+                    FakeFunctionCall(
+                        name="verify_identity",
+                        id="fc-1",
+                        args={"confirmation_code": "QF7HK2", "last_name": "Nakamura"},
+                    )
+                ]
+            )
+        ),
+    ]
+    turn2b = [
+        FakeServerMessage(
+            tool_call=FakeToolCall(
+                function_calls=[
+                    FakeFunctionCall(
+                        name="rebook_flight",
+                        id="fc-2",
+                        args={"confirmation_code": "QF7HK2", "new_flight_id": "FL200"},
+                    ),
+                    FakeFunctionCall(
+                        name="send_confirmation",
+                        id="fc-3",
+                        args={"confirmation_code": "QF7HK2"},
+                    ),
+                ]
+            )
+        ),
+    ]
+    turn2c = [
+        audio_msg(pcm),
+        output_transcription_msg(
+            "You're verified and rebooked on flight FL200 at 15:40; "
+            "a confirmation email is on its way.",
+            finished=True,
+        ),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    turn3 = [
+        audio_msg(pcm),
+        output_transcription_msg("You're welcome. Goodbye!", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    return FakeLiveSession(turns=[turn1, turn2a, turn2b, turn2c, turn3])
+
+
+def make_spec(tmp_path: Path, **overrides: Any) -> TrialSpec:
+    defaults: dict[str, Any] = dict(
+        trial_id="trial-001",
+        scenario=scenario_simple_rebook(),
+        agent_config=AgentConfig(
+            config_id="cfg-1",
+            system_instruction="You are a helpful airline support voice agent.",
+        ),
+        artifacts_dir=tmp_path / "trial-001",
+        persona=Persona(persona_id="persona-standard"),
+        seed=7,
+    )
+    defaults.update(overrides)
+    return TrialSpec(**defaults)
+
+
+# -------------------------------------------------------------------- happy path
+
+
+@pytest.fixture
+def happy_brain() -> FakeBrainClient:
+    return FakeBrainClient(
+        [
+            brain_response("Hi, I need to rebook my booking QF7HK2 from FL100 to FL200 please."),
+            brain_response("Sure. The code is Q F 7 H K 2, and my last name is Nakamura."),
+            # Text + end_call in one response -> mechanical goodbye path: the
+            # goodbye is spoken this turn; the hangup fires on the NEXT turn
+            # without consulting the model again.
+            brain_response("That's perfect, thank you so much. Goodbye!", "goal_resolved"),
+        ]
+    )
+
+
+async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainClient) -> None:
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    live_client = FakeLiveClient(sessions=[session])
+    tts = FakeTtsAdapter()
+    spec = make_spec(tmp_path)
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    # end reason + task completion against the scenario ground truth
+    assert result.end_reason == "goal_resolved"
+    assert result.task_completion == 1
+    assert result.resumed is False
+    assert result.trial_id == "trial-001"
+
+    # full §7.5 artifact bundle on disk, all nonzero
+    d = spec.artifacts_dir
+    for name in (
+        "user.wav",
+        "agent.wav",
+        "bus_events.jsonl",
+        "audit_log.jsonl",
+        "manifest.json",
+        "final_db.json",
+        "completion.json",
+        "trial_result.json",
+    ):
+        assert (d / name).exists(), f"missing artifact {name}"
+        assert (d / name).stat().st_size > 0, f"empty artifact {name}"
+    assert sorted(Path(p).name for p in result.artifacts.values()) == sorted(
+        [
+            "user.wav",
+            "agent.wav",
+            "bus_events.jsonl",
+            "audit_log.jsonl",
+            "manifest.json",
+            "final_db.json",
+            "completion.json",
+            "trial_result.json",
+        ]
+    )
+
+    # user WAV holds the 3 TTS utterances PLUS keeper silence between them
+    # (continuous uplink keeps the channel timeline-aligned with the bus).
+    assert len(tts.synthesized) == 3
+    assert wav_duration_ms(d / "user.wav") >= 3 * TTS_UTTERANCE_MS - 5
+
+    # agent WAV: three clean utterances, recorded as played, no flush markers
+    assert abs(wav_duration_ms(d / "agent.wav") - 3 * AGENT_UTTERANCE_MS) < 5
+    manifest = json.loads((d / "manifest.json").read_text())
+    assert manifest["channels"]["agent"]["markers"] == []
+
+    # bus events: monotone timestamps on the single clock, intended user text
+    events = read_jsonl(d / "bus_events.jsonl")
+    stamps = [e["timestamp_ms"] for e in events]
+    assert stamps == sorted(stamps)
+    user_speech = [e for e in events if e["type"] == "user_speech"]
+    assert [e["text"] for e in user_speech] == tts.synthesized
+    assert sum(1 for e in events if e["type"] == "agent_speech_end") == 3
+    assert sum(1 for e in events if e["type"] == "user_speech_start") == 3
+
+    # audit log: tool_call rows for the three executed tools + usage rows
+    audit = read_jsonl(d / "audit_log.jsonl")
+    tool_calls = [e for e in audit if e["type"] == "tool_call"]
+    assert [e["tool_name"] for e in tool_calls] == [
+        "verify_identity",
+        "rebook_flight",
+        "send_confirmation",
+    ]
+    assert sum(1 for e in audit if e["type"] == "tool_response") == 3
+    assert sum(1 for e in audit if e["type"] == "usage_metadata") == 3
+
+    # executor classification: all three calls valid
+    assert result.tool_validity["counts"]["valid"] == 3
+    assert result.tool_validity["total"] == 3
+    assert result.tool_validity["valid_ratio"] == 1.0
+
+    # usage summed from the persisted usage_metadata rows
+    assert result.usage == {
+        "input_tokens": 180,
+        "output_tokens": 120,
+        "total_tokens": 300,
+        "usage_rows": 3,
+    }
+
+    # final DB + completion report agree with the score
+    final_db = json.loads((d / "final_db.json").read_text())
+    assert final_db["bookings"]["QF7HK2"]["flight_id"] == "FL200"
+    assert final_db["bookings"]["QF7HK2"]["confirmation_sent"] is True
+    completion = json.loads((d / "completion.json").read_text())
+    assert completion["score"] == 1
+    assert completion["diffs"] == []
+
+    # the whole scripted session was consumed and the brain saw the agent text
+    assert session.turns_remaining == 0
+    assert "confirmation code" in happy_brain.calls[1][-1]["parts"][0]["text"]
+
+
+# ------------------------------------------------------------------- timeout
+
+
+async def test_silent_agent_times_out(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    live_client = FakeLiveClient(sessions=[SilentSession()])
+    brain = FakeBrainClient([brain_response("Hello? Is anyone there?")], repeat_last=True)
+    spec = make_spec(tmp_path, trial_id="trial-002", max_duration_ms=45_000.0)
+    spec.artifacts_dir = tmp_path / "trial-002"
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    assert result.end_reason == "timeout"
+    assert result.task_completion == 0  # DB untouched != rebooked ground truth
+    assert result.tool_validity["total"] == 0
+    assert clock.now_ms() >= 45_000.0
+
+    d = spec.artifacts_dir
+    # artifacts still finalized: empty agent channel, user channel has audio
+    assert wav_duration_ms(d / "agent.wav") == 0
+    assert wav_duration_ms(d / "user.wav") > 0
+    completion = json.loads((d / "completion.json").read_text())
+    assert completion["score"] == 0
+    audit = read_jsonl(d / "audit_log.jsonl")
+    assert not [e for e in audit if e["type"] == "tool_call"]
+    events = read_jsonl(d / "bus_events.jsonl")
+    stamps = [e["timestamp_ms"] for e in events]
+    assert stamps == sorted(stamps)
+    assert not [e for e in events if e["type"] == "agent_speech_start"]
+
+
+async def test_uplink_never_goes_silent_between_utterances(
+    tmp_path: Path, happy_brain: FakeBrainClient
+) -> None:
+    """Gemini server VAD needs an unbroken uplink stream: after each paced
+    utterance the worker must keep streaming silence frames until the next
+    one (root cause of the empty first live trial — a stopped stream means
+    end-of-speech is never detected and the model never replies)."""
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    live_client = FakeLiveClient(sessions=[session])
+    spec = make_spec(tmp_path)
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+
+    audio_chunks = [k["audio"].data for k in session.realtime_inputs if "audio" in k]
+    assert audio_chunks, "no audio ever sent uphill"
+    zero_chunks = [c for c in audio_chunks if set(c) == {0}]
+    # Silence keeper frames must be present (waits between utterances), and
+    # real utterance frames too.
+    assert zero_chunks, "no silence frames sent between utterances (keeper missing)"
+    assert any(set(c) != {0} for c in audio_chunks), "no utterance frames sent"
+
+
+async def test_reply_prefetched_while_agent_tail_plays(
+    tmp_path: Path, happy_brain: FakeBrainClient
+) -> None:
+    """The caller's brain+TTS run under the tail of agent playback: once a
+    turn is fully generated (drain done), the next utterance is prepared
+    concurrently, so the audible gap is the persona pause — not brain+TTS
+    latency. Synthesis of reply N+1 must START before the agent's Nth
+    utterance finishes PLAYING."""
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    live_client = FakeLiveClient(sessions=[session])
+
+    class StampingTts(FakeTtsAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stamps: list[float] = []
+
+        async def synthesize(self, text: str, profile: Any) -> bytes:
+            self.stamps.append(clock.now_ms())
+            return await super().synthesize(text, profile)
+
+    tts = StampingTts()
+    spec = make_spec(tmp_path)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    agent_ends = [e["timestamp_ms"] for e in events if e["type"] == "agent_speech_end"]
+    # replies 2 and 3 answer agent turns 1 and 2; each must be synthesized
+    # strictly before the corresponding agent playback ends.
+    assert len(tts.stamps) == 3
+    assert tts.stamps[1] < agent_ends[0]
+    assert tts.stamps[2] < agent_ends[1]
+
+
+async def test_streaming_adapter_paces_via_stream(
+    tmp_path: Path, happy_brain: FakeBrainClient
+) -> None:
+    """Adapters exposing synthesize_stream take the streamed path: the trial
+    completes normally and user_speech_start events carry streamed=true."""
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    live_client = FakeLiveClient(sessions=[session])
+
+    class StreamingTts(FakeTtsAdapter):
+        async def synthesize_stream(self, text: str, profile: Any):
+            self.synthesized.append(text)
+            pcm = sine_pcm(self.duration_ms, SAMPLE_RATE_USER)
+            third = len(pcm) // 3 // 2 * 2
+            for block in (pcm[:third], pcm[third : 2 * third], pcm[2 * third :]):
+                yield block
+
+    tts = StreamingTts()
+    spec = make_spec(tmp_path)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    assert result.task_completion == 1
+    assert len(tts.synthesized) == 3
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    ends = [e for e in events if e["type"] == "user_speech_end"]
+    assert len(starts) == 3 and all(e.get("streamed") is True for e in starts)
+    assert all(e["underrun_ms"] == 0.0 for e in ends)
+    # full audio reached the model: sent_ms per turn == synthesized duration
+    for e in ends:
+        assert e["sent_ms"] == pytest.approx(TTS_UTTERANCE_MS, abs=25)

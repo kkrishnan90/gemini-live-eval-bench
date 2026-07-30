@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars and adjust if needed. Defaults already match the
+# Live Eval Bench conventions; this file exists so overrides are explicit.
+project_id = "account-pocs"
+region     = "us-central1"
+prefix     = "gemini-live-eval"
+
+# --- Monitoring (created by default; email empty = no notification channel) ---
+# notification_email = "eval-oncall@example.com"
+
+# --- Phase 12 runtime: keep false until images exist in Artifact Registry ---
+# enable_services            = true
+# image_tag                  = "v0.1.0"
+# orchestrator_min_instances = 1 # set 0 between runs to save cost
+
+# --- LB + IAP: requires enable_services AND the manual OAuth consent screen
+#     (see infra/README.md / docs/runbook.md) ---
+# enable_lb           = true
+# lb_domain           = "evalbench.example.com"
+# iap_allowed_members = ["group:eval-team@example.com"]

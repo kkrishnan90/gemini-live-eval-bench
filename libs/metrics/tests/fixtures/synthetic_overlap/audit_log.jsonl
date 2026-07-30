@@ -1,0 +1,6 @@
+{"timestamp_ms": 100, "type": "output_transcription", "turn": 0, "text": "Hello, how can I help you today?"}
+{"timestamp_ms": 300, "type": "output_transcription", "turn": 0, "finished": true}
+{"timestamp_ms": 5000, "type": "tool_call", "turn": 1, "tool_name": "lookup_booking", "tool_call_id": "tc-1", "arguments": {"code": "ABC123"}}
+{"timestamp_ms": 5200, "type": "tool_response", "turn": 1, "tool_name": "lookup_booking", "tool_call_id": "tc-1", "response": {"status": "found"}}
+{"timestamp_ms": 6500, "type": "output_transcription", "turn": 1, "text": "I found your booking."}
+{"timestamp_ms": 6600, "type": "output_transcription", "turn": 1, "finished": true}

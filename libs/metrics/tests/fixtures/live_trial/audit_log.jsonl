@@ -1,0 +1,40 @@
+{"timestamp_ms":24044.356483995216,"type":"input_transcription","turn":0,"text":"Hello. My name is Kenji Nakamura. I have a booking under the confirmation code QF7HK2, and I'd like to change my flight to a later one today, if possible.","finished":true,"payload":{}}
+{"timestamp_ms":24232.206518994644,"type":"tool_call","turn":0,"tool_name":"verify_identity","tool_call_id":"819596ef-a7f1-4e5b-b9cb-ec393711b7ae","arguments":{"last_name":"Nakamura","confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":24232.782691004104,"type":"tool_response","turn":0,"tool_name":"verify_identity","tool_call_id":"819596ef-a7f1-4e5b-b9cb-ec393711b7ae","response":{"verified":true,"auth_tier":1},"payload":{}}
+{"timestamp_ms":24233.09183200763,"type":"output_transcription","turn":0,"finished":true,"payload":{}}
+{"timestamp_ms":24233.429257001262,"type":"usage_metadata","turn":0,"usage":{"prompt_token_count":647,"response_token_count":55,"total_token_count":702,"prompt_tokens_details":[{"modality":"AUDIO","token_count":362},{"modality":"TEXT","token_count":285}],"response_tokens_details":[{"modality":"TEXT","token_count":55}]},"payload":{}}
+{"timestamp_ms":24240.174841004773,"type":"session_resumption","turn":1,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":1153},"payload":{}}
+{"timestamp_ms":24882.31714599533,"type":"output_transcription","turn":1,"text":"Thank you,","payload":{}}
+{"timestamp_ms":25221.79641800176,"type":"output_transcription","turn":1,"text":" Mr.","payload":{}}
+{"timestamp_ms":25298.657274994184,"type":"output_transcription","turn":1,"text":" Nakamura.","payload":{}}
+{"timestamp_ms":25497.206314001232,"type":"output_transcription","turn":1,"text":" I've","payload":{}}
+{"timestamp_ms":25615.578651006217,"type":"output_transcription","turn":1,"text":" verified","payload":{}}
+{"timestamp_ms":25816.961409000214,"type":"output_transcription","turn":1,"text":" your identity","payload":{}}
+{"timestamp_ms":26033.970848002355,"type":"output_transcription","turn":1,"text":" and","payload":{}}
+{"timestamp_ms":26198.029481995036,"type":"output_transcription","turn":1,"text":" the confirmation","payload":{}}
+{"timestamp_ms":26417.938255995978,"type":"output_transcription","turn":1,"text":" code","payload":{}}
+{"timestamp_ms":26479.405033998773,"type":"output_transcription","turn":1,"text":" is","payload":{}}
+{"timestamp_ms":26588.978187995963,"type":"output_transcription","turn":1,"text":" Q","payload":{}}
+{"timestamp_ms":26691.6748789954,"type":"output_transcription","turn":1,"text":" F","payload":{}}
+{"timestamp_ms":26859.484654007247,"type":"output_transcription","turn":1,"text":" 7","payload":{}}
+{"timestamp_ms":27075.675536005292,"type":"output_transcription","turn":1,"text":" H","payload":{}}
+{"timestamp_ms":27191.995404005866,"type":"output_transcription","turn":1,"text":" K","payload":{}}
+{"timestamp_ms":27295.730496000033,"type":"output_transcription","turn":1,"text":" 2.","payload":{}}
+{"timestamp_ms":27419.5162649994,"type":"output_transcription","turn":1,"text":" How can","payload":{}}
+{"timestamp_ms":27589.031688999967,"type":"output_transcription","turn":1,"text":" I help","payload":{}}
+{"timestamp_ms":27649.55841000483,"type":"output_transcription","turn":1,"text":" you today?","payload":{}}
+{"timestamp_ms":27820.13812099467,"type":"output_transcription","turn":1,"finished":true,"payload":{}}
+{"timestamp_ms":27827.70146400435,"type":"usage_metadata","turn":1,"usage":{"prompt_token_count":677,"response_token_count":255,"total_token_count":932,"prompt_tokens_details":[{"modality":"TEXT","token_count":315},{"modality":"AUDIO","token_count":362}],"response_tokens_details":[{"modality":"AUDIO","token_count":221},{"modality":"TEXT","token_count":34}]},"payload":{}}
+{"timestamp_ms":58695.3493750043,"type":"session_resumption","turn":2,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":1187},"payload":{}}
+{"timestamp_ms":59596.65656799916,"type":"input_transcription","turn":2,"text":"I am currently booked on flight FL100 and I would like to change my booking to the 15:40 flight which is FL200. Could you help me with that and send an email confirmation once it's done?","finished":true,"payload":{}}
+{"timestamp_ms":59637.46198300214,"type":"tool_call","turn":2,"tool_name":"rebook_flight","tool_call_id":"b95a4551-6af0-4e7c-a2b0-440995f11941","arguments":{"confirmation_code":"QF7HK2","new_flight_id":"FL200"},"payload":{}}
+{"timestamp_ms":59637.88733800175,"type":"tool_response","turn":2,"tool_name":"rebook_flight","tool_call_id":"b95a4551-6af0-4e7c-a2b0-440995f11941","response":{"rebooked":true,"booking":{"passenger":"Kenji Nakamura","last_name":"Nakamura","flight_id":"FL200","status":"rebooked","updated_at":"2026-01-01T00:00:00Z"}},"payload":{}}
+{"timestamp_ms":59638.03505900432,"type":"output_transcription","turn":2,"finished":true,"payload":{}}
+{"timestamp_ms":59638.46869999543,"type":"usage_metadata","turn":2,"usage":{"prompt_token_count":1370,"response_token_count":71,"total_token_count":1441,"prompt_tokens_details":[{"modality":"AUDIO","token_count":969},{"modality":"TEXT","token_count":401}],"response_tokens_details":[{"modality":"TEXT","token_count":71}]},"payload":{}}
+{"timestamp_ms":59643.81906299968,"type":"session_resumption","turn":3,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":2892},"payload":{}}
+{"timestamp_ms":60053.18466399331,"type":"tool_call","turn":3,"tool_name":"send_confirmation","tool_call_id":"55ffd369-9cef-423c-8bc3-b7c999f357b2","arguments":{"confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":60053.60066000139,"type":"tool_response","turn":3,"tool_name":"send_confirmation","tool_call_id":"55ffd369-9cef-423c-8bc3-b7c999f357b2","response":{"sent":true},"payload":{}}
+{"timestamp_ms":60054.02194100316,"type":"output_transcription","turn":3,"finished":true,"payload":{}}
+{"timestamp_ms":60054.624800002784,"type":"usage_metadata","turn":3,"usage":{"prompt_token_count":1448,"response_token_count":10,"total_token_count":1458,"prompt_tokens_details":[{"modality":"AUDIO","token_count":969},{"modality":"TEXT","token_count":479}],"response_tokens_details":[{"modality":"TEXT","token_count":10}]},"payload":{}}
+{"timestamp_ms":60060.848986002384,"type":"session_resumption","turn":4,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":2921},"payload":{}}
+{"timestamp_ms":60790.1662170043,"type":"output_transcription","turn":4,"text":"Your flight","payload":{}}

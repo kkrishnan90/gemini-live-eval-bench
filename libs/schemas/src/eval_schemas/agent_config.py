@@ -1,0 +1,69 @@
+"""Agent configuration and the §4.3 onboarding input contract."""
+
+from typing import Any, Literal
+
+from pydantic import Field
+
+from ._base import StrictModel
+
+VadSensitivity = Literal["LOW", "MEDIUM", "HIGH"]
+
+
+class VadSettings(StrictModel):
+    """Voice-activity-detection settings passed to Live connect."""
+
+    start_sensitivity: VadSensitivity = "LOW"
+    end_sensitivity: VadSensitivity = "LOW"
+    prefix_padding_ms: int | None = None
+    silence_duration_ms: int | None = None
+
+
+class ToolDef(StrictModel):
+    """Function declaration exposed to the Live agent."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any] = Field(default_factory=dict)  # JSON schema
+
+
+class AgentConfig(StrictModel):
+    """One agent configuration under test (an A/B arm)."""
+
+    config_id: str
+    system_instruction: str
+    voice: str = "Kore"
+    language: str = "en-US"
+    vad: VadSettings = Field(default_factory=VadSettings)
+    affective: bool = False
+    proactivity: bool = False
+    temperature: float | None = None
+    seed: int | None = None
+    tools: list[ToolDef] = Field(default_factory=list)
+
+
+# --- §4.3 input contract (what the onboarding wizard produces) ---------------
+
+
+class EntityTypeDef(StrictModel):
+    """Entity type declared in the use case (name + pattern + spoken style)."""
+
+    name: str
+    pattern: str | None = None
+    spoken_style: str | None = None
+
+
+class UseCaseSpec(StrictModel):
+    """The ``use_case`` block of the onboarding contract."""
+
+    name: str
+    overview: str
+    resolution_definition: str | None = None
+    policies: list[str] = Field(default_factory=list)
+    entity_types: list[EntityTypeDef] = Field(default_factory=list)
+
+
+class UseCase(StrictModel):
+    """Top-level §4.3 input contract: use case + agent configs."""
+
+    use_case: UseCaseSpec
+    agent_configs: list[AgentConfig] = Field(default_factory=list)

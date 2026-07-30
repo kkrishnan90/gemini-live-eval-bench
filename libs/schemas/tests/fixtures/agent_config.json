@@ -1,0 +1,30 @@
+{
+  "config_id": "baseline-v1",
+  "system_instruction": "You are an airline customer service agent. Verify identity before any account change.",
+  "voice": "Kore",
+  "language": "en-US",
+  "vad": {
+    "start_sensitivity": "LOW",
+    "end_sensitivity": "MEDIUM",
+    "prefix_padding_ms": 300,
+    "silence_duration_ms": 800
+  },
+  "affective": false,
+  "proactivity": true,
+  "temperature": 0.7,
+  "seed": 42,
+  "tools": [
+    {
+      "name": "manage_booking",
+      "description": "Look up or modify a booking. The action enum encodes the operation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type": "string", "enum": ["lookup", "rebook", "add_bag"]},
+          "confirmation_code": {"type": "string"}
+        },
+        "required": ["action", "confirmation_code"]
+      }
+    }
+  ]
+}

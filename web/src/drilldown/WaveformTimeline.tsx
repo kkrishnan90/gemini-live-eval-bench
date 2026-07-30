@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { WavSlice } from '../lib/align'
+import { fmtMs } from '../lib/format'
+import type { TimelineModel } from '../lib/timeline'
+
+const LANE_H = 96
+const RULER_H = 26
+const TOTAL_H = LANE_H * 2 + RULER_H
+
+interface Props {
+  model: TimelineModel
+  userBuffer: AudioBuffer | null
+  agentBuffer: AudioBuffer | null
+  /** Bus-time placement of user.wav content — same slices the Transport
+   *  schedules, so the painted lane matches the audible position exactly. */
+  userSlices: WavSlice[]
+  playheadMs: number
+  onSeek: (busMs: number) => void
+  dark: boolean
+}
+
+/** Max-abs peaks for a ms range of an AudioBuffer, one value per pixel bucket. */
+function peaksForRange(
+  buffer: AudioBuffer,
+  startMs: number,
+  endMs: number,
+  buckets: number,
+): Float32Array {
+  const data = buffer.getChannelData(0)
+  const s0 = Math.max(0, Math.floor((startMs / 1000) * buffer.sampleRate))
+  const s1 = Math.min(data.length, Math.ceil((endMs / 1000) * buffer.sampleRate))
+  const out = new Float32Array(buckets)
+  const span = Math.max(1, s1 - s0)
+  for (let b = 0; b < buckets; b++) {
+    const from = s0 + Math.floor((b / buckets) * span)
+    const to = s0 + Math.floor(((b + 1) / buckets) * span)
+    let peak = 0
+    for (let i = from; i < to; i += 4) {
+      const v = Math.abs(data[i] ?? 0)
+      if (v > peak) peak = v
+    }
+    out[b] = peak
+  }
+  return out
+}
+
+function drawLane(
+  g: CanvasRenderingContext2D,
+  peaks: Float32Array,
+  x: number,
+  yMid: number,
+  color: string,
+) {
+  g.fillStyle = color
+  for (let i = 0; i < peaks.length; i++) {
+    const h = Math.max(1, (peaks[i] ?? 0) * (LANE_H / 2 - 6))
+    g.fillRect(x + i, yMid - h, 1, h * 2)
+  }
+}
+
+export function WaveformTimeline({
+  model,
+  userBuffer,
+  agentBuffer,
+  userSlices,
+  playheadMs,
+  onSeek,
+  dark,
+}: Props) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(960)
+  const [hoverMs, setHoverMs] = useState<number | null>(null)
+
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    setWidth(el.clientWidth)
+    return () => ro.disconnect()
+  }, [])
+
+  const pxPerMs = width / Math.max(1, model.durationMs)
+  const xOf = useCallback((ms: number) => ms * pxPerMs, [pxPerMs])
+
+  // Peaks are cached per (buffer, width); BOTH lanes are painted per slice so
+  // wav content lands at its true bus position (legacy user WAVs drift behind
+  // bus time — see lib/align.ts — and the agent WAV is an as-played concat).
+  const userSlicePeaks = useMemo(() => {
+    if (!userBuffer) return null
+    return userSlices.map((slice) => {
+      const px = Math.max(1, Math.round(slice.durationMs * pxPerMs))
+      return peaksForRange(userBuffer, slice.wavStartMs, slice.wavStartMs + slice.durationMs, px)
+    })
+  }, [userBuffer, userSlices, pxPerMs])
+  const agentSegmentPeaks = useMemo(() => {
+    if (!agentBuffer) return null
+    return model.agentSegments.map((seg) => {
+      const px = Math.max(1, Math.round((seg.busEndMs - seg.busStartMs) * pxPerMs))
+      return peaksForRange(agentBuffer, seg.wavStartMs, seg.wavStartMs + seg.durationMs, px)
+    })
+  }, [agentBuffer, model.agentSegments, pxPerMs])
+
+  const colors = useMemo(
+    () => ({
+      user: dark ? '#3987e5' : '#2a78d6',
+      agent: dark ? '#199e70' : '#1baf7a',
+      grid: dark ? '#2c2c2a' : '#e1e0d9',
+      ink: dark ? '#c3c2b7' : '#52514e',
+      unplayed: dark ? 'rgba(230,103,103,0.4)' : 'rgba(208,59,59,0.3)',
+      simBrain: dark ? 'rgba(144,133,233,0.5)' : 'rgba(74,58,167,0.35)',
+      playhead: dark ? '#ffffff' : '#0b0b0b',
+      surface: dark ? '#1a1a19' : '#fcfcfb',
+    }),
+    [dark],
+  )
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || width <= 0) return
+    const dpr = window.devicePixelRatio || 1
+    canvas.width = width * dpr
+    canvas.height = TOTAL_H * dpr
+    const g = canvas.getContext('2d')
+    if (!g) return
+    g.scale(dpr, dpr)
+    g.clearRect(0, 0, width, TOTAL_H)
+
+    const userMid = LANE_H / 2
+    const agentMid = LANE_H + RULER_H + LANE_H / 2
+
+    // No background boxes behind the waveforms: the marks themselves show
+    // speech extent; full-height tinted turn bands read as a dirty surface
+    // against the lane (and double-tint where hover/selection land).
+
+    // sim_brain spans: thin violet strip along the bottom of the user lane
+    for (const span of model.simBrain) {
+      const end = span.busEndMs ?? span.busStartMs + 200
+      g.fillStyle = colors.simBrain
+      g.fillRect(xOf(span.busStartMs), LANE_H - 4, Math.max(2, xOf(end) - xOf(span.busStartMs)), 3)
+    }
+
+    // ruler
+    g.fillStyle = colors.grid
+    g.fillRect(0, LANE_H, width, 1)
+    g.fillRect(0, LANE_H + RULER_H - 1, width, 1)
+    const tickEveryMs =
+      model.durationMs > 120_000 ? 15_000 : model.durationMs > 45_000 ? 10_000 : 5_000
+    g.fillStyle = colors.ink
+    g.font = '10px ui-monospace, monospace'
+    for (let t = 0; t <= model.durationMs; t += tickEveryMs) {
+      const x = xOf(t)
+      g.fillRect(x, LANE_H, 1, 5)
+      g.fillText(fmtMs(t), x + 3, LANE_H + 16)
+    }
+
+    // waveforms
+    if (userSlicePeaks) {
+      userSlices.forEach((slice, i) => {
+        const peaks = userSlicePeaks[i]
+        if (peaks) drawLane(g, peaks, xOf(slice.busStartMs), userMid, colors.user)
+      })
+    } else {
+      // fallback when audio couldn't decode: solid turn blocks
+      g.fillStyle = colors.user
+      for (const seg of model.userSegments)
+        g.fillRect(xOf(seg.busStartMs), userMid - 12, xOf(seg.busEndMs) - xOf(seg.busStartMs), 24)
+    }
+    if (agentSegmentPeaks) {
+      model.agentSegments.forEach((seg, i) => {
+        const peaks = agentSegmentPeaks[i]
+        if (peaks) drawLane(g, peaks, xOf(seg.busStartMs), agentMid, colors.agent)
+      })
+    } else {
+      g.fillStyle = colors.agent
+      for (const seg of model.agentSegments)
+        g.fillRect(xOf(seg.busStartMs), agentMid - 12, xOf(seg.busEndMs) - xOf(seg.busStartMs), 24)
+    }
+
+    // played-vs-unplayed shading on interrupted agent turns (§16 gotcha #1)
+    for (const seg of model.agentSegments) {
+      const intr = seg.interruption
+      if (!intr || intr.playedMs === null) continue
+      const cutX = xOf(seg.busStartMs + intr.playedMs)
+      const endX = xOf(seg.busEndMs)
+      g.fillStyle = colors.unplayed
+      g.fillRect(cutX, LANE_H + RULER_H, Math.max(2, endX - cutX), LANE_H)
+      g.strokeStyle = colors.unplayed
+      g.lineWidth = 1
+      for (let x = cutX; x < endX; x += 6) {
+        g.beginPath()
+        g.moveTo(x, LANE_H + RULER_H + LANE_H)
+        g.lineTo(Math.min(endX, x + 6), LANE_H + RULER_H)
+        g.stroke()
+      }
+    }
+
+    // playhead
+    const px = xOf(playheadMs)
+    g.fillStyle = colors.playhead
+    g.fillRect(px, 0, 1.5, TOTAL_H)
+    if (hoverMs !== null) {
+      g.fillStyle = colors.ink
+      g.globalAlpha = 0.5
+      g.fillRect(xOf(hoverMs), 0, 1, TOTAL_H)
+      g.globalAlpha = 1
+    }
+  }, [
+    model,
+    userSlices,
+    userSlicePeaks,
+    agentSegmentPeaks,
+    width,
+    playheadMs,
+    hoverMs,
+    colors,
+    xOf,
+  ])
+
+  const msFromEvent = (e: React.MouseEvent) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    if (!rect) return 0
+    return ((e.clientX - rect.left) / rect.width) * model.durationMs
+  }
+
+  return (
+    <div className="timeline-wrap" ref={wrapRef}>
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+        <span className="lane-label" style={{ color: colors.user }}>
+          ▲ user · 16 kHz · aligned to bus time
+        </span>
+        <span className="mono small muted">
+          {hoverMs !== null ? fmtMs(hoverMs) : fmtMs(playheadMs)}
+        </span>
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="timeline-canvas"
+        style={{ height: TOTAL_H }}
+        role="slider"
+        aria-label="Conversation timeline — click to seek"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(model.durationMs)}
+        aria-valuenow={Math.round(playheadMs)}
+        aria-valuetext={fmtMs(playheadMs)}
+        tabIndex={0}
+        onClick={(e) => onSeek(msFromEvent(e))}
+        onMouseMove={(e) => setHoverMs(msFromEvent(e))}
+        onMouseLeave={() => setHoverMs(null)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight') onSeek(Math.min(model.durationMs, playheadMs + 2000))
+          if (e.key === 'ArrowLeft') onSeek(Math.max(0, playheadMs - 2000))
+        }}
+      />
+      {/* marker overlay: tool calls + interruptions, positioned on the ruler */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: LANE_H + 22,
+          height: RULER_H,
+          pointerEvents: 'none',
+        }}
+      >
+        {model.toolMarkers.map((m, i) => (
+          <button
+            key={`tool-${i}`}
+            type="button"
+            title={`${m.kind} · ${m.name} @ ${fmtMs(m.busMs)}\n${JSON.stringify(m.payload)}`}
+            aria-label={`${m.kind} ${m.name} at ${fmtMs(m.busMs)}`}
+            onClick={() => onSeek(m.busMs)}
+            style={{
+              position: 'absolute',
+              left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+              top: 12,
+              width: 10,
+              height: 10,
+              transform: 'rotate(45deg)',
+              background:
+                m.kind === 'tool_call'
+                  ? 'var(--warning)'
+                  : m.kind === 'tool_response'
+                    ? 'var(--good)'
+                    : 'var(--critical)',
+              border: '1px solid var(--surface)',
+              padding: 0,
+              cursor: 'pointer',
+              pointerEvents: 'auto',
+            }}
+          />
+        ))}
+        {model.interruptions.map((m, i) => {
+          if (m.kind === 'caller_bargein') {
+            const detail = [
+              m.playedMs !== null ? `played ${fmtMs(m.playedMs)}` : null,
+              m.unplayedMs !== null ? `unheard ${fmtMs(m.unplayedMs)}` : null,
+            ]
+              .filter(Boolean)
+              .join(', ')
+            return (
+              <button
+                key={`intr-${i}`}
+                type="button"
+                title={`Caller barged in — agent audio cut at this point${detail ? ` (${detail})` : ''}`}
+                aria-label={`Caller barge-in at ${fmtMs(m.busMs)}`}
+                onClick={() => onSeek(m.busMs)}
+                style={{
+                  position: 'absolute',
+                  left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+                  top: 0,
+                  width: 0,
+                  height: 0,
+                  borderLeft: '5px solid transparent',
+                  borderRight: '5px solid transparent',
+                  borderTop: '9px solid var(--critical)',
+                  background: 'transparent',
+                  padding: 0,
+                  cursor: 'pointer',
+                  pointerEvents: 'auto',
+                }}
+              />
+            )
+          }
+          // model_yield: the Live API server heard the caller while the model
+          // was answering; the early answer was cancelled, nothing was cut
+          // from the played audio — hollow amber circle, not a red triangle.
+          return (
+            <button
+              key={`intr-${i}`}
+              type="button"
+              title="Model yielded — it was answering when it heard the caller still speaking; that early answer was cancelled and never played"
+              aria-label={`Model yielded at ${fmtMs(m.busMs)}`}
+              onClick={() => onSeek(m.busMs)}
+              style={{
+                position: 'absolute',
+                left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+                top: 0,
+                width: 9,
+                height: 9,
+                borderRadius: '50%',
+                border: '2px solid var(--warning)',
+                background: 'transparent',
+                padding: 0,
+                cursor: 'pointer',
+                pointerEvents: 'auto',
+              }}
+            />
+          )
+        })}
+      </div>
+      <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
+        <span className="lane-label" style={{ color: colors.agent }}>
+          ▼ agent · 24 kHz · as-played (hatched = generated but never heard)
+        </span>
+        <span className="legend small">
+          <span>
+            <span className="swatch" style={{ background: 'var(--warning)' }} /> tool call
+          </span>
+          <span>
+            <span className="swatch" style={{ background: 'var(--good)' }} /> tool response
+          </span>
+          <span>
+            <span className="swatch" style={{ background: 'var(--critical)' }} /> caller barge-in /
+            unheard audio
+          </span>
+          <span>
+            <span
+              className="swatch"
+              style={{
+                background: 'transparent',
+                border: '2px solid var(--warning)',
+                borderRadius: '50%',
+              }}
+            />{' '}
+            model yielded to caller
+          </span>
+          <span>
+            <span className="swatch" style={{ background: colors.simBrain }} /> sim brain thinking
+          </span>
+        </span>
+      </div>
+    </div>
+  )
+}

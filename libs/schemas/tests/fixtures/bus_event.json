@@ -1,0 +1,12 @@
+{
+  "timestamp_ms": 15230,
+  "type": "interrupted",
+  "speaker": "agent",
+  "turn": 4,
+  "text": null,
+  "played_ms": 1820,
+  "unplayed_ms": 2400,
+  "duration_ms": null,
+  "params": null,
+  "flush_reason": "user_barge_in"
+}

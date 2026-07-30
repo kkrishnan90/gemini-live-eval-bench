@@ -1,0 +1,65 @@
+{
+  "use_case": {
+    "name": "Airline customer service",
+    "overview": "Handles rebooking, baggage, and compensation questions for passengers.",
+    "resolution_definition": "The caller's booking state matches their stated goal and they confirm nothing else is needed.",
+    "policies": [
+      "No compensation to ineligible callers",
+      "Verify identity before any account change"
+    ],
+    "entity_types": [
+      {
+        "name": "confirmation_code",
+        "pattern": "[A-Z0-9]{6}",
+        "spoken_style": "character-by-character"
+      },
+      {
+        "name": "last_name",
+        "pattern": null,
+        "spoken_style": null
+      }
+    ]
+  },
+  "agent_configs": [
+    {
+      "config_id": "baseline-v1",
+      "system_instruction": "You are an airline customer service agent.",
+      "voice": "Kore",
+      "language": "en-US",
+      "vad": {
+        "start_sensitivity": "LOW",
+        "end_sensitivity": "LOW",
+        "prefix_padding_ms": null,
+        "silence_duration_ms": null
+      },
+      "affective": false,
+      "proactivity": false,
+      "temperature": null,
+      "seed": null,
+      "tools": []
+    },
+    {
+      "config_id": "abstract-tools-v2",
+      "system_instruction": "You are an airline customer service agent.",
+      "voice": "Puck",
+      "language": "en-US",
+      "vad": {
+        "start_sensitivity": "LOW",
+        "end_sensitivity": "LOW",
+        "prefix_padding_ms": null,
+        "silence_duration_ms": null
+      },
+      "affective": true,
+      "proactivity": false,
+      "temperature": 0.5,
+      "seed": 7,
+      "tools": [
+        {
+          "name": "manage_booking",
+          "description": "Look up or modify a booking.",
+          "parameters": {"type": "object", "properties": {}}
+        }
+      ]
+    }
+  ]
+}

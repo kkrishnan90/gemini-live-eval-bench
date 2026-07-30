@@ -1,0 +1,34 @@
+[project]
+name = "orchestrator"
+version = "0.0.1"
+description = "Run orchestrator for the Live Eval Bench: trial fan-out, Pub/Sub consumer, §5.2 state machine, concurrency governor, §8 regeneration loop"
+requires-python = ">=3.12"
+dependencies = [
+    "eval-schemas",
+    "eval-gate",
+    "eval-judges",
+    "eval-metrics",
+    "trial-worker",
+    "google-cloud-pubsub>=2.21",
+    "google-cloud-storage>=2.16",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg",
+    "pydantic-settings",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "aiosqlite>=0.20"]
+
+[tool.uv.sources]
+eval-schemas = { workspace = true }
+eval-gate = { workspace = true }
+eval-judges = { workspace = true }
+eval-metrics = { workspace = true }
+trial-worker = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orchestrator"]

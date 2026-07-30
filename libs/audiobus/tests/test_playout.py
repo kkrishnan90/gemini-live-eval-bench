@@ -1,0 +1,220 @@
+"""Deterministic tests for the downhill playout clock (spec §7.3).
+
+All timing runs on VirtualClock; the only real awaits are asyncio.sleep(0)
+yields so the playout task can react to clock advances. No wall-clock sleeps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from audiobus.playout import PlayoutQueue
+from audiobus.types import SAMPLE_RATE_AGENT, ListSink, VirtualClock
+
+QUANTUM_MS = 20  # PlayoutQueue default accounting granularity
+
+
+def pcm(ms: float) -> bytes:
+    """Silence PCM of the given duration at the agent rate (24 kHz, 16-bit)."""
+    return b"\x00" * (2 * int(SAMPLE_RATE_AGENT * ms / 1000))
+
+
+async def settle(cycles: int = 30) -> None:
+    """Yield to the loop so the playout task processes wakeups (no real time)."""
+    for _ in range(cycles):
+        await asyncio.sleep(0)
+
+
+async def advance(clock: VirtualClock, ms: float) -> None:
+    clock.advance(ms)
+    await settle()
+
+
+def events_of(sink: ListSink, event_type: str) -> list[dict]:
+    return [e for e in sink.events if e["type"] == event_type]
+
+
+@pytest.fixture
+def clock() -> VirtualClock:
+    return VirtualClock()
+
+
+@pytest.fixture
+def sink() -> ListSink:
+    return ListSink()
+
+
+@pytest.fixture
+async def queue(clock: VirtualClock, sink: ListSink):
+    q = PlayoutQueue(clock, sink)
+    q.start()
+    yield q
+    await q.aclose()
+
+
+async def test_burst_arrival_plays_at_real_rate(queue, clock, sink):
+    """2000 ms arriving instantly still takes 2000 ms of playout time."""
+    queue.feed(pcm(2000), turn_hint="turn-1")
+    queue.mark_turn_audio_complete()
+    await settle()
+
+    starts = events_of(sink, "agent_speech_start")
+    assert len(starts) == 1
+    # Depth >= jitter target instantly, so playout starts at the fill point t=0.
+    assert starts[0]["timestamp_ms"] == 0.0
+    assert starts[0]["turn_hint"] == "turn-1"
+    # Playout must NOT finish early: no clock time has passed yet.
+    assert events_of(sink, "agent_speech_end") == []
+    assert queue.is_playing
+
+    await advance(clock, 2000)
+
+    ends = events_of(sink, "agent_speech_end")
+    assert len(ends) == 1
+    assert ends[0]["timestamp_ms"] == pytest.approx(2000.0)
+    assert ends[0]["duration_ms"] == pytest.approx(2000.0)
+    assert ends[0]["starved_ms"] == 0.0
+    assert events_of(sink, "underrun") == []
+    assert not queue.is_playing
+    assert queue.depth_ms == 0.0
+
+
+async def test_jitter_prefill_gates_playout_start(queue, clock, sink):
+    """Playout waits for jitter_target_ms (150) of buffered depth."""
+    queue.feed(pcm(100))
+    await settle()
+    assert events_of(sink, "agent_speech_start") == []
+    assert not queue.is_playing
+    assert queue.depth_ms == pytest.approx(100.0)
+
+    await advance(clock, 50)  # time passes while below target; still gated
+    assert events_of(sink, "agent_speech_start") == []
+
+    queue.feed(pcm(60))  # 160 ms buffered >= 150 ms target
+    await settle()
+    starts = events_of(sink, "agent_speech_start")
+    assert len(starts) == 1
+    assert starts[0]["timestamp_ms"] == pytest.approx(50.0)
+    assert queue.is_playing
+
+
+async def test_short_utterance_starts_on_turn_complete(queue, clock, sink):
+    """A turn shorter than the jitter target starts once marked complete."""
+    queue.feed(pcm(80))
+    await settle()
+    assert events_of(sink, "agent_speech_start") == []
+
+    queue.mark_turn_audio_complete()
+    await settle()
+    assert len(events_of(sink, "agent_speech_start")) == 1
+
+    await advance(clock, 80)
+    ends = events_of(sink, "agent_speech_end")
+    assert len(ends) == 1
+    assert ends[0]["timestamp_ms"] == pytest.approx(80.0)
+    assert ends[0]["duration_ms"] == pytest.approx(80.0)
+    assert ends[0]["starved_ms"] == 0.0
+
+
+async def test_underrun_pauses_clock_and_is_accounted(queue, clock, sink):
+    """Mid-utterance starvation is a bench-health gap, subtracted from agent time."""
+    queue.feed(pcm(200))
+    await settle()
+    assert len(events_of(sink, "agent_speech_start")) == 1  # 200 >= 150 target
+
+    # Play past the buffered audio: starved from t=200 onward.
+    await advance(clock, 250)
+    assert events_of(sink, "agent_speech_end") == []
+    assert queue.is_playing  # still mid-utterance, just starved
+
+    queue.feed(pcm(300))  # refill arrives at t=250
+    await settle()
+    underruns = events_of(sink, "underrun")
+    assert len(underruns) == 1
+    assert underruns[0]["timestamp_ms"] == pytest.approx(250.0)
+    assert underruns[0]["starved_ms"] == pytest.approx(50.0)
+
+    queue.mark_turn_audio_complete()
+    await advance(clock, 300)
+
+    ends = events_of(sink, "agent_speech_end")
+    assert len(ends) == 1
+    assert ends[0]["duration_ms"] == pytest.approx(500.0)
+    assert ends[0]["starved_ms"] == pytest.approx(50.0)
+    # Total wall time = play time + starved time; no phantom agent silence.
+    start_ts = events_of(sink, "agent_speech_start")[0]["timestamp_ms"]
+    assert ends[0]["timestamp_ms"] - start_ts == pytest.approx(
+        ends[0]["duration_ms"] + ends[0]["starved_ms"]
+    )
+
+
+async def test_flush_mid_playout_and_reuse(queue, clock, sink):
+    """Barge-in: flush stops playout, records played/unplayed, queue reusable."""
+    queue.feed(pcm(1000))
+    await settle()
+    await advance(clock, 400)
+
+    result = queue.flush()
+    assert result is not None
+    assert result["played_ms"] == pytest.approx(400.0, abs=QUANTUM_MS + 1)
+    assert result["unplayed_ms"] == pytest.approx(600.0, abs=QUANTUM_MS + 1)
+    interrupted = events_of(sink, "interrupted")
+    assert len(interrupted) == 1
+    assert interrupted[0]["timestamp_ms"] == pytest.approx(400.0)
+    assert interrupted[0]["played_ms"] == result["played_ms"]
+    assert interrupted[0]["unplayed_ms"] == result["unplayed_ms"]
+    assert not queue.is_playing
+    assert queue.depth_ms == 0.0
+    assert events_of(sink, "agent_speech_end") == []  # cut turn never "ended"
+
+    # Queue is immediately ready for the next utterance.
+    queue.feed(pcm(200), turn_hint="turn-2")
+    queue.mark_turn_audio_complete()
+    await settle()
+    starts = events_of(sink, "agent_speech_start")
+    assert len(starts) == 2
+    assert starts[1]["timestamp_ms"] == pytest.approx(400.0)
+    assert starts[1]["turn_hint"] == "turn-2"
+
+    await advance(clock, 200)
+    ends = events_of(sink, "agent_speech_end")
+    assert len(ends) == 1
+    assert ends[0]["timestamp_ms"] == pytest.approx(600.0)
+    assert ends[0]["duration_ms"] == pytest.approx(200.0)
+
+
+async def test_flush_when_idle_is_noop(queue, sink):
+    assert queue.flush() is None
+    assert sink.events == []
+
+
+async def test_event_timestamps_monotone_on_virtual_clock(queue, clock, sink):
+    """Every event is stamped on the injected clock, in nondecreasing order."""
+    # Utterance 1: with an underrun.
+    queue.feed(pcm(200))
+    await settle()
+    await advance(clock, 260)
+    queue.feed(pcm(100))
+    await settle()
+    queue.mark_turn_audio_complete()
+    await advance(clock, 100)
+    # Utterance 2: flushed mid-playout.
+    await advance(clock, 30)
+    queue.feed(pcm(500))
+    await settle()
+    await advance(clock, 100)
+    queue.flush()
+    # Utterance 3: plays out clean.
+    queue.feed(pcm(160))
+    queue.mark_turn_audio_complete()
+    await settle()
+    await advance(clock, 160)
+
+    types = [e["type"] for e in sink.events]
+    assert types.count("agent_speech_start") == 3
+    assert types.count("agent_speech_end") == 2
+    assert types.count("underrun") == 1
+    assert types.count("interrupted") == 1
+    timestamps = [e["timestamp_ms"] for e in sink.events]
+    assert timestamps == sorted(timestamps)

@@ -1,0 +1,19 @@
+[project]
+name = "eval-mocks"
+version = "0.0.1"
+description = "Deterministic mock tool executor + Task Completion metric (spec §6.2, §9.1, §9.7)"
+requires-python = ">=3.12"
+dependencies = ["eval-schemas"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.uv.sources]
+eval-schemas = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eval_mocks"]

@@ -1,0 +1,4 @@
+key.json
+.venv
+artifacts
+web/node_modules

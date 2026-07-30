@@ -1,0 +1,15 @@
+{
+  "timestamp_ms": 20410,
+  "type": "tool_call",
+  "turn": 5,
+  "tool_name": "manage_booking",
+  "tool_call_id": "call-7c1",
+  "arguments": {"action": "rebook", "confirmation_code": "X9K2QA"},
+  "response": null,
+  "usage": null,
+  "session": null,
+  "text": null,
+  "finished": null,
+  "payload": {},
+  "scheduling": "WHEN_IDLE"
+}

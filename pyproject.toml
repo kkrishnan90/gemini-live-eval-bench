@@ -1,0 +1,28 @@
+[project]
+name = "live-eval-bench"
+version = "0.0.1"
+description = "EVA-Bench-style evaluation platform for gemini-live-2.5-flash-native-audio on Vertex AI"
+requires-python = ">=3.12"
+
+[tool.uv.workspace]
+members = ["libs/*", "services/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.pytest.ini_options]
+testpaths = ["libs", "services"]
+asyncio_mode = "auto"
+markers = [
+    "integration: requires live GCP access (deselected in CI unit stage)",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+]

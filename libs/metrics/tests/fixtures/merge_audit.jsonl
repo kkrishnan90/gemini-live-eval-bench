@@ -1,0 +1,3 @@
+{"timestamp_ms": 600, "type": "input_transcription", "text": "Hello?", "finished": true}
+{"timestamp_ms": 3600, "type": "input_transcription", "text": "Are you there?", "finished": true}
+{"timestamp_ms": 5500, "type": "output_transcription", "text": "Yes, I am here.", "finished": true}

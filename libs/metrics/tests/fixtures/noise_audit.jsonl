@@ -1,0 +1,3 @@
+{"timestamp_ms": 300, "type": "output_transcription", "text": "Hi there!", "finished": true}
+{"timestamp_ms": 5100, "type": "input_transcription", "text": "Hello.", "finished": true}
+{"timestamp_ms": 6500, "type": "output_transcription", "text": "Hello, how can I help?", "finished": true}

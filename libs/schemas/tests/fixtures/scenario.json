@@ -1,0 +1,73 @@
+{
+  "scenario_id": "scn-airline-0001",
+  "domain": "airline",
+  "intent_type": "multi",
+  "user_goal": "Rebook to any flight departing before 10pm with a fare increase under $200, and add a checked bag.",
+  "decision_tree": [
+    {
+      "node_id": "n1",
+      "condition": "agent offers an earlier flight",
+      "action": "accept if fare increase < $200, otherwise decline",
+      "children": [
+        {
+          "node_id": "n1a",
+          "condition": "agent asks to confirm the fare",
+          "action": "confirm",
+          "children": []
+        }
+      ]
+    }
+  ],
+  "persona_id": "persona-impatient-terse",
+  "entities": [
+    {
+      "type": "confirmation_code",
+      "value": "X9K2QA",
+      "spoken_style": "character-by-character"
+    },
+    {
+      "type": "last_name",
+      "value": "Nakamura",
+      "spoken_style": null
+    }
+  ],
+  "initial_db": {
+    "bookings": [
+      {"confirmation_code": "X9K2QA", "flight": "UA482", "bags": 0}
+    ]
+  },
+  "ground_truth_db": {
+    "bookings": [
+      {"confirmation_code": "X9K2QA", "flight": "UA466", "bags": 1}
+    ]
+  },
+  "expected_tool_calls": [
+    {
+      "name": "lookup_booking",
+      "arguments": {"confirmation_code": "X9K2QA"},
+      "order": 1,
+      "required": true
+    },
+    {
+      "name": "rebook_flight",
+      "arguments": {"confirmation_code": "X9K2QA", "new_flight": "UA466"},
+      "order": 2,
+      "required": true
+    }
+  ],
+  "auth_requirements": {
+    "verify": ["confirmation_code", "last_name"]
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "alice@example.com",
+    "reviewed_at": "2026-07-10T14:03:00Z",
+    "stress_test": {
+      "model": "gemini-3.5-pro",
+      "passed": true,
+      "transcript_uri": "gs://bench-artifacts/stress/scn-airline-0001.jsonl",
+      "notes": null
+    },
+    "comments": null
+  }
+}

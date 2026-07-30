@@ -1,0 +1,150 @@
+"""Phase 1 exit criterion (task 1.7): cross-module integration + replay.
+
+Drives a miniature trial entirely on the VirtualClock:
+  user turn   — 48 kHz source → resample → chain → Pacer → "sent" + user WAV
+  agent turn  — 1000 ms fed to PlayoutQueue, barged-in at ~400 ms → flush
+Then proves the recorded artifacts REPLAY to the same timeline: WAV durations,
+manifest, and bus_events.jsonl all agree with each other.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import wave
+from pathlib import Path
+
+import numpy as np
+from audiobus import (
+    CHUNK_MS_DEFAULT,
+    SAMPLE_RATE_AGENT,
+    SAMPLE_RATE_USER,
+    GainStage,
+    Pacer,
+    PerturbationChain,
+    PlayoutQueue,
+    TrialRecorder,
+    VirtualClock,
+    pcm_duration_ms,
+    resample_to_16k,
+)
+from eval_schemas import BusEvent
+
+QUANTUM_MS = CHUNK_MS_DEFAULT  # playout accounting granularity
+
+
+def sine_pcm(duration_ms: float, rate: int, freq: float = 440.0, amp: float = 0.3) -> bytes:
+    n = int(rate * duration_ms / 1000)
+    t = np.arange(n) / rate
+    return (np.sin(2 * np.pi * freq * t) * amp * 32767).astype("<i2").tobytes()
+
+
+async def settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def drive_until(clock: VirtualClock, task: asyncio.Task, step_ms: float = 5.0) -> None:
+    for _ in range(10_000):
+        await settle()
+        if task.done():
+            return
+        clock.advance(step_ms)
+    raise AssertionError("task did not complete while driving the clock")
+
+
+async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    rec = TrialRecorder(tmp_path / "trial", clock)
+
+    # --- user turn: 200 ms @ 48 kHz source, resampled, -6 dB chain, paced ---
+    source = sine_pcm(200, 48_000)
+    pcm16k = resample_to_16k(source, 48_000)
+    assert abs(pcm_duration_ms(pcm16k, SAMPLE_RATE_USER) - 200) < 1
+
+    async def send(chunk: bytes) -> None:
+        rec.user.write(chunk)  # post-perturbation, exactly what the model would hear
+
+    pacer = Pacer(
+        clock=clock,
+        sink=rec.events,
+        send=send,
+        chain=PerturbationChain([GainStage(-6.0)]),
+        chunk_ms=CHUNK_MS_DEFAULT,
+    )
+    pace_task = asyncio.ensure_future(pacer.pace(pcm16k, turn_index=1))
+    await drive_until(clock, pace_task)
+    await pace_task
+
+    # --- agent turn: 1000 ms fed instantly, user barges in at ~400 ms ---
+    playout = PlayoutQueue(clock=clock, sink=rec.events, sample_rate=SAMPLE_RATE_AGENT)
+    playout_task = playout.start()
+    agent_pcm = sine_pcm(1000, SAMPLE_RATE_AGENT, freq=330.0)
+    playout.feed(agent_pcm, turn_hint=1)
+    await settle()
+    for _ in range(80):  # advance 400 ms in 5 ms steps
+        clock.advance(5)
+        await settle()
+    cut = playout.flush()
+    assert cut is not None
+    # record the agent channel exactly as played, then mark the flush point
+    played_bytes = int(cut["played_ms"] / 1000 * SAMPLE_RATE_AGENT) * 2
+    played_bytes -= played_bytes % 2
+    rec.agent.write(agent_pcm[:played_bytes])
+    flush_pos = rec.record_agent_flush()
+    await playout.aclose()
+    if not playout_task.done():
+        playout_task.cancel()
+
+    rec.close()
+
+    # --- replay verification: three artifacts, one timeline ---
+    events = [
+        BusEvent.model_validate_json(line)
+        for line in (tmp_path / "trial" / "bus_events.jsonl").read_text().splitlines()
+    ]
+    by_type: dict[str, list[BusEvent]] = {}
+    for e in events:
+        by_type.setdefault(e.type, []).append(e)
+
+    # timestamps monotone on the single clock
+    stamps = [e.timestamp_ms for e in events]
+    assert stamps == sorted(stamps)
+
+    # user side: events vs WAV
+    (us,) = by_type["user_speech_start"]
+    (ue,) = by_type["user_speech_end"]
+    with wave.open(str(tmp_path / "trial" / "user.wav")) as w:
+        user_wav_ms = w.getnframes() / w.getframerate() * 1000
+        assert w.getframerate() == SAMPLE_RATE_USER
+    assert abs(user_wav_ms - 200) < 2
+    # pacer span: last chunk *send* starts at 180ms; audio content is 200ms
+    assert ue.timestamp_ms - us.timestamp_ms >= 200 - CHUNK_MS_DEFAULT - 1
+
+    # agent side: interrupted event vs WAV vs manifest marker
+    (intr,) = by_type["interrupted"]
+    played = intr.model_dump().get("played_ms")
+    unplayed = intr.model_dump().get("unplayed_ms")
+    assert played is not None and unplayed is not None
+    assert abs(played + unplayed - 1000) <= QUANTUM_MS
+    assert abs(played - 400) <= QUANTUM_MS
+    with wave.open(str(tmp_path / "trial" / "agent.wav")) as w:
+        agent_wav_ms = w.getnframes() / w.getframerate() * 1000
+        assert w.getframerate() == SAMPLE_RATE_AGENT
+    assert abs(agent_wav_ms - played) <= 1  # WAV holds exactly the played audio
+    assert abs(flush_pos - agent_wav_ms) <= 1  # flush marker sits at end of played audio
+
+    # manifest agrees with both channels and the event count
+    manifest = json.loads((tmp_path / "trial" / "manifest.json").read_text())
+    assert abs(manifest["channels"]["user"]["duration_ms"] - user_wav_ms) < 0.5
+    assert abs(manifest["channels"]["agent"]["duration_ms"] - agent_wav_ms) < 0.5
+    assert manifest["events"]["count"] == len(events)
+    agent_markers = manifest["channels"]["agent"]["markers"]
+    assert any(label == "flush" for _, label in agent_markers)
+
+    # chain actually ran: user WAV is ~ -6 dB of the resampled source
+    with wave.open(str(tmp_path / "trial" / "user.wav")) as w:
+        recorded = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    src = np.frombuffer(pcm16k, dtype="<i2")[: len(recorded)]
+    ratio = np.abs(recorded.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
+    assert 0.45 < ratio < 0.55  # -6 dB ≈ 0.501

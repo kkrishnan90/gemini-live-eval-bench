@@ -1,0 +1,2 @@
+{"timestamp_ms": 600, "type": "input_transcription", "text": "So about my flight tomorrow", "finished": false}
+{"timestamp_ms": 2200, "type": "output_transcription", "text": "Please just give me the booking code.", "finished": true}

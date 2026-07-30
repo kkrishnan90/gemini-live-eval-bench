@@ -1,0 +1,27 @@
+[project]
+name = "trial-worker"
+version = "0.0.1"
+description = "Trial worker for the Live Eval Bench: the agent leg (Vertex Live session wrapper), audit log, and (later phases) simulator + mock executor wiring"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai>=1.0",
+    "google-cloud-texttospeech>=2.16",
+    "eval-schemas",
+    "audiobus",
+    "eval-mocks",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.uv.sources]
+eval-schemas = { workspace = true }
+audiobus = { workspace = true }
+eval-mocks = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trial_worker"]

@@ -1,0 +1,260 @@
+"""Task 8.3 — pipeline stage 3: SyGra-style joint generation.
+
+Per scenario, ONE structured-output call produces goal + decision tree +
+persona + initial DB + expected final DB + expected tool calls as a single
+consistent object. Generating these independently produces silent
+inconsistencies (a flight number in the goal that doesn't exist in the DB
+corrupts the evaluation signal in ways no judge will catch) — spec §6.1.
+
+Vertex structured output requires closed object schemas, so the two free-form
+DBs travel as JSON strings (``initial_db_json`` / ``ground_truth_db_json``)
+and are parsed post-hoc; the whole object is then coerced into
+``eval_schemas.Scenario`` and validated as a unit.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from eval_schemas import (
+    DecisionNode,
+    EntitySpec,
+    ExpectedToolCall,
+    Scenario,
+    ToolDef,
+    UseCase,
+)
+
+from .llm import DEFAULT_BRAIN_MODEL, LLM_TIMEOUT_S, generate_json, parse_json_field
+from .models import BUILTIN_PERSONA_IDS, Workflow
+
+JOINTGEN_STAGE_MARKER = "STAGE: joint-generation"
+
+_SCENARIO_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "rationale": {"type": "string", "description": "Design notes before the object."},
+        "user_goal": {
+            "type": "string",
+            "description": (
+                "Second-person caller goal with explicit constraints and every "
+                "entity value spelled out verbatim."
+            ),
+        },
+        "persona_id": {"type": "string", "enum": list(BUILTIN_PERSONA_IDS)},
+        "decision_tree": {
+            "type": "array",
+            "description": "Resolve EVERY choice the caller might face.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "node_id": {"type": "string"},
+                    "condition": {"type": "string"},
+                    "action": {"type": "string"},
+                },
+                "required": ["node_id", "condition", "action"],
+            },
+        },
+        "entities": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string"},
+                    "value": {"type": "string"},
+                    "spoken_style": {"type": "string"},
+                },
+                "required": ["type", "value", "spoken_style"],
+            },
+        },
+        "initial_db_json": {
+            "type": "string",
+            "description": (
+                "JSON object string: {collection: {record_id: {field: value}}}. "
+                "Every entity value referenced in the goal MUST exist here."
+            ),
+        },
+        "ground_truth_db_json": {
+            "type": "string",
+            "description": (
+                "JSON object string: the DB after correct resolution, reachable from "
+                "initial_db_json by executing exactly the required expected_tool_calls."
+            ),
+        },
+        "expected_tool_calls": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "args_json": {"type": "string", "description": "JSON object string."},
+                    "order": {"type": "integer"},
+                    "required": {"type": "boolean"},
+                },
+                "required": ["name", "args_json", "order", "required"],
+            },
+        },
+    },
+    "required": [
+        "rationale",
+        "user_goal",
+        "persona_id",
+        "decision_tree",
+        "entities",
+        "initial_db_json",
+        "ground_truth_db_json",
+        "expected_tool_calls",
+    ],
+}
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "scenario"
+
+
+def entity_count_for_stress(entity_stress: float) -> int:
+    """Difficulty dial -> number of stressed entity instances requested."""
+    stress = min(max(entity_stress, 0.0), 1.0)
+    return max(1, 1 + round(stress * 5))
+
+
+async def generate_scenario(
+    client: Any,
+    use_case: UseCase,
+    workflow: Workflow,
+    *,
+    entity_stress: float,
+    seed: int,
+    tools: list[ToolDef] | None = None,
+    validation_feedback: str | None = None,
+    model: str = DEFAULT_BRAIN_MODEL,
+    timeout_s: float = LLM_TIMEOUT_S,
+) -> Scenario:
+    """One joint-generation call -> a coerced single-intent ``Scenario``.
+
+    ``tools``: declared tool definitions; their parameter schemas are rendered
+    into the prompt so ``expected_tool_calls`` args use the exact declared
+    argument names (a live failure mode otherwise: invented arg names fail the
+    reachability check).
+    """
+    n_entities = entity_count_for_stress(entity_stress)
+    entity_specs = (
+        "\n".join(
+            f"- {e.name}: pattern {e.pattern or 'free-form'}"
+            f" (spoken {e.spoken_style or 'naturally'})"
+            for e in use_case.use_case.entity_types
+        )
+        or "- infer alphanumeric entity types from the tools (codes, IDs, amounts, dates)"
+    )
+    tools_hint = ", ".join(workflow.tool_sequence) or "(none)"
+    in_workflow = [t for t in tools or [] if t.name in set(workflow.tool_sequence)]
+    tool_schemas = (
+        json.dumps([{"name": t.name, "parameters": t.parameters} for t in in_workflow], indent=2)
+        if in_workflow
+        else "(schemas not provided; use plausible argument names)"
+    )
+    system = (
+        f"{JOINTGEN_STAGE_MARKER}\n"
+        "You are the joint-generation stage of an evaluation-scenario generator for a "
+        "voice agent. Produce ONE fully consistent scenario object for the given "
+        "workflow: user goal, decision tree, persona, initial DB, ground-truth DB and "
+        "expected tool calls. Hard rules:\n"
+        "1. Every entity value mentioned in the goal or decision tree exists verbatim "
+        "in the initial DB (as a record id, key or field value).\n"
+        "2. The ground-truth DB is EXACTLY the initial DB after executing the required "
+        "expected tool calls in order — no extra or missing fields.\n"
+        "3. The decision tree is total: every node has a non-empty condition and a "
+        "non-empty action, so repeated trials are comparable.\n"
+        f"4. Include at least {n_entities} distinct alphanumeric entity instances "
+        "matching the declared patterns (speech-fidelity failures concentrate on "
+        "alphanumerics; density is the difficulty dial).\n"
+        "5. Use only the workflow's tools in expected_tool_calls; args must use the "
+        "EXACT argument names from the tool parameter schemas and reference records "
+        "in the initial DB (invented arg names fail schema validation).\n"
+        "Respond with JSON exactly matching the response schema, rationale first."
+    )
+    feedback = (
+        "\n\nThe previous attempt failed deterministic validation. Correct every issue "
+        "below in this attempt; do not repeat the same DB shape or tool-call error:\n"
+        f"{validation_feedback[:4000]}"
+        if validation_feedback
+        else ""
+    )
+    user = (
+        f"Use case: {use_case.use_case.name}\n"
+        f"Overview:\n{use_case.use_case.overview}\n\n"
+        f"Workflow: {workflow.name} — {workflow.intent}\n"
+        f"Tool sequence: {tools_hint}\n"
+        f"Tool parameter schemas:\n{tool_schemas}\n"
+        f"Entities touched: {', '.join(workflow.entities_touched) or '(any declared)'}\n\n"
+        f"Declared entity types:\n{entity_specs}\n\n"
+        f"Variation seed: {seed} (vary names/ids/values across seeds)."
+        f"{feedback}"
+    )
+    parsed = await generate_json(
+        client,
+        model=model,
+        system=system,
+        user=user,
+        schema=_SCENARIO_SCHEMA,
+        seed=seed,
+        timeout_s=timeout_s,
+    )
+    return coerce_scenario(parsed, use_case=use_case, workflow=workflow, seed=seed)
+
+
+def coerce_scenario(
+    parsed: dict[str, Any],
+    *,
+    use_case: UseCase,
+    workflow: Workflow,
+    seed: int,
+) -> Scenario:
+    """Coerce a raw joint-generation payload into ``eval_schemas.Scenario``."""
+    initial_db = parse_json_field(parsed.get("initial_db_json", "{}"), "initial_db_json")
+    ground_truth_db = parse_json_field(
+        parsed.get("ground_truth_db_json", "{}"), "ground_truth_db_json"
+    )
+    persona_id = parsed.get("persona_id") or "persona-standard"
+    if persona_id not in BUILTIN_PERSONA_IDS:
+        persona_id = "persona-standard"
+    decision_tree = [
+        DecisionNode(
+            node_id=str(n.get("node_id", f"node-{i}")),
+            condition=str(n.get("condition", "")),
+            action=str(n.get("action", "")),
+        )
+        for i, n in enumerate(parsed.get("decision_tree", []))
+    ]
+    entities = [
+        EntitySpec(
+            type=str(e.get("type", "entity")),
+            value=str(e.get("value", "")),
+            spoken_style=(e.get("spoken_style") or None),
+        )
+        for e in parsed.get("entities", [])
+    ]
+    expected_tool_calls = [
+        ExpectedToolCall(
+            name=str(c.get("name", "")),
+            arguments=parse_json_field(c.get("args_json", "{}"), "args_json"),
+            order=int(c.get("order", i)),
+            required=bool(c.get("required", True)),
+        )
+        for i, c in enumerate(parsed.get("expected_tool_calls", []))
+    ]
+    domain = _slug(use_case.use_case.name)
+    return Scenario(
+        scenario_id=f"{domain}-{_slug(workflow.name)}-{seed:03d}",
+        domain=domain,
+        intent_type="single",
+        user_goal=str(parsed.get("user_goal", "")),
+        decision_tree=decision_tree,
+        persona_id=persona_id,
+        entities=entities,
+        initial_db=initial_db,
+        ground_truth_db=ground_truth_db,
+        expected_tool_calls=expected_tool_calls,
+    )

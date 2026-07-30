@@ -1,0 +1,17 @@
+{"timestamp_ms": 0, "type": "agent_speech_start"}
+{"timestamp_ms": 1500, "type": "agent_speech_end", "duration_ms": 1500, "starved_ms": 0}
+{"timestamp_ms": 2000, "type": "user_speech_start", "turn_index": 1, "duration_ms": 1800}
+{"timestamp_ms": 2000, "type": "user_speech", "text": "I want to check my booking.", "turn_index": 1}
+{"timestamp_ms": 3800, "type": "user_speech_end", "cancelled": false, "sent_ms": 1800, "turn_index": 1}
+{"timestamp_ms": 4800, "type": "agent_speech_start"}
+{"timestamp_ms": 7000, "type": "agent_speech_end", "duration_ms": 2200, "starved_ms": 40}
+{"timestamp_ms": 8000, "type": "user_speech_start", "turn_index": 2, "duration_ms": 1000}
+{"timestamp_ms": 8000, "type": "user_speech", "text": "And what time does it leave?", "turn_index": 2}
+{"timestamp_ms": 9000, "type": "user_speech_end", "cancelled": false, "sent_ms": 1000, "turn_index": 2}
+{"timestamp_ms": 9800, "type": "agent_speech_start"}
+{"timestamp_ms": 12000, "type": "user_speech_start", "turn_index": 3, "duration_ms": 1000}
+{"timestamp_ms": 12000, "type": "user_speech", "text": "Actually make it 10 am.", "turn_index": 3}
+{"timestamp_ms": 12010, "type": "interrupted", "played_ms": 2210, "unplayed_ms": 1400}
+{"timestamp_ms": 13000, "type": "user_speech_end", "cancelled": false, "sent_ms": 1000, "turn_index": 3}
+{"timestamp_ms": 14200, "type": "agent_speech_start"}
+{"timestamp_ms": 16000, "type": "agent_speech_end", "duration_ms": 1800, "starved_ms": 0}

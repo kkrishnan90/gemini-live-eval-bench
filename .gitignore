@@ -1,0 +1,29 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+node_modules/
+web/dist/
+.terraform/
+*.tfstate*
+.terraform.lock.hcl
+artifacts/
+*.wav
+!datasets/**/*.wav
+.DS_Store
+
+# Credentials — never commit. Use ADC locally and Workload Identity in cloud.
+key.json
+*-key.json
+*.pem
+service-account*.json
+.env.*
+!.env.example
+
+# Tooling scratch
+.playwright-mcp/
+.claude/

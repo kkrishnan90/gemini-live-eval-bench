@@ -1,0 +1,68 @@
+{
+  "trial_id": "trial-0f3a",
+  "run_id": "run-2026-07-10-01",
+  "scenario_id": "scn-airline-0001",
+  "agent_config_id": "baseline-v1",
+  "perturbation_id": "cafe-noise-snr10",
+  "trial_index": 2,
+  "state": "scored",
+  "rerun_count": 1,
+  "resumed": true,
+  "model_versions": {
+    "live": "gemini-live-2.5-flash-native-audio",
+    "sim_brain": "gemini-3.5-flash",
+    "tts": "chirp-3-hd",
+    "judges": {
+      "faithfulness": "gemini-3.1-pro-preview",
+      "behavioral_fidelity": "gemini-3.5-flash"
+    }
+  },
+  "artifacts": {
+    "user_wav": "gs://bench-artifacts/trial-0f3a/user.wav",
+    "agent_wav": "gs://bench-artifacts/trial-0f3a/agent.wav",
+    "audit_log": "gs://bench-artifacts/trial-0f3a/audit_log.jsonl",
+    "bus_events": "gs://bench-artifacts/trial-0f3a/bus_events.jsonl",
+    "final_db": "gs://bench-artifacts/trial-0f3a/final_db.json"
+  },
+  "usage": {
+    "input_tokens": 48211,
+    "output_tokens": 9120,
+    "per_modality": {"AUDIO": 45120, "TEXT": 12211},
+    "cost_usd": 0.83
+  },
+  "validation": {
+    "valid_end": true,
+    "behavioral_fidelity": {
+      "flags": {
+        "goal_drift": false,
+        "leaked_ground_truth": false,
+        "role_swap": false,
+        "hallucinated_constraint": false,
+        "premature_end": false
+      },
+      "rationale": "User stayed on-goal; no ground-truth leakage detected."
+    },
+    "speech_fidelity_user": 1.0
+  },
+  "scores": {
+    "task_completion": 1.0,
+    "faithfulness": 1.0,
+    "speech_fidelity": 0.96,
+    "turn_taking": 0.88,
+    "progression": 1.0,
+    "conciseness": 0.5,
+    "diagnostics": {
+      "tool_call_validity": 1.0,
+      "wer": 0.04,
+      "latency_p50_ms": 640.0
+    },
+    "rationales": {
+      "faithfulness": "All statements grounded in tool output or user input.",
+      "conciseness": "Agent offered three options per turn twice."
+    }
+  },
+  "passes": {
+    "eva_a": true,
+    "eva_x": false
+  }
+}
