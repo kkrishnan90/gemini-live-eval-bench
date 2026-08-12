@@ -62,9 +62,12 @@ def default_score_runner(
     speech_fidelity_judge: Any,
     progression_judge: Any,
     conciseness_judge: Any,
+    tonality_judge: Any | None = None,
+    instruction_following_judge: Any | None = None,
+    context_retention_judge: Any | None = None,
     artifacts_root: str | Path,
 ) -> Callable[[dict[str, Any], TrialResult], Any]:
-    """Build all six thresholded scores plus deterministic diagnostics."""
+    """Build all thresholded scores plus deterministic diagnostics and new metric suite."""
     root = Path(artifacts_root)
 
     async def score(msg: dict[str, Any], result: TrialResult) -> dict[str, Any]:
@@ -97,7 +100,7 @@ def default_score_runner(
             if turn.agent_segments
         ] or [(0, _wav_duration(agent_wav))]
 
-        faithfulness, speech, progression, conciseness = await asyncio.gather(
+        tasks = [
             faithfulness_judge.judge(
                 system_instruction=config.system_instruction,
                 policies=policies,
@@ -114,9 +117,40 @@ def default_score_runner(
             ),
             progression_judge.judge(trace=trace_text, goal=scenario.user_goal),
             conciseness_judge.judge(trace=trace_text, durations=durations),
-        )
+        ]
+        if tonality_judge is not None:
+            tasks.append(tonality_judge.judge(trace=trace_text))
+        if instruction_following_judge is not None:
+            tasks.append(instruction_following_judge.judge(policies=policies, trace=trace_text))
+        if context_retention_judge is not None:
+            tasks.append(
+                context_retention_judge.judge(
+                    entities=[{"value": e.value, "type": e.type} for e in scenario.entities],
+                    trace=trace_text,
+                )
+            )
+
+        judge_results = await asyncio.gather(*tasks)
+        faithfulness = judge_results[0]
+        speech = judge_results[1]
+        progression = judge_results[2]
+        conciseness = judge_results[3]
+        idx = 4
+        tonality_res = judge_results[idx] if tonality_judge is not None else None
+        if tonality_judge is not None:
+            idx += 1
+        instruction_res = judge_results[idx] if instruction_following_judge is not None else None
+        if instruction_following_judge is not None:
+            idx += 1
+        context_res = judge_results[idx] if context_retention_judge is not None else None
+
         turn_score = replay["turn_taking"]["score"]
         auth = replay.get("auth") or {}
+        tool_validity = replay.get("tool_call_validity") or {}
+        fcsr_score = float(tool_validity.get("valid_ratio", 1.0))
+        auth_success = not auth.get("required", False) or auth.get("success") is True
+        adversarial_score = 1.0 if auth_success else 0.0
+
         scores = {
             "task_completion": float(result.task_completion),
             "faithfulness": three_point_to_unit(faithfulness.rating),
@@ -124,36 +158,47 @@ def default_score_runner(
             "turn_taking": float(turn_score) if turn_score is not None else 0.0,
             "progression": three_point_to_unit(progression.rating),
             "conciseness": three_point_to_unit(conciseness.rating),
+            "tonality": three_point_to_unit(tonality_res.rating) if tonality_res else 1.0,
+            "fcsr": fcsr_score,
+            "instruction_following": float(instruction_res.score) if instruction_res else 1.0,
+            "adversarial_robustness": adversarial_score,
+            "context_retention": float(context_res.score) if context_res else 1.0,
             "diagnostics": {
-                "tool_call_validity": float(replay["tool_call_validity"].get("valid_ratio", 0.0)),
-                "authentication_success": float(
-                    not auth.get("required", False) or auth.get("success") is True
-                ),
+                "tool_call_validity": fcsr_score,
+                "authentication_success": float(auth_success),
             },
             "rationales": {
                 "faithfulness": faithfulness.rationale,
                 "speech_fidelity": speech.rationale,
                 "progression": progression.rationale,
                 "conciseness": conciseness.rationale,
+                **({"tonality": tonality_res.rationale} if tonality_res else {}),
+                **({"instruction_following": instruction_res.rationale} if instruction_res else {}),
+                **({"context_retention": context_res.rationale} if context_res else {}),
             },
         }
+        judges_audit = {
+            "faithfulness": {
+                **_judge_audit(faithfulness),
+                "rating": int(faithfulness.rating),
+                "violations": _violation_dicts(getattr(faithfulness, "violations", [])),
+            },
+            "speech_fidelity": _judge_audit(speech),
+            "progression": _judge_audit(progression),
+            "conciseness": _judge_audit(conciseness),
+        }
+        if tonality_res:
+            judges_audit["tonality"] = {**_judge_audit(tonality_res), "rating": int(tonality_res.rating)}
+        if instruction_res:
+            judges_audit["instruction_following"] = {**_judge_audit(instruction_res), "score": float(instruction_res.score)}
+        if context_res:
+            judges_audit["context_retention"] = {**_judge_audit(context_res), "score": float(context_res.score)}
+
         (directory / "scores.json").write_text(
             json.dumps(
                 {
                     "scores": scores,
-                    "judges": {
-                        # Raw verdict persisted alongside the audit triple so
-                        # drill-down keeps the 1-3 rating and cited violations
-                        # (the scores block only carries the [0,1] mapping).
-                        "faithfulness": {
-                            **_judge_audit(faithfulness),
-                            "rating": int(faithfulness.rating),
-                            "violations": _violation_dicts(getattr(faithfulness, "violations", [])),
-                        },
-                        "speech_fidelity": _judge_audit(speech),
-                        "progression": _judge_audit(progression),
-                        "conciseness": _judge_audit(conciseness),
-                    },
+                    "judges": judges_audit,
                     "deterministic_metrics": replay,
                 },
                 indent=2,

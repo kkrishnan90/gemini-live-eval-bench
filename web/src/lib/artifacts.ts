@@ -26,6 +26,7 @@ export function isPlayable(link: string): boolean {
 export interface ResolvedBundle {
   userWav: string | null
   agentWav: string | null
+  conversationWav: string | null
   busEvents: string | null
   auditLog: string | null
   manifest: string | null
@@ -36,6 +37,7 @@ export interface ResolvedBundle {
 const KEYS: Record<keyof ResolvedBundle, string[]> = {
   userWav: ['user_wav'],
   agentWav: ['agent_wav'],
+  conversationWav: ['conversation_wav'],
   busEvents: ['bus_events'],
   auditLog: ['audit_log'],
   manifest: ['manifest'],
@@ -58,6 +60,7 @@ export function fixtureBundle(name: string): ResolvedBundle {
   return {
     userWav: `${base}/user.wav`,
     agentWav: `${base}/agent.wav`,
+    conversationWav: `${base}/conversation.wav`,
     busEvents: `${base}/bus_events.jsonl`,
     auditLog: `${base}/audit_log.jsonl`,
     manifest: `${base}/manifest.json`,

@@ -23,6 +23,7 @@ export interface CellResult {
   condition: string // "clean" or a perturbation id
   eva_a: PassRatesOut | null
   eva_x: PassRatesOut | null
+  eva_s?: PassRatesOut | null
 }
 
 export interface ResultsResponse {

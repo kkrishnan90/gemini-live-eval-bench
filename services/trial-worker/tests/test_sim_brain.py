@@ -187,7 +187,7 @@ async def test_text_response(scenario: Scenario, persona: Persona) -> None:
     decls = config.tools[0].function_declarations
     assert [d.name for d in decls] == ["end_call"]
     assert config.temperature == 0.0
-    assert config.thinking_config.thinking_level.value == "HIGH"
+    assert config.thinking_config.thinking_level.value == "LOW"
 
 
 async def test_character_by_character_entity_is_tts_safe(

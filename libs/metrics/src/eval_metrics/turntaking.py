@@ -131,7 +131,7 @@ def _is_tool_turn(turn: TurnRecord) -> bool:
     """≥1 tool_call between user_end and agent_start (the response window)."""
     if turn.user_end_ms is None or turn.agent_start_ms is None:
         return False
-    lo, hi = turn.user_end_ms, turn.agent_start_ms
+    lo, hi = min(turn.user_end_ms, turn.agent_start_ms), max(turn.user_end_ms, turn.agent_start_ms)
     return any(lo <= tc.timestamp_ms <= hi for tc in turn.tool_calls)
 
 

@@ -84,9 +84,8 @@ export function WaveformTimeline({
   const pxPerMs = width / Math.max(1, model.durationMs)
   const xOf = useCallback((ms: number) => ms * pxPerMs, [pxPerMs])
 
-  // Peaks are cached per (buffer, width); BOTH lanes are painted per slice so
-  // wav content lands at its true bus position (legacy user WAVs drift behind
-  // bus time — see lib/align.ts — and the agent WAV is an as-played concat).
+  // Peaks are cached per (buffer, width); BOTH lanes are painted directly from
+  // the continuous audio streams aligned to bus time.
   const userSlicePeaks = useMemo(() => {
     if (!userBuffer) return null
     return userSlices.map((slice) => {
@@ -94,13 +93,11 @@ export function WaveformTimeline({
       return peaksForRange(userBuffer, slice.wavStartMs, slice.wavStartMs + slice.durationMs, px)
     })
   }, [userBuffer, userSlices, pxPerMs])
-  const agentSegmentPeaks = useMemo(() => {
+  const agentPeaks = useMemo(() => {
     if (!agentBuffer) return null
-    return model.agentSegments.map((seg) => {
-      const px = Math.max(1, Math.round((seg.busEndMs - seg.busStartMs) * pxPerMs))
-      return peaksForRange(agentBuffer, seg.wavStartMs, seg.wavStartMs + seg.durationMs, px)
-    })
-  }, [agentBuffer, model.agentSegments, pxPerMs])
+    const px = Math.max(1, Math.round(model.durationMs * pxPerMs))
+    return peaksForRange(agentBuffer, 0, model.durationMs, px)
+  }, [agentBuffer, model.durationMs, pxPerMs])
 
   const colors = useMemo(
     () => ({
@@ -167,11 +164,8 @@ export function WaveformTimeline({
       for (const seg of model.userSegments)
         g.fillRect(xOf(seg.busStartMs), userMid - 12, xOf(seg.busEndMs) - xOf(seg.busStartMs), 24)
     }
-    if (agentSegmentPeaks) {
-      model.agentSegments.forEach((seg, i) => {
-        const peaks = agentSegmentPeaks[i]
-        if (peaks) drawLane(g, peaks, xOf(seg.busStartMs), agentMid, colors.agent)
-      })
+    if (agentPeaks) {
+      drawLane(g, agentPeaks, 0, agentMid, colors.agent)
     } else {
       g.fillStyle = colors.agent
       for (const seg of model.agentSegments)
@@ -210,7 +204,7 @@ export function WaveformTimeline({
     model,
     userSlices,
     userSlicePeaks,
-    agentSegmentPeaks,
+    agentPeaks,
     width,
     playheadMs,
     hoverMs,
@@ -220,9 +214,11 @@ export function WaveformTimeline({
 
   const msFromEvent = (e: React.MouseEvent) => {
     const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return 0
+    if (!rect || rect.width <= 0) return 0
     return ((e.clientX - rect.left) / rect.width) * model.durationMs
   }
+
+  const durationSafe = Math.max(1, model.durationMs)
 
   return (
     <div className="timeline-wrap" ref={wrapRef}>
@@ -273,7 +269,7 @@ export function WaveformTimeline({
             onClick={() => onSeek(m.busMs)}
             style={{
               position: 'absolute',
-              left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+              left: `calc(${(m.busMs / durationSafe) * 100}% - 5px)`,
               top: 12,
               width: 10,
               height: 10,
@@ -308,7 +304,7 @@ export function WaveformTimeline({
                 onClick={() => onSeek(m.busMs)}
                 style={{
                   position: 'absolute',
-                  left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+                  left: `calc(${(m.busMs / durationSafe) * 100}% - 5px)`,
                   top: 0,
                   width: 0,
                   height: 0,
@@ -335,7 +331,7 @@ export function WaveformTimeline({
               onClick={() => onSeek(m.busMs)}
               style={{
                 position: 'absolute',
-                left: `calc(${(m.busMs / model.durationMs) * 100}% - 5px)`,
+                left: `calc(${(m.busMs / durationSafe) * 100}% - 5px)`,
                 top: 0,
                 width: 9,
                 height: 9,

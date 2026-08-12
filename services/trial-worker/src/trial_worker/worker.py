@@ -178,6 +178,8 @@ class AgentPlayoutTap:
         self._recorder = recorder
         self._fed = bytearray()  # current utterance's bytes, in feed order
         self.total_fed_bytes = 0  # trial-lifetime counter (drain progress signal)
+        self._utterance_start_ms: float | None = None
+        tee.on("agent_speech_start", self._on_speech_start)
         tee.on("agent_speech_end", self._on_speech_end)
         tee.on("interrupted", self._on_interrupted)
 
@@ -219,10 +221,14 @@ class AgentPlayoutTap:
 
     # -- recording hooks (driven by the tee) -----------------------------------
 
+    def _on_speech_start(self, fields: dict[str, Any]) -> None:
+        self._utterance_start_ms = float(fields.get("timestamp_ms", self._recorder.clock.now_ms()))
+
     def _on_speech_end(self, _fields: dict[str, Any]) -> None:
         # Clean end: the turn's audio fully arrived and fully played.
-        self._recorder.agent.write(bytes(self._fed))
+        self._recorder.record_agent(bytes(self._fed), start_ms=self._utterance_start_ms)
         self._fed.clear()
+        self._utterance_start_ms = None
 
     def _on_interrupted(self, fields: dict[str, Any]) -> None:
         # Barge-in / forced flush: persist only what the listener heard.
@@ -230,9 +236,10 @@ class AgentPlayoutTap:
         frames = round(played_ms * SAMPLE_RATE_AGENT / 1000.0)
         n = min(len(self._fed), frames * BYTES_PER_SAMPLE)
         n -= n % BYTES_PER_SAMPLE
-        self._recorder.agent.write(bytes(self._fed[:n]))
+        self._recorder.record_agent(bytes(self._fed[:n]), start_ms=self._utterance_start_ms)
         self._recorder.record_agent_flush()
         self._fed.clear()
+        self._utterance_start_ms = None
 
 
 # ----------------------------------------------------------- silence keeper
@@ -492,6 +499,7 @@ class TrialWorker:
             # part and pin a flush marker before closing the WAV.
             if queue.is_playing or queue.depth_ms > 0:
                 queue.flush()
+            await keeper.aclose()
             await queue.aclose()
             recorder.close()
             audit.close()
@@ -507,6 +515,7 @@ class TrialWorker:
         artifacts = {
             "user_wav": str(recorder.user.path),
             "agent_wav": str(recorder.agent.path),
+            "conversation_wav": str(artifacts_dir / TrialRecorder.CONVERSATION_WAV),
             "bus_events": str(recorder.events.path),
             "audit_log": str(audit.path),
             "manifest": str(artifacts_dir / TrialRecorder.MANIFEST_JSON),

@@ -127,10 +127,15 @@ class TestTrialRecorder:
         rec.close()
 
         params, payload = read_wav(tmp_path / "aligned" / "user.wav")
-        assert params.nframes == 2_400  # 50 ms audio + 50 ms gap + 50 ms audio
-        assert payload[: len(chunk)] == chunk
-        assert payload[len(chunk) : 2 * len(chunk)] == b"\x00" * len(chunk)
-        assert payload[2 * len(chunk) :] == chunk
+        # 100 ms lead silence + 50 ms audio + 50 ms gap silence + 50 ms audio = 250 ms = 4,000 frames
+        assert params.nframes == 4_000
+        silence_100ms = b"\x00" * (100 * 16 * 2)
+        silence_50ms = b"\x00" * (50 * 16 * 2)
+        assert payload[: len(silence_100ms)] == silence_100ms
+        assert payload[len(silence_100ms) : len(silence_100ms) + len(chunk)] == chunk
+        offset = len(silence_100ms) + len(chunk)
+        assert payload[offset : offset + len(silence_50ms)] == silence_50ms
+        assert payload[offset + len(silence_50ms) :] == chunk
 
     def test_end_to_end(self, tmp_path: Path) -> None:
         clock = VirtualClock()
@@ -142,7 +147,7 @@ class TestTrialRecorder:
         clock.advance(250.0)
         rec.record_user(user_pcm)
         rec.events.emit("audio_start", 0, speaker="agent", turn=0)
-        rec.agent.write(agent_pcm)
+        rec.record_agent(agent_pcm, start_ms=0.0)
         flush_pos = rec.record_agent_flush()
         assert flush_pos == 300.0
         rec.events.emit("audio_end", 300, speaker="agent", turn=0)
@@ -151,21 +156,37 @@ class TestTrialRecorder:
         rec.close()
         rec.close()  # double-close safe
 
-        for name in ("user.wav", "agent.wav", "bus_events.jsonl", "manifest.json"):
+        for name in (
+            "user.wav",
+            "agent.wav",
+            "conversation.wav",
+            "bus_events.jsonl",
+            "manifest.json",
+        ):
             assert (trial_dir / name).exists()
 
         uparams, upayload = read_wav(trial_dir / "user.wav")
         aparams, apayload = read_wav(trial_dir / "agent.wav")
-        assert (uparams.framerate, aparams.framerate) == (16_000, 24_000)
-        assert upayload == user_pcm
-        assert apayload == agent_pcm
+        cparams, cpayload = read_wav(trial_dir / "conversation.wav")
+        assert uparams.framerate == 16_000
+        assert aparams.framerate == 24_000
+        assert cparams.framerate == 24_000
+        assert cparams.nchannels == 2
+
+        # Both channels aligned 1:1 on the wall clock to total duration 1234 ms
+        assert uparams.nframes == 1234 * 16
+        assert aparams.nframes == 1234 * 24
+        assert cparams.nframes == 1234 * 24
 
         manifest = json.loads((trial_dir / "manifest.json").read_text())
-        assert manifest["channels"]["user"]["duration_ms"] == 200.0
+        assert manifest["channels"]["user"]["duration_ms"] == 1234.0
         assert manifest["channels"]["user"]["sample_rate"] == 16_000
-        assert manifest["channels"]["user"]["timeline_origin_ms"] == 250.0
-        assert manifest["channels"]["agent"]["duration_ms"] == 300.0
+        assert manifest["channels"]["user"]["timeline_origin_ms"] == 0.0
+        assert manifest["channels"]["agent"]["duration_ms"] == 1234.0
         assert manifest["channels"]["agent"]["markers"] == [[300.0, "flush"]]
+        assert manifest["channels"]["conversation"]["filename"] == "conversation.wav"
+        assert manifest["channels"]["conversation"]["channels"] == 2
+        assert manifest["channels"]["conversation"]["sample_rate"] == 24_000
         assert manifest["events"]["count"] == 2
         assert manifest["bus_time_ms_at_close"] == 1234.0
 
@@ -173,3 +194,90 @@ class TestTrialRecorder:
         assert len(lines) == 2
         for line in lines:
             BusEvent.model_validate_json(line)
+
+    def test_empty_session_generates_valid_stereo_master(self, tmp_path: Path) -> None:
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-empty"
+        rec = TrialRecorder(trial_dir, clock)
+        rec.close()
+
+        cparams, cpayload = read_wav(trial_dir / "conversation.wav")
+        assert cparams.framerate == 24_000
+        assert cparams.nchannels == 2
+        assert cparams.nframes == 0
+        assert cpayload == b""
+
+        manifest = json.loads((trial_dir / "manifest.json").read_text())
+        assert manifest["channels"]["user"]["duration_ms"] == 0.0
+        assert manifest["channels"]["agent"]["duration_ms"] == 0.0
+        assert manifest["channels"]["conversation"]["duration_ms"] == 0.0
+
+    def test_user_only_session_pads_agent_and_master(self, tmp_path: Path) -> None:
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-user-only"
+        rec = TrialRecorder(trial_dir, clock)
+
+        user_pcm = sine_pcm(220.0, 500, 16_000)
+        rec.record_user(user_pcm)
+        clock.advance(500.0)
+        rec.close()
+
+        uparams, upayload = read_wav(trial_dir / "user.wav")
+        aparams, apayload = read_wav(trial_dir / "agent.wav")
+        cparams, cpayload = read_wav(trial_dir / "conversation.wav")
+
+        assert uparams.nframes == 500 * 16
+        assert aparams.nframes == 500 * 24
+        assert cparams.nframes == 500 * 24
+        assert apayload == b"\x00" * (500 * 24 * 2)
+
+    def test_agent_only_session_pads_user_and_master(self, tmp_path: Path) -> None:
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-agent-only"
+        rec = TrialRecorder(trial_dir, clock)
+
+        agent_pcm = sine_pcm(330.0, 400, 24_000)
+        clock.advance(100.0)
+        rec.record_agent(agent_pcm, start_ms=100.0)
+        clock.advance(400.0)
+        rec.close()
+
+        uparams, upayload = read_wav(trial_dir / "user.wav")
+        aparams, apayload = read_wav(trial_dir / "agent.wav")
+        cparams, cpayload = read_wav(trial_dir / "conversation.wav")
+
+        assert uparams.nframes == 500 * 16
+        assert aparams.nframes == 500 * 24
+        assert cparams.nframes == 500 * 24
+        assert upayload == b"\x00" * (500 * 16 * 2)
+
+    def test_rapid_consecutive_interruptions(self, tmp_path: Path) -> None:
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-rapid-bargein"
+        rec = TrialRecorder(trial_dir, clock)
+
+        # Turn 1: 300 ms audio cut at 100 ms
+        agent_pcm_1 = sine_pcm(330.0, 100, 24_000)
+        clock.advance(50.0)
+        rec.record_agent(agent_pcm_1, start_ms=50.0)
+        rec.record_agent_flush()
+
+        # Turn 2: 400 ms audio cut at 150 ms
+        agent_pcm_2 = sine_pcm(440.0, 150, 24_000)
+        clock.advance(200.0)
+        rec.record_agent(agent_pcm_2, start_ms=250.0)
+        rec.record_agent_flush()
+
+        clock.advance(200.0)
+        rec.close()
+
+        uparams, _ = read_wav(trial_dir / "user.wav")
+        aparams, _ = read_wav(trial_dir / "agent.wav")
+        cparams, _ = read_wav(trial_dir / "conversation.wav")
+
+        # Total duration = 50 + 200 + 200 = 450 ms
+        total_ms = 450.0
+        assert uparams.nframes == int(total_ms * 16)
+        assert aparams.nframes == int(total_ms * 24)
+        assert cparams.nframes == int(total_ms * 24)
+

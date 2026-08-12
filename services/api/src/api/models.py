@@ -55,6 +55,7 @@ class CellResult(BaseModel):
     condition: str  # "clean" or a perturbation id
     eva_a: PassRatesOut | None = None
     eva_x: PassRatesOut | None = None
+    eva_s: PassRatesOut | None = None
 
 
 class ResultsResponse(BaseModel):
@@ -147,6 +148,7 @@ class TrialPassRecord(BaseModel):
     scenario_id: str
     eva_a: bool | None = None
     eva_x: bool | None = None
+    eva_s: bool | None = None
     metrics: dict[str, bool] | None = None
 
 

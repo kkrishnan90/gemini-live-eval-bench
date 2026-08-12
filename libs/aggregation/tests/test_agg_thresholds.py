@@ -44,7 +44,8 @@ def test_overrides_change_gating_and_reject_unknown_metric():
 
 def test_dimension_passes_uses_judges_scoring():
     dims = ThresholdSet.default().dimension_passes(dict(PASSING, turn_taking=0.5))
-    assert dims == {"eva_a": True, "eva_x": False}
+    assert dims["eva_a"] is True
+    assert dims["eva_x"] is False
 
 
 def test_recompute_is_pure_over_immutable_raw_scores():

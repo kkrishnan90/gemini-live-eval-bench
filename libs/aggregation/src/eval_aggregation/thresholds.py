@@ -15,13 +15,20 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from eval_judges.scoring import EVA_A_METRICS, EVA_X_METRICS, passes_eva_a, passes_eva_x
+from eval_judges.scoring import (
+    EVA_A_METRICS,
+    EVA_S_METRICS,
+    EVA_X_METRICS,
+    passes_eva_a,
+    passes_eva_s,
+    passes_eva_x,
+)
 from eval_schemas import DEFAULT_THRESHOLDS
 
 __all__ = ["ALL_METRICS", "ThresholdSet", "recompute"]
 
-#: All thresholded metrics, in dimension order (EVA-A then EVA-X).
-ALL_METRICS: tuple[str, ...] = EVA_A_METRICS + EVA_X_METRICS
+#: All thresholded metrics, in dimension order (EVA-A, EVA-X, EVA-S).
+ALL_METRICS: tuple[str, ...] = EVA_A_METRICS + EVA_X_METRICS + EVA_S_METRICS
 
 
 @dataclass(frozen=True)
@@ -59,7 +66,7 @@ class ThresholdSet:
             value = scores.get(metric)
             if value is None:
                 continue
-            out[metric] = float(value) >= self.values[metric]
+            out[metric] = float(value) >= self.values.get(metric, 0.0)
         return out
 
     def passes_eva_a(self, scores: Mapping[str, float]) -> bool:
@@ -68,12 +75,18 @@ class ThresholdSet:
     def passes_eva_x(self, scores: Mapping[str, float]) -> bool:
         return passes_eva_x(_drop_nones(scores), self.values)
 
+    def passes_eva_s(self, scores: Mapping[str, float]) -> bool:
+        return passes_eva_s(_drop_nones(scores), self.values)
+
     def dimension_passes(self, scores: Mapping[str, float]) -> dict[str, bool]:
-        """``{"eva_a": bool, "eva_x": bool}`` via :mod:`eval_judges.scoring`."""
-        return {
+        """``{"eva_a": bool, "eva_x": bool, "eva_s": bool}`` via :mod:`eval_judges.scoring`."""
+        out = {
             "eva_a": self.passes_eva_a(scores),
             "eva_x": self.passes_eva_x(scores),
         }
+        if "adversarial_robustness" in scores:
+            out["eva_s"] = self.passes_eva_s(scores)
+        return out
 
 
 def _drop_nones(scores: Mapping[str, Any]) -> dict[str, float]:
@@ -124,6 +137,7 @@ def recompute(
             "scenario_id": _field(trial, "scenario_id"),
             "eva_a": None,
             "eva_x": None,
+            "eva_s": None,
             "metrics": None,
         }
         if scores is not None:
@@ -136,5 +150,9 @@ def recompute(
                 record["eva_x"] = tset.passes_eva_x(scores)
             except KeyError:
                 record["eva_x"] = None
+            try:
+                record["eva_s"] = tset.passes_eva_s(scores)
+            except KeyError:
+                record["eva_s"] = None
         out.append(record)
     return out

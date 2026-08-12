@@ -275,6 +275,7 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
     for name in (
         "user.wav",
         "agent.wav",
+        "conversation.wav",
         "bus_events.jsonl",
         "audit_log.jsonl",
         "manifest.json",
@@ -288,6 +289,7 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
         [
             "user.wav",
             "agent.wav",
+            "conversation.wav",
             "bus_events.jsonl",
             "audit_log.jsonl",
             "manifest.json",
@@ -302,8 +304,9 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
     assert len(tts.synthesized) == 3
     assert wav_duration_ms(d / "user.wav") >= 3 * TTS_UTTERANCE_MS - 5
 
-    # agent WAV: three clean utterances, recorded as played, no flush markers
-    assert abs(wav_duration_ms(d / "agent.wav") - 3 * AGENT_UTTERANCE_MS) < 5
+    # agent WAV: continuous stream aligned 1:1 with user and conversation WAVs
+    assert abs(wav_duration_ms(d / "agent.wav") - wav_duration_ms(d / "user.wav")) < 5
+    assert abs(wav_duration_ms(d / "conversation.wav") - wav_duration_ms(d / "agent.wav")) < 5
     manifest = json.loads((d / "manifest.json").read_text())
     assert manifest["channels"]["agent"]["markers"] == []
 
@@ -382,9 +385,9 @@ async def test_silent_agent_times_out(tmp_path: Path) -> None:
     assert clock.now_ms() >= 45_000.0
 
     d = spec.artifacts_dir
-    # artifacts still finalized: empty agent channel, user channel has audio
-    assert wav_duration_ms(d / "agent.wav") == 0
-    assert wav_duration_ms(d / "user.wav") > 0
+    # artifacts still finalized: agent channel filled with silence, user channel has audio
+    assert abs(wav_duration_ms(d / "agent.wav") - wav_duration_ms(d / "user.wav")) < 5
+    assert wav_duration_ms(d / "user.wav") >= 45_000.0
     completion = json.loads((d / "completion.json").read_text())
     assert completion["score"] == 0
     audit = read_jsonl(d / "audit_log.jsonl")

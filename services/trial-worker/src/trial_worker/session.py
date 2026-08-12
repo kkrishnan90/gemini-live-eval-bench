@@ -33,6 +33,7 @@ never reads time directly.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -105,6 +106,7 @@ class AgentLeg:
         self._stopped = False
         self._go_away_pending = False
         self._turn = 0
+        self._reconnect_lock = asyncio.Lock()
 
         self.latest_handle: str | None = None
         self.resumed = False
@@ -319,38 +321,39 @@ class AgentLeg:
         docstring). Up to ``max_reconnect_attempts`` connection attempts, each
         audit-logged; exhaustion raises :class:`AgentLegError`.
         """
-        self._audit.emit(
-            "disconnect",
-            turn=self._turn,
-            session={"reason": reason, "handle_stored": bool(self.latest_handle)},
-        )
-        await self._close_session()
-        last_error: Exception | None = None
-        for attempt in range(1, self._max_reconnect_attempts + 1):
-            try:
-                await self._open_session()
-            except Exception as exc:  # noqa: BLE001 - every connect failure retries
-                last_error = exc
-                self._audit.emit(
-                    "reconnect_failed",
-                    turn=self._turn,
-                    session={"attempt": attempt, "error": str(exc)},
-                )
-            else:
-                self.resumed = True
-                self._go_away_pending = False
-                self._audit.emit(
-                    "reconnect",
-                    turn=self._turn,
-                    session={
-                        "attempt": attempt,
-                        "reason": reason,
-                        "resumed_with_handle": bool(self.latest_handle),
-                    },
-                )
-                return
-        msg = f"reconnect failed after {self._max_reconnect_attempts} attempts (reason: {reason})"
-        raise AgentLegError(msg) from last_error
+        async with self._reconnect_lock:
+            self._audit.emit(
+                "disconnect",
+                turn=self._turn,
+                session={"reason": reason, "handle_stored": bool(self.latest_handle)},
+            )
+            await self._close_session()
+            last_error: Exception | None = None
+            for attempt in range(1, self._max_reconnect_attempts + 1):
+                try:
+                    await self._open_session()
+                except Exception as exc:  # noqa: BLE001 - every connect failure retries
+                    last_error = exc
+                    self._audit.emit(
+                        "reconnect_failed",
+                        turn=self._turn,
+                        session={"attempt": attempt, "error": str(exc)},
+                    )
+                else:
+                    self.resumed = True
+                    self._go_away_pending = False
+                    self._audit.emit(
+                        "reconnect",
+                        turn=self._turn,
+                        session={
+                            "attempt": attempt,
+                            "reason": reason,
+                            "resumed_with_handle": bool(self.latest_handle),
+                        },
+                    )
+                    return
+            msg = f"reconnect failed after {self._max_reconnect_attempts} attempts (reason: {reason})"
+            raise AgentLegError(msg) from last_error
 
     def _connect_config(self) -> types.LiveConnectConfig:
         if not self.latest_handle:

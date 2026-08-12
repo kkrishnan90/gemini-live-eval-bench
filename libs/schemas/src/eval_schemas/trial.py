@@ -24,6 +24,7 @@ class TrialArtifacts(StrictModel):
 
     user_wav: str
     agent_wav: str
+    conversation_wav: str | None = None
     audit_log: str
     bus_events: str
     final_db: str

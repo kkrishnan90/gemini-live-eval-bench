@@ -3,10 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { useTrial, useTrialArtifacts } from '../api/hooks'
 import {
-  agentSlices,
-  computeUserSlices,
-  silenceRegions,
-  speechTimeMs,
   type WavSlice,
 } from '../lib/align'
 import { fixtureBundle, isPlayable, resolveBundle, type ResolvedBundle } from '../lib/artifacts'
@@ -232,7 +228,6 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
   })
   const [playheadMs, setPlayheadMs] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [skipSilences, setSkipSilences] = useState(true)
   const transportRef = useRef<Transport | null>(null)
   const rafRef = useRef(0)
 
@@ -252,27 +247,13 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     }
   }, [bundle, model])
 
-  // User-lane alignment: same slices drive the Transport scheduler and the
-  // waveform painting, so audible position == painted playhead (legacy WAVs
-  // drift behind bus time; see lib/align.ts).
+  // Continuous recordings: user and agent are unbroken 1:1 streams aligned
+  // from session onset t=0; no heuristic slicing or silence chopping.
   const userSlices: WavSlice[] = useMemo(() => {
     if (!model) return []
     if (!buffers.user) return []
-    const originMs = data.data?.manifest?.channels.user.timeline_origin_ms ?? null
-    return computeUserSlices(
-      buffers.user.getChannelData(0),
-      buffers.user.sampleRate,
-      model.userSegments,
-      model.durationMs,
-      typeof originMs === 'number' ? originMs : null,
-    )
-  }, [buffers.user, model, data.data])
-
-  const silence = useMemo(() => (model ? silenceRegions(model) : []), [model])
-  const speechMs = useMemo(() => (model ? speechTimeMs(model) : 0), [model])
-
-  const skipRef = useRef(skipSilences)
-  skipRef.current = skipSilences
+    return [{ busStartMs: 0, wavStartMs: 0, durationMs: model.durationMs }]
+  }, [buffers.user, model])
 
   useEffect(() => {
     if (!model) return
@@ -280,21 +261,14 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     transportRef.current = new Transport(
       buffers.user,
       buffers.agent,
-      userSlices,
-      agentSlices(model),
-      silence,
       model.durationMs,
-      { skipSilences: skipRef.current, onEnded: () => setPlaying(false) },
+      { onEnded: () => setPlaying(false) },
     )
     return () => {
       transportRef.current?.dispose()
       transportRef.current = null
     }
-  }, [buffers, model, userSlices, silence])
-
-  useEffect(() => {
-    if (transportRef.current) transportRef.current.skipSilences = skipSilences
-  }, [skipSilences])
+  }, [buffers, model])
 
   useEffect(() => {
     if (!playing) return
@@ -410,17 +384,6 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
               </button>
               <span className="mono small">
                 {fmtMs(playheadMs)} / {fmtMs(model.durationMs)}
-              </span>
-              <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={skipSilences}
-                  onChange={(e) => setSkipSilences(e.target.checked)}
-                />
-                Skip long pauses (agent thinking time)
-              </label>
-              <span className="small muted mono">
-                speech {fmtMs(speechMs)} of {fmtMs(model.durationMs)} total
               </span>
               {!buffers.user && !buffers.agent && (
                 <span className="small muted">audio unavailable — timeline still navigable</span>

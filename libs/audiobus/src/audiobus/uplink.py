@@ -36,7 +36,7 @@ _INT16_MAX = 32767
 #: Streamed pacing starts once this much audio is buffered (and synthesis is
 #: outpacing real time) — the margin that keeps mid-utterance underruns, and
 #: the VAD end-of-speech misfires they would cause, out of the uplink.
-STREAM_PREFILL_MS = 2_000.0
+STREAM_PREFILL_MS = 250.0
 #: Minimum observed synthesis rate (audio seconds per wall second) before
 #: streamed pacing starts; ≥1 real-time consumption then shrinks the buffer
 #: only when the provider actually stalls.

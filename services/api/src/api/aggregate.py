@@ -20,7 +20,7 @@ from eval_aggregation import (
 
 __all__ = ["build_deltas", "build_results", "condition_of"]
 
-DIMENSIONS = ("eva_a", "eva_x")
+DIMENSIONS = ("eva_a", "eva_x", "eva_s")
 CLEAN = "clean"
 
 

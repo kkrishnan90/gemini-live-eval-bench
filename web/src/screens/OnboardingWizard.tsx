@@ -15,6 +15,12 @@ import {
   ZOMATO_SAMPLE_LABEL,
   ZOMATO_THRESHOLD_OVERRIDES,
 } from '../samples/zomatoRiderSample'
+import {
+  INSURANCE_RECOMMENDED_COUNTS,
+  INSURANCE_SAMPLE_LABEL,
+  INSURANCE_SUPPORT_SAMPLE,
+  INSURANCE_THRESHOLD_OVERRIDES,
+} from '../samples/insuranceSupportSample'
 
 /** §10 EVA-Bench calibrated defaults (eval_schemas.DEFAULT_THRESHOLDS). */
 export const DEFAULT_THRESHOLDS: Record<string, number> = {
@@ -24,6 +30,11 @@ export const DEFAULT_THRESHOLDS: Record<string, number> = {
   turn_taking: 0.8,
   progression: 0.5,
   conciseness: 0.5,
+  tonality: 0.7,
+  fcsr: 0.9,
+  instruction_following: 0.85,
+  adversarial_robustness: 0.9,
+  context_retention: 0.8,
 }
 
 export interface WizardState {
@@ -92,6 +103,29 @@ export function sampleWizardState(): WizardState {
     })),
     entityTypes: use_case.entity_types.map((e) => ({ ...e })),
     thresholds: { ...DEFAULT_THRESHOLDS, ...ZOMATO_THRESHOLD_OVERRIDES },
+  }
+}
+
+export function sampleInsuranceWizardState(): WizardState {
+  const { use_case, agent_configs } = INSURANCE_SUPPORT_SAMPLE
+  return {
+    name: use_case.name,
+    overview: use_case.overview,
+    resolutionDefinition: use_case.resolution_definition ?? '',
+    policies: use_case.policies.join('\n'),
+    configs: agent_configs.map((c) => ({
+      config_id: c.config_id,
+      system_instruction: c.system_instruction,
+      voice: c.voice,
+      language: c.language,
+    })),
+    tools: (agent_configs[0]?.tools ?? []).map((t) => ({
+      name: t.name,
+      description: t.description,
+      parametersJson: JSON.stringify(t.parameters, null, 2),
+    })),
+    entityTypes: use_case.entity_types.map((e) => ({ ...e })),
+    thresholds: { ...DEFAULT_THRESHOLDS, ...INSURANCE_THRESHOLD_OVERRIDES },
   }
 }
 
@@ -295,6 +329,27 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
     setSampleLoaded(true)
   }
 
+  const loadInsuranceSample = () => {
+    const dirty =
+      JSON.stringify(state) !== JSON.stringify(initialState) ||
+      nSingle !== 3 ||
+      nMulti !== 0 ||
+      nAdversarial !== 0
+    if (
+      dirty &&
+      !window.confirm(
+        'Loading the sample replaces everything you have entered across all wizard steps. Continue?',
+      )
+    )
+      return
+    setState(sampleInsuranceWizardState())
+    setNSingle(INSURANCE_RECOMMENDED_COUNTS.n_single)
+    setNMulti(INSURANCE_RECOMMENDED_COUNTS.n_multi)
+    setNAdversarial(INSURANCE_RECOMMENDED_COUNTS.n_adversarial)
+    setAttempted(false)
+    setSampleLoaded(true)
+  }
+
   const startGeneration = async () => {
     setGen({ phase: 'starting' })
     try {
@@ -386,9 +441,12 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
       <div className="card">
         {step === 'use-case' && (
           <>
-            <div className="row" style={{ alignItems: 'center', marginBottom: 12 }}>
+            <div className="row" style={{ alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
               <button type="button" className="btn" onClick={loadSample}>
                 {ZOMATO_SAMPLE_LABEL}
+              </button>
+              <button type="button" className="btn" onClick={loadInsuranceSample}>
+                {INSURANCE_SAMPLE_LABEL}
               </button>
               {sampleLoaded ? (
                 <p role="status" className="small muted" style={{ margin: 0 }}>

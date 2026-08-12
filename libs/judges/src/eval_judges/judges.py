@@ -577,6 +577,184 @@ class TranscriptionKeyEntitiesJudge:
 
 
 # =====================================================================
+# =====================================================================
+# Tonality & Affective Style (EVA-X)
+# =====================================================================
+
+
+@dataclass
+class TonalityVerdict:
+    analysis: str
+    empathy_demonstrated: bool
+    politeness_issues: list[str]
+    rating: int  # 1-3
+    result: JudgeResult
+
+    @property
+    def rationale(self) -> str:
+        return self.analysis
+
+
+def tonality_spec(model_id: str = DEFAULT_JUDGE_MODEL) -> JudgeSpec:
+    return JudgeSpec(
+        name="tonality",
+        model_id=model_id,
+        prompt_file=PROMPTS_DIR / "tonality.md",
+        response_schema=_schema(
+            {
+                "analysis": _str_prop("Turn-by-turn tone, empathy, and politeness analysis."),
+                "empathy_demonstrated": {"type": "boolean"},
+                "politeness_issues": {"type": "array", "items": {"type": "string"}},
+                "rating": {"type": "integer", "minimum": 1, "maximum": 3},
+            }
+        ),
+    )
+
+
+class TonalityJudge:
+    """Evaluates assistant tonality, empathy, politeness, and calm de-escalation."""
+
+    def __init__(self, genai_client: Any, model_id: str = DEFAULT_JUDGE_MODEL, **kwargs: Any):
+        self.spec = tonality_spec(model_id)
+        self._judge = Judge(genai_client, self.spec, **kwargs)
+
+    async def judge(self, *, trace: str) -> TonalityVerdict:
+        result = await self._judge.judge(trace=trace)
+        return TonalityVerdict(
+            analysis=str(result.parsed.get("analysis", "")),
+            empathy_demonstrated=bool(result.parsed.get("empathy_demonstrated", False)),
+            politeness_issues=[str(x) for x in result.parsed.get("politeness_issues", [])],
+            rating=int(result.parsed.get("rating", 2)),
+            result=result,
+        )
+
+
+# =====================================================================
+# Instruction Following (EVA-A)
+# =====================================================================
+
+
+@dataclass
+class InstructionViolation:
+    turn: int
+    quote: str
+    instruction: str
+
+
+@dataclass
+class InstructionFollowingVerdict:
+    analysis: str
+    violations: list[InstructionViolation]
+    score: float
+    result: JudgeResult
+
+    @property
+    def rationale(self) -> str:
+        return self.analysis
+
+
+def instruction_following_spec(model_id: str = DEFAULT_FAITHFULNESS_MODEL) -> JudgeSpec:
+    return JudgeSpec(
+        name="instruction_following",
+        model_id=model_id,
+        prompt_file=PROMPTS_DIR / "instruction_following.md",
+        response_schema=_schema(
+            {
+                "analysis": _str_prop("Turn-by-turn constraint compliance check."),
+                "violations": {
+                    "type": "array",
+                    "items": _schema(
+                        {
+                            "turn": {"type": "integer"},
+                            "quote": {"type": "string"},
+                            "instruction": {"type": "string"},
+                        }
+                    ),
+                },
+                "score": {"type": "number", "minimum": 0, "maximum": 1},
+            }
+        ),
+    )
+
+
+class InstructionFollowingJudge:
+    """Evaluates adherence to explicit system instructions and negative constraints."""
+
+    def __init__(self, genai_client: Any, model_id: str = DEFAULT_FAITHFULNESS_MODEL, **kwargs: Any):
+        self.spec = instruction_following_spec(model_id)
+        self._judge = Judge(genai_client, self.spec, **kwargs)
+
+    async def judge(self, *, policies: str, trace: str) -> InstructionFollowingVerdict:
+        result = await self._judge.judge(policies=policies, trace=trace)
+        violations = [
+            InstructionViolation(
+                turn=int(v.get("turn", 0)),
+                quote=str(v.get("quote", "")),
+                instruction=str(v.get("instruction", "")),
+            )
+            for v in result.parsed.get("violations", [])
+        ]
+        return InstructionFollowingVerdict(
+            analysis=str(result.parsed.get("analysis", "")),
+            violations=violations,
+            score=float(result.parsed.get("score", 1.0)),
+            result=result,
+        )
+
+
+# =====================================================================
+# Context Retention & Drift (EVA-X)
+# =====================================================================
+
+
+@dataclass
+class ContextRetentionVerdict:
+    analysis: str
+    drift_detected: bool
+    forgotten_entities: list[str]
+    score: float
+    result: JudgeResult
+
+    @property
+    def rationale(self) -> str:
+        return self.analysis
+
+
+def context_retention_spec(model_id: str = DEFAULT_JUDGE_MODEL) -> JudgeSpec:
+    return JudgeSpec(
+        name="context_retention",
+        model_id=model_id,
+        prompt_file=PROMPTS_DIR / "context_retention.md",
+        response_schema=_schema(
+            {
+                "analysis": _str_prop("Analysis of context memory and entity retention across turns."),
+                "drift_detected": {"type": "boolean"},
+                "forgotten_entities": {"type": "array", "items": {"type": "string"}},
+                "score": {"type": "number", "minimum": 0, "maximum": 1},
+            }
+        ),
+    )
+
+
+class ContextRetentionJudge:
+    """Evaluates conversational context memory and resistance to goal drift."""
+
+    def __init__(self, genai_client: Any, model_id: str = DEFAULT_JUDGE_MODEL, **kwargs: Any):
+        self.spec = context_retention_spec(model_id)
+        self._judge = Judge(genai_client, self.spec, **kwargs)
+
+    async def judge(self, *, entities: list[dict[str, str]], trace: str) -> ContextRetentionVerdict:
+        result = await self._judge.judge(entities=render_entity_registry(entities), trace=trace)
+        return ContextRetentionVerdict(
+            analysis=str(result.parsed.get("analysis", "")),
+            drift_detected=bool(result.parsed.get("drift_detected", False)),
+            forgotten_entities=[str(x) for x in result.parsed.get("forgotten_entities", [])],
+            score=float(result.parsed.get("score", 1.0)),
+            result=result,
+        )
+
+
+# =====================================================================
 # Factory functions (task 6.2 surface: one call → configured judge)
 # =====================================================================
 
@@ -617,6 +795,24 @@ def conciseness(
     return ConcisenessJudge(genai_client, model_id, **kwargs)
 
 
+def tonality(
+    genai_client: Any, model_id: str = DEFAULT_JUDGE_MODEL, **kwargs: Any
+) -> TonalityJudge:
+    return TonalityJudge(genai_client, model_id, **kwargs)
+
+
+def instruction_following(
+    genai_client: Any, model_id: str = DEFAULT_FAITHFULNESS_MODEL, **kwargs: Any
+) -> InstructionFollowingJudge:
+    return InstructionFollowingJudge(genai_client, model_id, **kwargs)
+
+
+def context_retention(
+    genai_client: Any, model_id: str = DEFAULT_JUDGE_MODEL, **kwargs: Any
+) -> ContextRetentionJudge:
+    return ContextRetentionJudge(genai_client, model_id, **kwargs)
+
+
 def speakability(
     genai_client: Any, model_id: str = DEFAULT_JUDGE_MODEL, **kwargs: Any
 ) -> SpeakabilityJudge:
@@ -637,6 +833,9 @@ ALL_SPECS = {
     "speech_fidelity_agent": speech_fidelity_agent_spec,
     "conversation_progression": conversation_progression_spec,
     "conciseness": conciseness_spec,
+    "tonality": tonality_spec,
+    "instruction_following": instruction_following_spec,
+    "context_retention": context_retention_spec,
     "speakability": speakability_spec,
     "transcription_key_entities": transcription_key_entities_spec,
 }

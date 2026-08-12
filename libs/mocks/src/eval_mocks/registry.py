@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .executor import MockTool
+from .insurance import INSURANCE_IGNORE_FIELDS, insurance_toolset
 from .zomato import ZOMATO_IGNORE_FIELDS, zomato_toolset
 
 __all__ = ["ignore_fields_for", "known_domains", "register_toolset", "toolset_for"]
@@ -20,6 +21,8 @@ __all__ = ["ignore_fields_for", "known_domains", "register_toolset", "toolset_fo
 #: domain key -> (toolset factory, hashing ignore-field patterns)
 _REGISTRY: dict[str, tuple[Callable[[], list[MockTool]], frozenset[str]]] = {
     "zomato": (zomato_toolset, ZOMATO_IGNORE_FIELDS),
+    "insurance": (insurance_toolset, INSURANCE_IGNORE_FIELDS),
+    "allied-insurance": (insurance_toolset, INSURANCE_IGNORE_FIELDS),
 }
 
 

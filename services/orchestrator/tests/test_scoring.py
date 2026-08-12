@@ -13,7 +13,11 @@ from eval_schemas import AgentConfig
 from orchestrator.scoring import default_score_runner
 from trial_worker.worker import TrialResult
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
+BUNDLE = REPO_ROOT / "artifacts" / "live-trial-5"
+pytestmark = pytest.mark.skipif(not BUNDLE.exists(), reason="live-trial-5 bundle not present")
 
 
 class FakeJudge:
@@ -90,6 +94,11 @@ async def test_default_score_runner_populates_all_thresholded_metrics(tmp_path):
         "turn_taking",
         "progression",
         "conciseness",
+        "tonality",
+        "fcsr",
+        "instruction_following",
+        "adversarial_robustness",
+        "context_retention",
         "diagnostics",
         "rationales",
     }

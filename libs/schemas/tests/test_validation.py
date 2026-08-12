@@ -83,6 +83,11 @@ def test_run_threshold_defaults():
         "turn_taking": 0.8,
         "progression": 0.5,
         "conciseness": 0.5,
+        "tonality": 0.7,
+        "fcsr": 0.9,
+        "instruction_following": 0.85,
+        "adversarial_robustness": 0.9,
+        "context_retention": 0.8,
     }
     # Default dict must be a copy, not the shared module constant.
     run.thresholds["task_completion"] = 0.0

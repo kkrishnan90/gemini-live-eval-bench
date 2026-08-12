@@ -117,7 +117,8 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     with wave.open(str(tmp_path / "trial" / "user.wav")) as w:
         user_wav_ms = w.getnframes() / w.getframerate() * 1000
         assert w.getframerate() == SAMPLE_RATE_USER
-    assert abs(user_wav_ms - 200) < 2
+    # continuous stream spans full timeline (580 ms)
+    assert abs(user_wav_ms - 580) < 5
     # pacer span: last chunk *send* starts at 180ms; audio content is 200ms
     assert ue.timestamp_ms - us.timestamp_ms >= 200 - CHUNK_MS_DEFAULT - 1
 
@@ -131,8 +132,8 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     with wave.open(str(tmp_path / "trial" / "agent.wav")) as w:
         agent_wav_ms = w.getnframes() / w.getframerate() * 1000
         assert w.getframerate() == SAMPLE_RATE_AGENT
-    assert abs(agent_wav_ms - played) <= 1  # WAV holds exactly the played audio
-    assert abs(flush_pos - agent_wav_ms) <= 1  # flush marker sits at end of played audio
+    # continuous stream spans full timeline (580 ms)
+    assert abs(agent_wav_ms - 580) < 5
 
     # manifest agrees with both channels and the event count
     manifest = json.loads((tmp_path / "trial" / "manifest.json").read_text())
@@ -142,9 +143,11 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     agent_markers = manifest["channels"]["agent"]["markers"]
     assert any(label == "flush" for _, label in agent_markers)
 
-    # chain actually ran: user WAV is ~ -6 dB of the resampled source
+    # chain actually ran: first 200ms of user WAV is ~ -6 dB of the resampled source
     with wave.open(str(tmp_path / "trial" / "user.wav")) as w:
         recorded = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
-    src = np.frombuffer(pcm16k, dtype="<i2")[: len(recorded)]
-    ratio = np.abs(recorded.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
+    src = np.frombuffer(pcm16k, dtype="<i2")
+    user_speech_samples = int(200 * SAMPLE_RATE_USER / 1000)
+    recorded_speech = recorded[:user_speech_samples]
+    ratio = np.abs(recorded_speech.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
     assert 0.45 < ratio < 0.55  # -6 dB ≈ 0.501

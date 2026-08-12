@@ -194,9 +194,9 @@ def test_registry_dispatches_only_zomato_sample(scenario):
         "escalate_to_fleet_coach",
     }
     assert ignore_fields_for(scenario) == ZOMATO_IGNORE_FIELDS
-    assert known_domains() == ["zomato"]
-    with pytest.raises(LookupError, match="airline"):
-        toolset_for({"domain": "airline"})
+    assert "zomato" in known_domains()
+    with pytest.raises(LookupError, match="pizzeria"):
+        toolset_for({"domain": "pizzeria"})
 
 
 def test_registry_unknown_domain_lists_known(scenario):

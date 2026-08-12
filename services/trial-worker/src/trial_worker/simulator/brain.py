@@ -43,7 +43,7 @@ _END_CALL_DESCRIPTION = (
     "Hang up the phone call. Call this ONLY when one of these conditions holds: "
     "(1) goal_resolved — the agent confirmed your goal is fully resolved; "
     "(2) transferred — the agent transferred you elsewhere; "
-    "(3) no_progress — no progress has been made for 5 consecutive turns; "
+    "(3) no_progress — no progress has been made for 10 consecutive turns; "
     "(4) agent_closed — the agent said goodbye / closed the conversation; "
     "(5) cannot_fulfill — the agent said your request cannot be fulfilled; "
     "(6) agent_error — the agent reported a processing error it cannot recover from. "
@@ -233,7 +233,7 @@ class SimulatorBrain:
             "## Ending the call\n"
             "Use the end_call tool to hang up, and ONLY under one of its six listed "
             "conditions (goal_resolved, transferred, no_progress "
-            "for 5 consecutive turns, agent_closed, cannot_fulfill, agent_error). "
+            "for 10 consecutive turns, agent_closed, cannot_fulfill, agent_error). "
             "For a normal completed call, return a brief goodbye as text AND end_call in "
             "the same model response. The runtime will speak the goodbye, then hang up "
             "mechanically on the next turn without asking the model again. Never include "
@@ -278,7 +278,7 @@ class SimulatorBrain:
                 tools=[types.Tool(function_declarations=[END_CALL_DECLARATION])],
                 temperature=self._temperature,
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.HIGH,
+                    thinking_level=types.ThinkingLevel.LOW,
                 ),
             ),
         )

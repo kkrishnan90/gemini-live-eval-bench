@@ -74,7 +74,7 @@ function StatCell({
 
 export interface PassRateTableProps {
   cells: CellResult[]
-  dim: 'eva_a' | 'eva_x'
+  dim: 'eva_a' | 'eva_x' | 'eva_s'
   colorFor: (configId: string) => string
   onDrillIn?: (cell: CellResult, stat: string) => void
 }
@@ -84,7 +84,7 @@ export interface PassRateTableProps {
  * the reliability gap (pass@k − pass^k) per config × condition cell.
  */
 export function PassRateTable({ cells, dim, colorFor, onDrillIn }: PassRateTableProps) {
-  const rows = cells.filter((c) => c[dim] !== null)
+  const rows = cells.filter((c) => Boolean(c[dim]))
   if (rows.length === 0)
     return <p className="muted small">Nothing scored for this dimension yet.</p>
   return (

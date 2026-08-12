@@ -14,6 +14,11 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "turn_taking": 0.8,
     "progression": 0.5,
     "conciseness": 0.5,
+    "tonality": 0.7,
+    "fcsr": 0.9,
+    "instruction_following": 0.85,
+    "adversarial_robustness": 0.9,
+    "context_retention": 0.8,
 }
 
 
@@ -35,7 +40,7 @@ class RunActuals(StrictModel):
 
 
 class PassRates(StrictModel):
-    """Aggregate pass statistics for one metric family (eva_a or eva_x)."""
+    """Aggregate pass statistics for one metric family (eva_a, eva_x, or eva_s)."""
 
     pass_at_1: float | None = Field(default=None, alias="pass@1")
     pass_at_k: float | None = Field(default=None, alias="pass@k")
@@ -52,6 +57,7 @@ class Aggregate(StrictModel):
     condition: str  # "clean" or a perturbation id
     eva_a: PassRates = Field(default_factory=PassRates)
     eva_x: PassRates = Field(default_factory=PassRates)
+    eva_s: PassRates = Field(default_factory=PassRates)
 
 
 class Run(StrictModel):

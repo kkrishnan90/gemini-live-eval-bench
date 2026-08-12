@@ -20,6 +20,9 @@ import wave
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from scipy.signal import resample_poly
+
 from eval_schemas import BusEvent
 
 from .types import (
@@ -127,13 +130,14 @@ class JsonlEventSink:
 class TrialRecorder:
     """Façade owning all per-trial recording artifacts in one directory.
 
-    Creates ``user.wav`` (16 kHz), ``agent.wav`` (24 kHz) and
-    ``bus_events.jsonl``; on ``close()`` finalizes all three and writes
-    ``manifest.json`` describing them.
+    Creates ``user.wav`` (16 kHz), ``agent.wav`` (24 kHz), ``conversation.wav``
+    (24 kHz stereo master), and ``bus_events.jsonl``; on ``close()`` finalizes all
+    and writes ``manifest.json`` describing them.
     """
 
     USER_WAV = "user.wav"
     AGENT_WAV = "agent.wav"
+    CONVERSATION_WAV = "conversation.wav"
     EVENTS_JSONL = "bus_events.jsonl"
     MANIFEST_JSON = "manifest.json"
 
@@ -141,27 +145,37 @@ class TrialRecorder:
         self.dir_path = Path(dir_path)
         self.dir_path.mkdir(parents=True, exist_ok=True)
         self.clock = clock
+        self.start_time_ms = clock.now_ms()
         self._closed = False
         self.user = ChannelRecorder(self.dir_path / self.USER_WAV, SAMPLE_RATE_USER)
         self.agent = ChannelRecorder(self.dir_path / self.AGENT_WAV, SAMPLE_RATE_AGENT)
         self.events = JsonlEventSink(self.dir_path / self.EVENTS_JSONL)
-        self.user_timeline_origin_ms: float | None = None
+        self.user_timeline_origin_ms: float = 0.0
 
     def record_user(self, pcm: bytes) -> None:
         """Write user PCM at its bus-clock position on the WAV timeline.
 
-        Network sends and scheduler wakeups add small delays between nominal
-        30 ms chunks. Fill those gaps explicitly so the recording cannot
-        drift behind bus timestamps during a multi-minute call.
+        Continuous 1:1 recording aligned to wall-clock onset t=0.
         """
-        now_ms = self.clock.now_ms()
-        if self.user_timeline_origin_ms is None:
-            self.user_timeline_origin_ms = now_ms
-        target_position_ms = now_ms - self.user_timeline_origin_ms
+        target_position_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
         gap_ms = target_position_ms - self.user.position_ms
         if gap_ms > 0:
             self.user.write_silence(gap_ms)
         self.user.write(pcm)
+
+    def record_agent(self, pcm: bytes, start_ms: float | None = None) -> None:
+        """Write agent PCM at its bus-clock position on the WAV timeline.
+
+        Continuous 1:1 recording aligned to wall-clock onset t=0.
+        """
+        if start_ms is not None:
+            target_position_ms = max(0.0, start_ms - self.start_time_ms)
+        else:
+            target_position_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
+        gap_ms = target_position_ms - self.agent.position_ms
+        if gap_ms > 0:
+            self.agent.write_silence(gap_ms)
+        self.agent.write(pcm)
 
     def record_agent_flush(self) -> float:
         """Mark a flush point on the agent channel; return its position ms.
@@ -171,21 +185,85 @@ class TrialRecorder:
         """
         return self.agent.mark("flush")
 
+    def _generate_stereo_master(self) -> None:
+        """Generate conversation.wav as an unmanipulated real-time stereo master.
+
+        Left channel = user stream (resampled 16k -> 24k).
+        Right channel = agent stream (24k).
+        """
+        with wave.open(str(self.dir_path / self.USER_WAV), "rb") as wu:
+            u_raw = wu.readframes(wu.getnframes())
+        with wave.open(str(self.dir_path / self.AGENT_WAV), "rb") as wa:
+            a_raw = wa.readframes(wa.getnframes())
+
+        u_samples = np.frombuffer(u_raw, dtype=np.int16).astype(np.float64)
+        a_samples = np.frombuffer(a_raw, dtype=np.int16)
+
+        if len(u_samples) > 0:
+            u_resampled = np.clip(np.rint(resample_poly(u_samples, 3, 2)), -32768, 32767).astype(np.int16)
+        else:
+            u_resampled = np.zeros(len(a_samples), dtype=np.int16)
+
+        target_len = max(len(u_resampled), len(a_samples))
+        if len(u_resampled) < target_len:
+            u_resampled = np.pad(u_resampled, (0, target_len - len(u_resampled)))
+        elif len(u_resampled) > target_len:
+            u_resampled = u_resampled[:target_len]
+
+        if len(a_samples) < target_len:
+            a_samples = np.pad(a_samples, (0, target_len - len(a_samples)))
+        elif len(a_samples) > target_len:
+            a_samples = a_samples[:target_len]
+
+        stereo_samples = np.column_stack((u_resampled, a_samples)).astype(np.int16).tobytes()
+        with wave.open(str(self.dir_path / self.CONVERSATION_WAV), "wb") as wc:
+            wc.setnchannels(2)
+            wc.setsampwidth(BYTES_PER_SAMPLE)
+            wc.setframerate(SAMPLE_RATE_AGENT)
+            wc.writeframes(stereo_samples)
+
     def close(self) -> None:
-        """Close all three streams and write manifest.json. Safe to call twice."""
+        """Close all streams, generate conversation.wav, and write manifest.json.
+
+        Safe to call twice.
+        """
         if self._closed:
             return
         self._closed = True
+
+        session_duration_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
+        total_duration_ms = max(session_duration_ms, self.user.position_ms, self.agent.position_ms)
+
+        gap_user = total_duration_ms - self.user.position_ms
+        if gap_user > 0:
+            self.user.write_silence(gap_user)
+
+        gap_agent = total_duration_ms - self.agent.position_ms
+        if gap_agent > 0:
+            self.agent.write_silence(gap_agent)
+
         self.user.close()
         self.agent.close()
         self.events.close()
+
+        self._generate_stereo_master()
+
         manifest = {
             "channels": {
                 "user": {
                     **self._channel_entry(self.user, self.USER_WAV),
-                    "timeline_origin_ms": self.user_timeline_origin_ms,
+                    "timeline_origin_ms": 0.0,
                 },
-                "agent": self._channel_entry(self.agent, self.AGENT_WAV),
+                "agent": {
+                    **self._channel_entry(self.agent, self.AGENT_WAV),
+                    "timeline_origin_ms": 0.0,
+                },
+                "conversation": {
+                    "filename": self.CONVERSATION_WAV,
+                    "sample_rate": SAMPLE_RATE_AGENT,
+                    "duration_ms": self.agent.duration_ms,
+                    "channels": 2,
+                },
             },
             "events": {"filename": self.EVENTS_JSONL, "count": self.events.count},
             "bus_time_ms_at_close": self.clock.now_ms(),

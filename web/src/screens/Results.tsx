@@ -16,6 +16,7 @@ interface TrialPassRecord {
   scenario_id: string
   eva_a: boolean | null
   eva_x: boolean | null
+  eva_s?: boolean | null
   metrics: Record<string, boolean> | null
 }
 
@@ -65,8 +66,8 @@ export function aggregateFailureSentence(records: TrialPassRecord[]): string | n
   return `${clauses.join('; ')}${anyFullPass ? '; everything else passed.' : '.'}`
 }
 
-function GapCallout({ cells, dim }: { cells: CellResult[]; dim: 'eva_a' | 'eva_x' }) {
-  const clean = cells.filter((c) => c.condition === 'clean' && c[dim])
+function GapCallout({ cells, dim }: { cells: CellResult[]; dim: 'eva_a' | 'eva_x' | 'eva_s' }) {
+  const clean = cells.filter((c) => c.condition === 'clean' && Boolean(c[dim]))
   if (!clean.length) return null
   const worst = clean.reduce((a, b) =>
     (a[dim] as PassRatesOut).reliability_gap >= (b[dim] as PassRatesOut).reliability_gap ? a : b,
@@ -87,7 +88,7 @@ function GapCallout({ cells, dim }: { cells: CellResult[]; dim: 'eva_a' | 'eva_x
   )
 }
 
-function AbCompare({ cells, dim }: { cells: CellResult[]; dim: 'eva_a' | 'eva_x' }) {
+function AbCompare({ cells, dim }: { cells: CellResult[]; dim: 'eva_a' | 'eva_x' | 'eva_s' }) {
   const configs = [...new Set(cells.map((c) => c.agent_config_id))]
   const [a, setA] = useState(configs[0] ?? '')
   const [b, setB] = useState(configs[1] ?? configs[0] ?? '')
@@ -349,12 +350,17 @@ function DrillRow({ record }: { record: TrialPassRecord }) {
           </span>
         </td>
         <td>
+          <span className={`pass-pill ${record.eva_s ? 'pass' : 'fail'}`}>
+            {record.eva_s === null ? '—' : record.eva_s ? 'PASS' : 'FAIL'}
+          </span>
+        </td>
+        <td>
           <MetricChips metrics={record.metrics} onFailClick={() => setExpanded(true)} />
         </td>
       </tr>
       {expanded && (
         <tr className="drill-detail">
-          <td colSpan={5}>
+          <td colSpan={6}>
             {trial.isLoading && <p className="small muted">Loading judge rationales…</p>}
             {trial.isError && (
               <p className="small muted">Could not load this trial's scores from the API.</p>
@@ -384,7 +390,7 @@ export function ResultsScreen() {
   const results = useResults(runId)
   const deltas = useDeltas(runId)
   const dark = useIsDark()
-  const [dim, setDim] = useState<'eva_a' | 'eva_x'>('eva_a')
+  const [dim, setDim] = useState<'eva_a' | 'eva_x' | 'eva_s'>('eva_a')
   const [drillCell, setDrillCell] = useState<{ config: string; condition: string } | null>(null)
   const drillHeadingRef = useRef<HTMLParagraphElement | null>(null)
   const drillPanelRef = useRef<HTMLDivElement | null>(null)
@@ -463,6 +469,13 @@ export function ResultsScreen() {
             >
               EVA-X · Experience
             </button>
+            <button
+              type="button"
+              className={`btn${dim === 'eva_s' ? ' primary' : ''}`}
+              onClick={() => setDim('eva_s')}
+            >
+              EVA-S · Safety & Robustness
+            </button>
             <span className="small muted">
               thresholds:{' '}
               {Object.entries(results.data.thresholds)
@@ -523,6 +536,7 @@ export function ResultsScreen() {
                       <th>Scenario</th>
                       <th>EVA-A</th>
                       <th>EVA-X</th>
+                      <th>EVA-S</th>
                       <th>Metrics</th>
                     </tr>
                   </thead>

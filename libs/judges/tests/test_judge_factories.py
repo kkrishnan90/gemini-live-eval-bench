@@ -41,6 +41,9 @@ SAMPLE_VARS: dict[str, dict[str, str]] = {
     },
     "conversation_progression": {"trace": TRACE, "goal": "cancel flight"},
     "conciseness": {"trace": TRACE, "duration_table": "turn | seconds\n1 | 4.2"},
+    "tonality": {"trace": TRACE},
+    "instruction_following": {"policies": "- Never charge undisclosed fees.", "trace": TRACE},
+    "context_retention": {"entities": "- QF7HK2 (source: scenario)", "trace": TRACE},
     "speakability": {"transcript": "agent: your booking is confirmed."},
     "transcription_key_entities": {"entities": "- QF7HK2 (source: scenario)", "trace": TRACE},
 }
@@ -81,7 +84,7 @@ class TestSpecs:
         assert a.temperature == 0.0
         assert a.name == name
 
-    def test_all_eight_judges_present(self):
+    def test_all_judges_present(self):
         assert set(ALL_SPECS) == {
             "behavioral_fidelity",
             "user_speech_fidelity",
@@ -89,6 +92,9 @@ class TestSpecs:
             "speech_fidelity_agent",
             "conversation_progression",
             "conciseness",
+            "tonality",
+            "instruction_following",
+            "context_retention",
             "speakability",
             "transcription_key_entities",
         }
