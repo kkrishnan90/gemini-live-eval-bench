@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
 
 from audiobus.perturb import PerturbationChain
 from audiobus.types import (
@@ -64,7 +65,7 @@ class _Utterance:
         self.finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
     @property
-    def extra(self) -> dict[str, int]:
+    def extra(self) -> dict[str, Any]:
         return {} if self.turn_index is None else {"turn_index": self.turn_index}
 
 
@@ -111,6 +112,16 @@ class MicStream:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        # Drain in-flight and queued utterances so speak() / speak_stream()
+        # callers are never left blocked forever on their utt.finished futures.
+        if self._current is not None:
+            if not self._current.finished.done():
+                self._current.finished.set_result(None)
+            self._current = None
+        while self._pending:
+            utt = self._pending.popleft()
+            if not utt.finished.done():
+                utt.finished.set_result(None)
 
     # ------------------------------------------------------------- speak API
 

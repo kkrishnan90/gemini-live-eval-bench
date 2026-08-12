@@ -107,6 +107,26 @@ async def test_noise_bed_continuous_through_prefill_gate():
 
 
 @pytest.mark.asyncio
+async def test_aclose_resolves_pending_utterances():
+    """aclose() must not leave speak() callers blocked forever."""
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    # Queue a large utterance that will never finish playing within this test
+    pcm = b"\x01\x00" * (SAMPLE_RATE_USER * 10)  # 10 s of audio
+    speak = asyncio.ensure_future(mic.speak(pcm, turn_index=1))
+    await asyncio.sleep(0)  # let speak() add utterance to _pending
+    # aclose() without advancing the clock: utterance never gets played
+    await mic.aclose()
+    # speak() future must already be resolved; wait_for is a real-time hang guard
+    await asyncio.wait_for(speak, timeout=1.0)
+
+
+@pytest.mark.asyncio
 async def test_stream_underrun_reported_not_hidden():
     clock, sink, sent = VirtualClock(), CollectSink(), []
 
