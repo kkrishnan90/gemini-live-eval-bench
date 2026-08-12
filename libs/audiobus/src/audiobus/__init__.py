@@ -6,6 +6,7 @@ paced at wall-clock rate through the perturbation chain, and everything is
 recorded against one injected Clock.
 """
 
+from audiobus.mic import MIC_PREFILL_MS, MicStream
 from audiobus.perturb import GainStage, NoopStage, PerturbationChain, build_chain
 from audiobus.playout import PlayoutQueue
 from audiobus.recorder import ChannelRecorder, JsonlEventSink, TrialRecorder
@@ -29,6 +30,7 @@ __all__ = [
     "BYTES_PER_SAMPLE",
     "CHUNK_MS_DEFAULT",
     "JITTER_TARGET_MS_DEFAULT",
+    "MIC_PREFILL_MS",
     "SAMPLE_RATE_AGENT",
     "SAMPLE_RATE_USER",
     "ChannelRecorder",
@@ -37,6 +39,7 @@ __all__ = [
     "GainStage",
     "JsonlEventSink",
     "ListSink",
+    "MicStream",
     "NoopStage",
     "Pacer",
     "PerturbationChain",

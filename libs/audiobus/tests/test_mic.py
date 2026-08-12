@@ -1,0 +1,131 @@
+"""MicStream: one fixed grid for silence + utterances (no keeper/pacer split)."""
+import asyncio
+
+import numpy as np
+import pytest
+
+from audiobus.mic import MicStream
+from audiobus.perturb import NoiseStage, PerturbationChain
+from audiobus.types import SAMPLE_RATE_USER, VirtualClock
+
+CHUNK_BYTES = SAMPLE_RATE_USER * 20 // 1000 * 2  # 20 ms @ 16 kHz
+
+
+class CollectSink:
+    def __init__(self):
+        self.events = []
+
+    def emit(self, event_type, timestamp_ms, /, **fields):
+        self.events.append({"type": event_type, "timestamp_ms": timestamp_ms, **fields})
+
+
+async def drive(clock, total_ms, step_ms=20.0):
+    t = 0.0
+    while t < total_ms:
+        clock.advance(step_ms)
+        await asyncio.sleep(0)  # let the grid loop run
+        for _ in range(4):
+            await asyncio.sleep(0)
+        t += step_ms
+
+
+@pytest.mark.asyncio
+async def test_silence_flows_on_exact_grid():
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    await drive(clock, 200.0)
+    await mic.aclose()
+    # 200 ms of grid = 10 chunks, every one full-size silence
+    assert len(sent) == 10
+    assert all(len(c) == CHUNK_BYTES for c in sent)
+    assert all(c == b"\x00" * CHUNK_BYTES for c in sent)
+
+
+@pytest.mark.asyncio
+async def test_speak_is_contiguous_and_grid_padded():
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    # 50 ms utterance of a constant nonzero sample = 2.5 chunks
+    pcm = (np.full(SAMPLE_RATE_USER * 50 // 1000, 1000, dtype=np.int16)).tobytes()
+    speak = asyncio.ensure_future(mic.speak(pcm, turn_index=1))
+    await drive(clock, 200.0)
+    await speak
+    await mic.aclose()
+    joined = b"".join(sent)
+    samples = np.frombuffer(joined, dtype=np.int16)
+    voiced = np.flatnonzero(samples != 0)
+    # every voiced sample is contiguous: no zero-splice inside the utterance
+    assert voiced.size == SAMPLE_RATE_USER * 50 // 1000
+    assert voiced[-1] - voiced[0] + 1 == voiced.size
+    # total bytes stay a whole number of grid chunks (final chunk was padded)
+    assert len(joined) % CHUNK_BYTES == 0
+    starts = [e for e in sink.events if e["type"] == "user_speech_start"]
+    ends = [e for e in sink.events if e["type"] == "user_speech_end"]
+    assert len(starts) == 1 and len(ends) == 1
+    assert ends[0]["sent_ms"] == pytest.approx(50.0)
+    assert ends[0]["underrun_ms"] == 0.0
+    assert ends[0]["cancelled"] is False
+
+
+@pytest.mark.asyncio
+async def test_noise_bed_continuous_through_prefill_gate():
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    rng = np.random.default_rng(7)
+    bed = (rng.integers(-3000, 3000, SAMPLE_RATE_USER, dtype=np.int16)).tobytes()
+    chain = PerturbationChain([NoiseStage(bed, snr_db=10.0)])
+    mic = MicStream(clock, sink, send, chain=chain, prefill_ms=500.0)
+
+    async def slow_blocks():
+        # synthesis slower than the prefill gate wants: gate holds ~500 ms
+        for _ in range(5):
+            await clock.sleep_ms(100.0)
+            yield b"\x01\x00" * (SAMPLE_RATE_USER // 10)  # 100 ms per block
+
+    mic.start()
+    speak = asyncio.ensure_future(mic.speak_stream(slow_blocks(), turn_index=1))
+    await drive(clock, 1500.0)
+    await speak
+    await mic.aclose()
+    # EVERY sent chunk carries bed energy — including the prefill window
+    for chunk in sent:
+        s = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        assert np.sqrt(np.mean(s**2)) > 50.0
+
+
+@pytest.mark.asyncio
+async def test_stream_underrun_reported_not_hidden():
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send, prefill_ms=40.0, min_rate=0.0)
+
+    async def stalling_blocks():
+        yield b"\x01\x00" * (SAMPLE_RATE_USER // 25)  # 40 ms
+        await clock.sleep_ms(200.0)  # stall > buffered
+        yield b"\x01\x00" * (SAMPLE_RATE_USER // 25)  # 40 ms
+
+    mic.start()
+    speak = asyncio.ensure_future(mic.speak_stream(stalling_blocks()))
+    await drive(clock, 600.0)
+    await speak
+    await mic.aclose()
+    ends = [e for e in sink.events if e["type"] == "user_speech_end"]
+    assert len(ends) == 1
+    assert ends[0]["underrun_ms"] > 0.0
+    assert ends[0]["sent_ms"] == pytest.approx(80.0)
