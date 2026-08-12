@@ -50,6 +50,9 @@ export interface TrialManifest {
   channels: { user: ChannelManifest; agent: ChannelManifest }
   events: { filename: string; count: number }
   bus_time_ms_at_close: number
+  /** Manifest schema version. 2 = center-weighted conversation master present.
+   *  Absent on pre-v2 (legacy) bundles: replay timing may be approximate. */
+  format_version?: number
 }
 
 export interface UserSegment {

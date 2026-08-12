@@ -222,9 +222,14 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
   )
 
   // audio decode + transport
-  const [buffers, setBuffers] = useState<{ user: AudioBuffer | null; agent: AudioBuffer | null }>({
+  const [buffers, setBuffers] = useState<{
+    user: AudioBuffer | null
+    agent: AudioBuffer | null
+    mix: AudioBuffer | null
+  }>({
     user: null,
     agent: null,
+    mix: null,
   })
   const [playheadMs, setPlayheadMs] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -238,9 +243,14 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     void Promise.all([
       bundle.userWav && isPlayable(bundle.userWav) ? decodeWav(bundle.userWav, ctx) : null,
       bundle.agentWav && isPlayable(bundle.agentWav) ? decodeWav(bundle.agentWav, ctx) : null,
-    ]).then(([user, agent]) => {
+      // Decode the server-side conversation master (Task 6 output, v2 bundles).
+      // Falls back to null silently; Transport will use dual buffers instead.
+      bundle.conversationWav && isPlayable(bundle.conversationWav)
+        ? decodeWav(bundle.conversationWav, ctx)
+        : null,
+    ]).then(([user, agent, mix]) => {
       void ctx.close()
-      if (!cancelled) setBuffers({ user, agent })
+      if (!cancelled) setBuffers({ user, agent, mix: mix ?? null })
     })
     return () => {
       cancelled = true
@@ -262,7 +272,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
       buffers.user,
       buffers.agent,
       model.durationMs,
-      { onEnded: () => setPlaying(false) },
+      { onEnded: () => setPlaying(false), mixBuffer: buffers.mix },
     )
     return () => {
       transportRef.current?.dispose()
@@ -394,6 +404,9 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
                 </span>
               )}
               {trial.data?.resumed && <span className="badge">resumed session</span>}
+              {data.data?.manifest && data.data.manifest.format_version !== 2 && (
+                <span className="legacy-note">Legacy recording — replay timing may be approximate</span>
+              )}
             </div>
             <WaveformTimeline
               model={model}

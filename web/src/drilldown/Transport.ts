@@ -18,6 +18,7 @@ export class Transport {
 
   private readonly userBuffer: AudioBuffer | null
   private readonly agentBuffer: AudioBuffer | null
+  private readonly mixBuffer: AudioBuffer | null
   private readonly durationMs: number
   private readonly onEnded?: () => void
 
@@ -25,7 +26,7 @@ export class Transport {
     userBuffer: AudioBuffer | null,
     agentBuffer: AudioBuffer | null,
     durationMsOrUserSlices: number | unknown[],
-    optionsOrAgentSlices?: { skipSilences?: boolean; onEnded?: () => void } | unknown[],
+    optionsOrAgentSlices?: { skipSilences?: boolean; onEnded?: () => void; mixBuffer?: AudioBuffer | null } | unknown[],
     _silence?: unknown[],
     durationMs?: number,
     options?: { skipSilences?: boolean; onEnded?: () => void },
@@ -35,11 +36,13 @@ export class Transport {
 
     if (typeof durationMsOrUserSlices === 'number') {
       this.durationMs = durationMsOrUserSlices
-      const opts = optionsOrAgentSlices as { skipSilences?: boolean; onEnded?: () => void } | undefined
+      const opts = optionsOrAgentSlices as { skipSilences?: boolean; onEnded?: () => void; mixBuffer?: AudioBuffer | null } | undefined
       this.onEnded = opts?.onEnded
+      this.mixBuffer = opts?.mixBuffer ?? null
     } else {
       this.durationMs = typeof durationMs === 'number' ? durationMs : 0
       this.onEnded = options?.onEnded
+      this.mixBuffer = null
     }
   }
 
@@ -74,23 +77,23 @@ export class Transport {
     this.startedAtBusMs = fromBusMs
     const offsetS = Math.max(0, fromBusMs / 1000)
 
-    if (this.userBuffer && offsetS < this.userBuffer.duration) {
-      const src = ctx.createBufferSource()
-      src.buffer = this.userBuffer
-      src.connect(ctx.destination)
-      src.start(t0, offsetS)
-      this.sources.push(src)
+    // Prefer the server-side conversation master: ONE continuous source,
+    // zero client-side track summing. Falls back to dual user + agent when
+    // no mix buffer is available (pre-v2 bundles or decode failure).
+    const lanes = this.mixBuffer ? [this.mixBuffer] : [this.userBuffer, this.agentBuffer]
+    for (const buffer of lanes) {
+      if (buffer && offsetS < buffer.duration) {
+        const src = ctx.createBufferSource()
+        src.buffer = buffer
+        src.connect(ctx.destination)
+        src.start(t0, offsetS)
+        this.sources.push(src)
+      }
     }
 
-    if (this.agentBuffer && offsetS < this.agentBuffer.duration) {
-      const src = ctx.createBufferSource()
-      src.buffer = this.agentBuffer
-      src.connect(ctx.destination)
-      src.start(t0, offsetS)
-      this.sources.push(src)
-    }
-
-    // Silent sentinel: ends playback exactly when the bus timeline runs out
+    // Silent sentinel: ends playback exactly when the bus timeline runs out.
+    // onended also stops any in-flight buffer sources so audio never plays
+    // beyond the timeline end.
     const remainingS = Math.max(0, (this.durationMs - fromBusMs) / 1000)
     const sentinel = ctx.createConstantSource()
     sentinel.offset.value = 0
@@ -99,8 +102,11 @@ export class Transport {
     sentinel.stop(t0 + remainingS)
     sentinel.onended = () => {
       if (this._playing) {
+        // Set flags BEFORE stopSources() — stopSources nulls this.sentinel,
+        // and onEnded may trigger re-entrant calls; flags must be stable first.
         this._playing = false
         this.startedAtBusMs = this.durationMs
+        this.stopSources()          // buffers must not outlive the timeline
         this.onEnded?.()
       }
     }
