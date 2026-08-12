@@ -33,9 +33,10 @@ from audiobus.types import (
 _INT16_MIN = -32768
 _INT16_MAX = 32767
 
-#: Streamed pacing starts once this much audio is buffered (and synthesis is
-#: outpacing real time) — the margin that keeps mid-utterance underruns, and
-#: the VAD end-of-speech misfires they would cause, out of the uplink.
+#: LEGACY: Streamed pacing buffer prefill for the old Pacer.pace_stream() path
+#: (unused by the worker since tasks 1–7). The worker's MicStream now owns
+#: prefill management at MIC_PREFILL_MS=750 in audiobus/mic.py. This constant
+#: is kept for backward compatibility but has no effect on real-time uplink.
 STREAM_PREFILL_MS = 250.0
 #: Minimum observed synthesis rate (audio seconds per wall second) before
 #: streamed pacing starts; ≥1 real-time consumption then shrinks the buffer
