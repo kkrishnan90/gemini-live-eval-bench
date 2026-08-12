@@ -241,17 +241,24 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     let cancelled = false
     const ctx = new AudioContext()
     void Promise.all([
-      bundle.userWav && isPlayable(bundle.userWav) ? decodeWav(bundle.userWav, ctx) : null,
-      bundle.agentWav && isPlayable(bundle.agentWav) ? decodeWav(bundle.agentWav, ctx) : null,
+      bundle.userWav && isPlayable(bundle.userWav)
+        ? decodeWav(bundle.userWav, ctx).catch(() => null)
+        : null,
+      bundle.agentWav && isPlayable(bundle.agentWav)
+        ? decodeWav(bundle.agentWav, ctx).catch(() => null)
+        : null,
       // Decode the server-side conversation master (Task 6 output, v2 bundles).
       // Falls back to null silently; Transport will use dual buffers instead.
       bundle.conversationWav && isPlayable(bundle.conversationWav)
-        ? decodeWav(bundle.conversationWav, ctx)
+        ? decodeWav(bundle.conversationWav, ctx).catch(() => null)
         : null,
-    ]).then(([user, agent, mix]) => {
-      void ctx.close()
-      if (!cancelled) setBuffers({ user, agent, mix: mix ?? null })
-    })
+    ])
+      .then(([user, agent, mix]) => {
+        if (!cancelled) setBuffers({ user, agent, mix: mix ?? null })
+      })
+      .finally(() => {
+        void ctx.close()
+      })
     return () => {
       cancelled = true
     }
@@ -388,14 +395,14 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
                 type="button"
                 className="btn primary"
                 onClick={togglePlay}
-                disabled={!buffers.user && !buffers.agent}
+                disabled={!buffers.user && !buffers.agent && !buffers.mix}
               >
                 {playing ? 'Pause' : 'Play'}
               </button>
               <span className="mono small">
                 {fmtMs(playheadMs)} / {fmtMs(model.durationMs)}
               </span>
-              {!buffers.user && !buffers.agent && (
+              {!buffers.user && !buffers.agent && !buffers.mix && (
                 <span className="small muted">audio unavailable — timeline still navigable</span>
               )}
               {trialResult && (

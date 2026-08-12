@@ -193,10 +193,15 @@ class TrialRecorder:
         return self.agent.mark("flush")
 
     def _generate_stereo_master(self) -> None:
-        """Generate conversation.wav as an unmanipulated real-time stereo master.
+        """Generate conversation.wav as a center-weighted real-time stereo master.
 
-        Left channel = user stream (resampled 16k -> 24k).
-        Right channel = agent stream (24k).
+        Both voices appear in both ears via a fixed mix matrix:
+        left  = 0.68 × user + 0.34 × agent
+        right = 0.34 × user + 0.68 × agent
+
+        This produces the sound of a call heard in the room rather than two
+        hard-panned split tracks.  The user stream is resampled from 16 kHz
+        to 24 kHz (3:2 polyphase) to match the agent channel's sample rate.
         """
         with wave.open(str(self.dir_path / self.USER_WAV), "rb") as wu:
             u_raw = wu.readframes(wu.getnframes())

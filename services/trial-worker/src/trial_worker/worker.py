@@ -130,9 +130,11 @@ class TeeSink:
 
     The recorder's JSONL sink stays the single durable destination; the tee
     adds (a) per-event-type hooks (the :class:`AgentPlayoutTap` subscribes to
-    ``agent_speech_end`` / ``interrupted`` to write the agent WAV) and (b)
-    awaitable speech-end waiters, which is exactly the ``AgentPlayout``
-    protocol hole the turn policy asks the Phase-4.4 wiring to fill.
+    ``agent_speech_end`` / ``interrupted`` to pin the flush position and clear
+    the utterance-length accumulator; WAV audio is written by the
+    ``PlayoutQueue`` ``on_quantum`` callback) and (b) awaitable speech-end
+    waiters, which is exactly the ``AgentPlayout`` protocol hole the turn
+    policy asks the Phase-4.4 wiring to fill.
     """
 
     #: event types that resolve wait_agent_speech_end() waiters.
@@ -583,28 +585,52 @@ class TrialWorker:
                         turn=turn_index,
                         text=brain_turn.text,
                     )
+                    # Create the onset event before building the coroutine so
+                    # it can be passed through to MicStream.  The event fires
+                    # at the exact grid tick when user_speech_start is emitted
+                    # (i.e. when the prefill gate passes), not at enqueue time.
+                    onset_event: asyncio.Event = asyncio.Event()
                     speak = (
-                        mic.speak_stream(pcm, turn_index=turn_index)
+                        mic.speak_stream(pcm, turn_index=turn_index, started=onset_event)
                         if isinstance(pcm, StreamedUtterance)
-                        else mic.speak(pcm, turn_index=turn_index)
+                        else mic.speak(pcm, turn_index=turn_index, started=onset_event)
                     )
                     speak_task = asyncio.ensure_future(speak)
                     try:
                         if overlap and tap.is_playing:
-                            # §11.4 double-talk: the caller talks OVER the
-                            # agent. Playout continues until the server
-                            # yields (server interrupted → session flush)
-                            # or the backstop expires.
-                            waiter = asyncio.ensure_future(tee.wait_agent_speech_end())
-                            try:
-                                await _race_clock(clock, waiter, BARGE_IN_MAX_OVERLAP_MS)
-                            finally:
-                                if not waiter.done():
-                                    waiter.cancel()
-                                    with contextlib.suppress(asyncio.CancelledError):
-                                        await waiter
-                            if tap.is_playing:
-                                tap.flush()  # model refused to yield: cut now
+                            # §11.4 double-talk: anchor the BARGE_IN_MAX_OVERLAP_MS
+                            # window at ACTUAL speech onset, not at TTS enqueue.
+                            # With slow synthesis the prefill gate can hold for
+                            # seconds; starting the timer at enqueue would flush
+                            # the agent before the caller speaks.
+                            #
+                            # Step 1: wait for onset OR speak_task completion
+                            # (whichever first).  If speak_task finishes first
+                            # the utterance was empty/cancelled — skip overlap.
+                            onset_waiter: asyncio.Future[None] = asyncio.ensure_future(
+                                onset_event.wait()
+                            )
+                            await asyncio.wait(
+                                {speak_task, onset_waiter},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if not onset_waiter.done():
+                                onset_waiter.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await onset_waiter
+                            if not speak_task.done():
+                                # Step 2: onset reached — run the double-talk
+                                # window from NOW (i.e. from actual speech onset).
+                                waiter = asyncio.ensure_future(tee.wait_agent_speech_end())
+                                try:
+                                    await _race_clock(clock, waiter, BARGE_IN_MAX_OVERLAP_MS)
+                                finally:
+                                    if not waiter.done():
+                                        waiter.cancel()
+                                        with contextlib.suppress(asyncio.CancelledError):
+                                            await waiter
+                                if tap.is_playing:
+                                    tap.flush()  # model refused to yield: cut now
                         await speak_task
                     finally:
                         if not speak_task.done():

@@ -10,9 +10,13 @@ flowing until the utterance is ready.
 Grid semantics: chunk n is sent no earlier than ``origin + n*chunk_ms``. If
 the event loop falls behind, the loop sends without sleeping until it has
 caught up — content (speech or silence) stays contiguous, so a scheduler
-stall can never punch a zero-hole mid-word. Bus events are stamped at grid
-time, so they are sample-aligned with the append-only user WAV by
-construction.
+stall can never punch a zero-hole mid-word. ``user_speech_start`` and most
+other bus events are stamped at grid time and are therefore sample-aligned
+with the append-only user WAV by construction. The exception is
+``user_speech_end``, which stamps ``clock.now_ms()`` at finish time (the
+exact duration is preserved in ``sent_ms``); under ``jitter_ms`` conditions
+a held chunk can shift the WAV write position by up to one chunk relative to
+the bus timestamp until the chunk is released.
 """
 
 from __future__ import annotations
@@ -63,10 +67,23 @@ class _Utterance:
         self.cancelled = False
         self.error: BaseException | None = None
         self.finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.started: asyncio.Event | None = None  # set when speaking flips True (or on cancel)
 
     @property
     def extra(self) -> dict[str, Any]:
         return {} if self.turn_index is None else {"turn_index": self.turn_index}
+
+
+def _release_utterance(utt: _Utterance) -> None:
+    """Resolve an utterance's futures on early teardown (aclose / drain).
+
+    Sets ``started`` if the utterance never spoke, so any waiter on the
+    event (e.g. the worker's onset-anchored barge-in logic) is unblocked.
+    """
+    if not utt.speaking and utt.started is not None and not utt.started.is_set():
+        utt.started.set()
+    if not utt.finished.done():
+        utt.finished.set_result(None)
 
 
 class MicStream:
@@ -115,23 +132,36 @@ class MicStream:
         # Drain in-flight and queued utterances so speak() / speak_stream()
         # callers are never left blocked forever on their utt.finished futures.
         if self._current is not None:
-            if not self._current.finished.done():
-                self._current.finished.set_result(None)
+            _release_utterance(self._current)
             self._current = None
         while self._pending:
             utt = self._pending.popleft()
-            if not utt.finished.done():
-                utt.finished.set_result(None)
+            _release_utterance(utt)
 
     # ------------------------------------------------------------- speak API
 
-    async def speak(self, pcm_16k: bytes, *, turn_index: int | None = None) -> None:
-        """Queue one fully-synthesized utterance; resolves when spoken."""
+    async def speak(
+        self,
+        pcm_16k: bytes,
+        *,
+        turn_index: int | None = None,
+        started: asyncio.Event | None = None,
+    ) -> None:
+        """Queue one fully-synthesized utterance; resolves when spoken.
+
+        If *started* is given it is set at the exact moment the utterance
+        begins playing (the same point ``user_speech_start`` is emitted).
+        It is also set if the utterance resolves without speaking
+        (cancelled / empty / error) so callers never hang.
+        """
         if not pcm_16k:
+            if started is not None:
+                started.set()
             return
         utt = _Utterance(turn_index=turn_index, done=True, streamed=False)
         utt.buf.extend(pcm_16k)
         utt.enqueued_at_ms = self._clock.now_ms()
+        utt.started = started
         self._pending.append(utt)
         try:
             await utt.finished
@@ -142,15 +172,25 @@ class MicStream:
             raise utt.error
 
     async def speak_stream(
-        self, blocks: AsyncIterator[bytes], *, turn_index: int | None = None
+        self,
+        blocks: AsyncIterator[bytes],
+        *,
+        turn_index: int | None = None,
+        started: asyncio.Event | None = None,
     ) -> None:
         """Queue a still-synthesizing utterance; resolves when spoken.
 
         Silence keeps flowing on the grid while the prefill gate holds, so
         the acoustic scene (noise bed, comfort floor) never drops out.
+
+        If *started* is given it is set at the exact moment the utterance
+        begins playing (the same point ``user_speech_start`` is emitted).
+        It is also set if the utterance resolves without speaking
+        (cancelled / empty / error) so callers never hang.
         """
         utt = _Utterance(turn_index=turn_index, done=False, streamed=True)
         utt.enqueued_at_ms = self._clock.now_ms()
+        utt.started = started
         self._pending.append(utt)
 
         async def _fill() -> None:
@@ -220,6 +260,8 @@ class MicStream:
                 self._finish(utt, grid_ms)  # empty utterance: no events
                 return self._silence
             utt.speaking = True
+            if utt.started is not None:
+                utt.started.set()
             fields: dict[str, object] = dict(utt.extra)
             if utt.streamed:
                 fields["streamed"] = True
@@ -264,6 +306,11 @@ class MicStream:
                 underrun_ms=utt.underrun_ms,
                 **utt.extra,
             )
+        else:
+            # Utterance resolved without ever speaking (cancelled/empty/error).
+            # Set the started event so any awaiter is never left hanging.
+            if utt.started is not None and not utt.started.is_set():
+                utt.started.set()
         if not utt.finished.done():
             utt.finished.set_result(None)
         if self._current is utt:

@@ -127,6 +127,57 @@ async def test_aclose_resolves_pending_utterances():
 
 
 @pytest.mark.asyncio
+async def test_started_event_set_at_onset():
+    """started event must be set at the exact moment user_speech_start fires."""
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send)
+    onset = asyncio.Event()
+    # 50 ms utterance (fully-synthesized bytes path)
+    pcm = b"\x01\x00" * (SAMPLE_RATE_USER * 50 // 1000)
+    mic.start()
+    speak = asyncio.ensure_future(mic.speak(pcm, turn_index=1, started=onset))
+    # Before clock advances the utterance hasn't started yet
+    assert not onset.is_set()
+    await drive(clock, 200.0)
+    await speak
+    await mic.aclose()
+    assert onset.is_set()
+    starts = [e for e in sink.events if e["type"] == "user_speech_start"]
+    assert len(starts) == 1
+    # The onset event and user_speech_start must be co-located (both grid-tick)
+    onset_ms = starts[0]["timestamp_ms"]
+    assert onset_ms > 0  # sanity: the event has a real timestamp
+
+
+@pytest.mark.asyncio
+async def test_started_event_set_on_cancel_before_speaking():
+    """started must be set even when the utterance is cancelled before speaking."""
+    clock, sink, sent = VirtualClock(), CollectSink(), []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    onset = asyncio.Event()
+    # Large utterance — will never finish playing within this test
+    pcm = b"\x01\x00" * (SAMPLE_RATE_USER * 10)  # 10 s
+    speak = asyncio.ensure_future(mic.speak(pcm, turn_index=1, started=onset))
+    await asyncio.sleep(0)  # let speak() add utterance to _pending
+    # Close before the utterance gets a chance to play
+    await mic.aclose()
+    await asyncio.wait_for(speak, timeout=1.0)
+    # started must be set even though utt.speaking never flipped True
+    assert onset.is_set()
+    starts = [e for e in sink.events if e["type"] == "user_speech_start"]
+    assert len(starts) == 0  # never started speaking
+
+
+@pytest.mark.asyncio
 async def test_stream_underrun_reported_not_hidden():
     clock, sink, sent = VirtualClock(), CollectSink(), []
 

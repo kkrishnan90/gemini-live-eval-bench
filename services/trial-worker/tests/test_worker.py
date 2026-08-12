@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, VirtualClock
 from eval_mocks.airline import AIRLINE_IGNORE_FIELDS, airline_toolset, scenario_simple_rebook
-from eval_schemas import AgentConfig, Persona
+from eval_schemas import AgentConfig, BargeInSpec, Persona, PerturbationSpec
 from trial_worker import TrialSpec, TrialWorker
 from trial_worker.fakes import (
     FakeFunctionCall,
@@ -528,3 +528,191 @@ async def test_streaming_adapter_paces_via_stream(
     # full audio reached the model: sent_ms per turn == synthesized duration
     for e in ends:
         assert e["sent_ms"] == pytest.approx(TTS_UTTERANCE_MS, abs=25)
+
+
+# ---------------------------------------------------------------- barge-in backstop
+
+
+async def test_barge_in_backstop_anchored_at_onset(tmp_path: Path) -> None:
+    """The 2000 ms double-talk backstop must fire from ACTUAL speech onset.
+
+    With slow streaming synthesis the prefill gate holds the user utterance for
+    seconds.  The pre-fix code started the BARGE_IN_MAX_OVERLAP_MS timer at TTS
+    enqueue, so it could fire BEFORE the caller spoke (interrupted timestamp
+    preceded user_speech_start — the pre-branch pathology).
+
+    After the fix: the timer is anchored at onset (when user_speech_start fires),
+    so interrupted.ts − user_speech_start.ts ≈ BARGE_IN_MAX_OVERLAP_MS (±50 ms).
+    """
+    from trial_worker.worker import BARGE_IN_MAX_OVERLAP_MS
+
+    # Synthesis delay >> backstop window: ensures onset fires well after the
+    # 2000 ms window would have elapsed from enqueue without the fix.
+    ONSET_DELAY_MS = 5000.0
+    AGENT_TURN_MS = 15_000.0  # long enough that the agent is still playing at backstop
+
+    clock = VirtualClock()
+
+    # Long first agent turn (barge-in fires during its playout).
+    agent_pcm_long = sine_pcm(AGENT_TURN_MS, SAMPLE_RATE_AGENT, freq=330.0)
+    # Short second agent turn (for the drain after the barged-in utterance).
+    agent_pcm_short = sine_pcm(300.0, SAMPLE_RATE_AGENT, freq=440.0)
+
+    brain = FakeBrainClient(
+        [
+            brain_response("I need to change my flight please."),  # user turn 1
+            brain_response("Please hold, let me check that for you."),  # user turn 2 (barged-in)
+            brain_response(end_call_reason="goal_resolved"),  # end call
+        ]
+    )
+
+    class SlowStreamingTts(FakeTtsAdapter):
+        """Synthesis stalls for ONSET_DELAY_MS before yielding audio.
+
+        This mimics the slow-blocks pattern from test_mic.py: the MicStream
+        prefill gate is open only after the delay, so speech onset fires
+        ~ONSET_DELAY_MS after the StreamedUtterance is created — well past the
+        2000 ms backstop window that would have fired from enqueue without the fix.
+        """
+
+        async def synthesize_stream(self, text: str, profile: Any):  # type: ignore[override]
+            self.synthesized.append(text)
+            await clock.sleep_ms(ONSET_DELAY_MS)
+            yield sine_pcm(self.duration_ms, SAMPLE_RATE_USER)
+
+    tts = SlowStreamingTts(duration_ms=TTS_UTTERANCE_MS)
+
+    turn1 = [
+        FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-barge")),
+        audio_msg(agent_pcm_long),
+        output_transcription_msg("Good day, how can I help?", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    turn2 = [
+        audio_msg(agent_pcm_short),
+        output_transcription_msg("Of course!", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    session = FakeLiveSession(turns=[turn1, turn2])
+    live_client = FakeLiveClient(sessions=[session])
+
+    spec = make_spec(
+        tmp_path,
+        trial_id="trial-barge",
+        max_duration_ms=120_000.0,
+        perturbation=PerturbationSpec(
+            id="barge-in-test",
+            barge_in=BargeInSpec(prob=1.0, min_frac=0.1, max_frac=0.3),
+        ),
+    )
+    spec.artifacts_dir = tmp_path / "trial-barge"
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    assert result.end_reason == "goal_resolved"
+
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    interrupts = [e for e in events if e["type"] == "interrupted"]
+
+    assert starts, "no user_speech_start emitted"
+    assert interrupts, "no interrupted event emitted — barge-in backstop never fired"
+
+    # Find the interrupted event and the user_speech_start that preceded it.
+    first_interrupt_ts = interrupts[0]["timestamp_ms"]
+    # Use the last user_speech_start before the interrupted event (the barged-in utterance).
+    starts_before = [e for e in starts if e["timestamp_ms"] <= first_interrupt_ts]
+    assert starts_before, "all user_speech_start events came AFTER interrupted (pre-fix pathology)"
+
+    onset_ts = starts_before[-1]["timestamp_ms"]
+    overlap_ms = first_interrupt_ts - onset_ts
+
+    assert onset_ts < first_interrupt_ts, (
+        f"interrupted ({first_interrupt_ts:.0f} ms) fired before user_speech_start "
+        f"({onset_ts:.0f} ms) — backstop anchored at enqueue not onset (pre-fix pathology)"
+    )
+    assert abs(overlap_ms - BARGE_IN_MAX_OVERLAP_MS) <= 50, (
+        f"overlap window was {overlap_ms:.0f} ms, expected ≈{BARGE_IN_MAX_OVERLAP_MS:.0f} ms ±50"
+    )
+
+
+async def test_bytes_path_barge_in_unchanged(tmp_path: Path) -> None:
+    """Existing bytes-path (non-streamed) barge-in still resolves cleanly.
+
+    Regression guard: the onset-event plumbing must not break the happy path
+    where synthesis is instant (bytes adapter) and onset fires immediately.
+    """
+    clock = VirtualClock()
+    agent_pcm = sine_pcm(3000.0, SAMPLE_RATE_AGENT, freq=330.0)
+    brain = FakeBrainClient(
+        [
+            brain_response("I need help with my booking."),
+            brain_response("Sure, give me a moment."),
+            brain_response(end_call_reason="goal_resolved"),
+        ]
+    )
+    turn1 = [
+        FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-bytes")),
+        audio_msg(agent_pcm),
+        output_transcription_msg("Hello!", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    turn2 = [
+        audio_msg(sine_pcm(200.0, SAMPLE_RATE_AGENT)),
+        output_transcription_msg("Done.", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    session = FakeLiveSession(turns=[turn1, turn2])
+    live_client = FakeLiveClient(sessions=[session])
+    spec = make_spec(
+        tmp_path,
+        trial_id="trial-bytes-barge",
+        max_duration_ms=60_000.0,
+        perturbation=PerturbationSpec(
+            id="bytes-barge-test",
+            barge_in=BargeInSpec(prob=1.0, min_frac=0.1, max_frac=0.3),
+        ),
+    )
+    spec.artifacts_dir = tmp_path / "trial-bytes-barge"
+    tts = FakeTtsAdapter(duration_ms=TTS_UTTERANCE_MS)
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    # With an instant bytes TTS, user_speech_start must precede any interrupted.
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    interrupts = [e for e in events if e["type"] == "interrupted"]
+    assert starts, "no user_speech_start"
+    if interrupts:
+        # Onset must come before interrupted even on the fast path.
+        assert starts[0]["timestamp_ms"] <= interrupts[0]["timestamp_ms"]
