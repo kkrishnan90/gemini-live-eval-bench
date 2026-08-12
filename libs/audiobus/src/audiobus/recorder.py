@@ -153,14 +153,16 @@ class TrialRecorder:
         self.user_timeline_origin_ms: float = 0.0
 
     def record_user(self, pcm: bytes) -> None:
-        """Write user PCM at its bus-clock position on the WAV timeline.
+        """Append one post-chain uplink chunk.
 
-        Continuous 1:1 recording aligned to wall-clock onset t=0.
+        The MicStream grid guarantees wall-clock cadence and contiguity, so
+        the user channel is a gapless 1:1 stream by construction. The only
+        silence ever inserted is the one-time lead from recorder start to
+        the first mic chunk (the session-connect window).
         """
-        target_position_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
-        gap_ms = target_position_ms - self.user.position_ms
-        if gap_ms > 0:
-            self.user.write_silence(gap_ms)
+        if self.user._frames_written == 0:
+            lead_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
+            self.user.write_silence(lead_ms)
         self.user.write(pcm)
 
     def record_agent(self, pcm: bytes, start_ms: float | None = None) -> None:

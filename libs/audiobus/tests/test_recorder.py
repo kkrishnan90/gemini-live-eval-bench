@@ -8,6 +8,8 @@ import struct
 import wave
 from pathlib import Path
 
+import numpy as np
+
 from audiobus.recorder import ChannelRecorder, JsonlEventSink, TrialRecorder
 from audiobus.types import EventSink, VirtualClock
 from eval_schemas import BusEvent
@@ -115,27 +117,29 @@ class TestJsonlEventSink:
 
 
 class TestTrialRecorder:
-    def test_user_recording_fills_bus_clock_gaps(self, tmp_path: Path) -> None:
+    def test_user_recording_lead_silence_then_append_only(self, tmp_path: Path) -> None:
+        """record_user writes a one-time lead fill then appends back-to-back.
+
+        Mid-stream clock advances must NOT produce gap-fill silence; MicStream's
+        grid guarantee makes the user channel contiguous by construction.
+        """
         clock = VirtualClock()
         rec = TrialRecorder(tmp_path / "aligned", clock)
         chunk = sine_pcm(220.0, 50, 16_000)
 
         clock.advance(100.0)
         rec.record_user(chunk)
-        clock.advance(100.0)
+        clock.advance(100.0)  # jitter ahead — must NOT insert zeros
         rec.record_user(chunk)
         rec.close()
 
         params, payload = read_wav(tmp_path / "aligned" / "user.wav")
-        # 100 ms lead silence + 50 ms audio + 50 ms gap silence + 50 ms audio = 250 ms = 4,000 frames
-        assert params.nframes == 4_000
+        # 100 ms one-time lead + 50 ms audio + 50 ms audio (no mid-stream gap) = 200 ms = 3,200 frames
+        assert params.nframes == 3_200
         silence_100ms = b"\x00" * (100 * 16 * 2)
-        silence_50ms = b"\x00" * (50 * 16 * 2)
         assert payload[: len(silence_100ms)] == silence_100ms
-        assert payload[len(silence_100ms) : len(silence_100ms) + len(chunk)] == chunk
-        offset = len(silence_100ms) + len(chunk)
-        assert payload[offset : offset + len(silence_50ms)] == silence_50ms
-        assert payload[offset + len(silence_50ms) :] == chunk
+        # The two chunks land back-to-back with no silence between them.
+        assert payload[len(silence_100ms) :] == chunk + chunk
 
     def test_end_to_end(self, tmp_path: Path) -> None:
         clock = VirtualClock()
@@ -280,4 +284,33 @@ class TestTrialRecorder:
         assert uparams.nframes == int(total_ms * 16)
         assert aparams.nframes == int(total_ms * 24)
         assert cparams.nframes == int(total_ms * 24)
+
+
+# ---------------------------------------------------------------------------
+# Append-only contract (Task 2): record_user must not fill per-chunk gaps.
+# ---------------------------------------------------------------------------
+
+def test_record_user_is_append_only_after_lead(tmp_path: Path) -> None:
+    """record_user inserts silence only once (lead), never for mid-stream gaps.
+
+    The MicStream grid guarantees wall-clock cadence and contiguity of uplink
+    chunks, so subsequent calls must be back-to-back even when the wall clock
+    has jittered ahead since the previous call.
+    """
+    clock = VirtualClock()
+    rec = TrialRecorder(tmp_path, clock)
+    clock.advance(1000.0)  # mic starts 1 s after recorder construction
+    rec.record_user(b"\x01\x00" * 320)  # 20 ms @ 16 kHz
+    clock.advance(37.0)  # wall clock jitters ahead — must NOT insert zeros
+    rec.record_user(b"\x02\x00" * 320)
+    rec.close()
+
+    with wave.open(str(tmp_path / "user.wav"), "rb") as w:
+        frames = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+
+    lead = 16000  # 1000 ms of leading silence, once
+    assert np.all(frames[:lead] == 0)
+    voiced = frames[lead : lead + 640]
+    assert np.all(voiced[:320] == 1)
+    assert np.all(voiced[320:] == 2)  # back-to-back: no mid-stream splice
 

@@ -218,3 +218,34 @@ async def test_event_timestamps_monotone_on_virtual_clock(queue, clock, sink):
     assert types.count("interrupted") == 1
     timestamps = [e["timestamp_ms"] for e in sink.events]
     assert timestamps == sorted(timestamps)
+
+
+async def test_on_quantum_reports_played_pieces_at_play_head(clock, sink):
+    """on_quantum fires once per quantum with (pcm_bytes, quantum_start_ms).
+
+    The callback receives the START play_head (before advancing), so callers
+    can record the quantum at the correct wall-clock offset.
+    """
+    seen: list[tuple[int, float]] = []
+    queue = PlayoutQueue(clock, sink, on_quantum=lambda p, t: seen.append((len(p), t)))
+    queue.start()
+    try:
+        # Feed a 60 ms utterance; mark complete so short clip starts immediately.
+        queue.feed(pcm(60))
+        queue.mark_turn_audio_complete()
+        await settle()
+
+        # speech_start fires at t=0 (below jitter target, but turn is complete)
+        starts = events_of(sink, "agent_speech_start")
+        assert len(starts) == 1
+        assert starts[0]["timestamp_ms"] == pytest.approx(0.0)
+
+        # Advance past all 3 quanta (3 × 20 ms = 60 ms).
+        await advance(clock, 60)
+
+        # Three 20 ms quanta: 20 ms × 24 000 Hz × 2 B/sample = 960 B each.
+        assert [n for n, _ in seen] == [960, 960, 960]
+        t0 = seen[0][1]
+        assert [t - t0 for _, t in seen] == pytest.approx([0.0, 20.0, 40.0])
+    finally:
+        await queue.aclose()

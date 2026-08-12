@@ -65,6 +65,7 @@ class PlayoutQueue:
         jitter_target_ms: float = JITTER_TARGET_MS_DEFAULT,
         speech_end_gap_ms: float = 0.0,
         quantum_ms: float = CHUNK_MS_DEFAULT,
+        on_quantum: Callable[[bytes, float], None] | None = None,
     ) -> None:
         """
         Args:
@@ -79,12 +80,19 @@ class PlayoutQueue:
             quantum_ms: internal accounting granularity; fed chunks are split
                 into quanta this size so ``played_ms`` / ``unplayed_ms`` at
                 flush are accurate to within one quantum.
+            on_quantum: optional callback invoked once per quantum the moment
+                it finishes playing.  Signature: ``(pcm_bytes, quantum_start_play_head_ms)``.
+                The second argument is the play_head value at the START of the
+                quantum (before advancing), so Task 3 can record agent audio at
+                the correct wall-clock offset.  Called synchronously in the
+                playout loop; must not block.
         """
         self._clock = clock
         self._sink = sink
         self._sample_rate = sample_rate
         self._jitter_target_ms = jitter_target_ms
         self._speech_end_gap_ms = speech_end_gap_ms
+        self._on_quantum = on_quantum
         self._quantum_bytes = max(
             BYTES_PER_SAMPLE, int(sample_rate * quantum_ms / 1000.0) * BYTES_PER_SAMPLE
         )
@@ -219,6 +227,8 @@ class PlayoutQueue:
                 self._buffer.popleft()
                 self._buffered_ms -= dur
                 self._played_ms += dur
+                if self._on_quantum is not None:
+                    self._on_quantum(piece, play_head)
                 play_head = deadline
             elif self._complete:
                 break  # drained + complete: utterance over
