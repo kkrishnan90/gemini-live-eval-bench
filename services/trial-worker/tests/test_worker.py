@@ -426,10 +426,19 @@ async def test_uplink_never_goes_silent_between_utterances(
 
     audio_chunks = [k["audio"].data for k in session.realtime_inputs if "audio" in k]
     assert audio_chunks, "no audio ever sent uphill"
-    zero_chunks = [c for c in audio_chunks if set(c) == {0}]
-    # MicStream sends silence between utterances; real utterance frames too.
-    assert zero_chunks, "no silence frames sent between utterances (mic missing)"
-    assert any(set(c) != {0} for c in audio_chunks), "no utterance frames sent"
+
+    def chunk_rms(c: bytes) -> float:
+        return float(np.sqrt(np.mean(np.frombuffer(c, np.int16).astype(np.float64) ** 2)))
+
+    # MicChannelStage adds comfort noise (~−60 dBFS ≈ 30 RMS) to silence so
+    # chunks are no longer pure-zero; use RMS to distinguish quiet keeper frames
+    # (comfort floor) from loud utterance frames (speech after AGC at −20 dBFS).
+    rms_values = [chunk_rms(c) for c in audio_chunks]
+    # Silence/keeper frames: much quieter than speech (< 500 RMS threshold)
+    quiet_chunks = [r for r in rms_values if r < 500.0]
+    loud_chunks = [r for r in rms_values if r >= 500.0]
+    assert quiet_chunks, "no silence/keeper frames sent between utterances (mic missing)"
+    assert loud_chunks, "no utterance frames sent"
 
 
 async def test_reply_prefetched_while_agent_tail_plays(

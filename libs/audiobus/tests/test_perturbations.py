@@ -319,7 +319,7 @@ class TestChainAndDirectives:
             degradation=DegradationSpec(mulaw_8k=True, drop_pct=1.0, jitter_ms=20.0),
             seed=99,
         )
-        chain, directives = chain_and_directives(spec, bed_dir=tmp_path)
+        chain, directives = chain_and_directives(spec, bed_dir=tmp_path, scene=False)
         assert [type(s) for s in chain.stages] == [NoiseStage, MuLawStage, DropStage, JitterStage]
         assert chain.stages[0].snr_db == 5.0
         assert chain.stages[2].drop_pct == 1.0
@@ -329,7 +329,7 @@ class TestChainAndDirectives:
 
     def test_partial_degradation_only_builds_requested_stages(self):
         spec = PerturbationSpec(id="drops-only", degradation=DegradationSpec(drop_pct=2.0))
-        chain, _ = chain_and_directives(spec)
+        chain, _ = chain_and_directives(spec, scene=False)
         assert [type(s) for s in chain.stages] == [DropStage]
 
     def test_spec_seed_feeds_stochastic_stages(self, tmp_path: Path):
@@ -354,12 +354,12 @@ class TestChainAndDirectives:
             behavior="impatient",
             barge_in=BargeInSpec(prob=0.5, min_frac=0.2, max_frac=0.9),
         )
-        chain, d = chain_and_directives(spec)
+        chain, d = chain_and_directives(spec, scene=False)
         assert chain.stages == []
         assert d.accent_profile == "en-accent-fr"
         assert d.persona_override == "impatient"
         assert d.barge_in == spec.barge_in
 
     def test_none_spec_identity(self):
-        chain, d = chain_and_directives(None)
+        chain, d = chain_and_directives(None, scene=False)
         assert chain.stages == [] and d.accent_profile is None and d.barge_in is None

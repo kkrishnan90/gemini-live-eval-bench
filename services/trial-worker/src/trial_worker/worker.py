@@ -84,6 +84,10 @@ BRAIN_CALL_TIMEOUT_MS = 45_000.0
 #: agent yields; the server normally reacts well before this).
 BARGE_IN_MAX_OVERLAP_MS = 2000.0
 
+#: noise SNR at or below which the simulated caller raises their voice
+#: (Lombard effect) via the TTS style prompt.
+LOMBARD_SNR_DB = 12.0
+
 
 # ------------------------------------------------------------------ spec/result
 
@@ -366,6 +370,20 @@ class TrialWorker:
             profile = registry.get(directives.accent_profile)
         else:
             profile = registry.for_persona(persona)
+        # §11.2 Lombard effect: callers in loud environments speak louder and
+        # more deliberately — the vocal-effort half of the scene.
+        noise = spec.perturbation.noise if spec.perturbation is not None else None
+        if noise is not None and noise.snr_db <= LOMBARD_SNR_DB:
+            effort = (
+                "You are on the phone from a very loud place; speak noticeably "
+                "louder, slower and more deliberately, raising your voice to be "
+                "heard over heavy background noise"
+                if noise.snr_db <= 5.0
+                else "You are calling from a noisy place; speak a bit louder and "
+                "more clearly than usual over the steady background noise"
+            )
+            style = f"{profile.style_prompt}. {effort}" if profile.style_prompt else effort
+            profile = dataclasses.replace(profile, style_prompt=style)
         adapter = tts_adapter or make_adapter(
             profile, genai_client=genai_client, tts_client=tts_client
         )

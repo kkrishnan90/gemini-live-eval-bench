@@ -3,13 +3,16 @@
 import numpy as np
 import pytest
 from audiobus.perturb import (
+    AgcStage,
     DropStage,
     GainStage,
     JitterStage,
+    MicChannelStage,
     MuLawStage,
     NoiseStage,
     NoopStage,
     PerturbationChain,
+    RoomStage,
     build_chain,
     chain_and_directives,
 )
@@ -84,14 +87,14 @@ def test_reset_hits_every_stage():
 
 
 def test_build_chain_none_is_identity():
-    chain = build_chain(None)
+    chain = build_chain(None, scene=False)
     chunk = _sine_pcm(5_000)
     assert chain.transform(chunk) == chunk
     assert chain.stages == []
 
 
 def test_build_chain_all_empty_spec_is_identity():
-    chain = build_chain(PerturbationSpec(id="clean"))
+    chain = build_chain(PerturbationSpec(id="clean"), scene=False)
     assert chain.stages == []
 
 
@@ -123,7 +126,7 @@ def test_build_chain_populated_spec_builds_stages(tmp_path):
         barge_in=BargeInSpec(prob=0.3, min_frac=0.3, max_frac=0.7),
         seed=42,
     )
-    chain = build_chain(spec)
+    chain = build_chain(spec, scene=False)
     assert [type(s) for s in chain.stages] == [NoiseStage, MuLawStage, DropStage, JitterStage]
 
 
@@ -136,7 +139,7 @@ def test_directive_only_spec_yields_empty_chain():
         behavior="chatty",
         barge_in=BargeInSpec(prob=1.0),
     )
-    chain, directives = chain_and_directives(spec)
+    chain, directives = chain_and_directives(spec, scene=False)
     assert chain.stages == []
     assert directives.accent_profile == "en-accent-in"
     assert directives.persona_override == "chatty"
@@ -147,3 +150,52 @@ def test_build_chain_missing_bed_raises(tmp_path):
     spec = PerturbationSpec(id="nobed", noise=NoiseSpec(bed="no-such-bed", snr_db=10.0))
     with pytest.raises(FileNotFoundError, match="no-such-bed"):
         build_chain(spec, bed_dir=tmp_path)
+
+
+# ---------------------------------------------------------- capture scene tests
+
+
+def test_scene_chain_built_even_without_spec():
+    chain, _ = chain_and_directives(None)
+    names = [type(s).__name__ for s in chain.stages]
+    assert names == ["AgcStage", "RoomStage", "MicChannelStage"]
+    chain_off, _ = chain_and_directives(None, scene=False)
+    assert chain_off.stages == []
+
+
+def test_agc_converges_hot_voice_to_target():
+    stage = AgcStage()
+    hot = (np.full(320, int(32768 * 10 ** (-8 / 20)), dtype=np.int16)).tobytes()  # −8 dBFS
+    out = hot
+    for _ in range(80):  # 1.6 s of chunks: plenty for ±0.5 dB/chunk
+        out = stage.transform(hot)
+    rms = np.sqrt(np.mean(np.frombuffer(out, np.int16).astype(np.float64) ** 2))
+    target = 32768 * 10 ** (-20 / 20)
+    assert rms == pytest.approx(target, rel=0.15)
+
+
+def test_agc_freezes_gain_through_silence():
+    stage = AgcStage()
+    for _ in range(40):
+        stage.transform((np.full(320, 4000, dtype=np.int16)).tobytes())
+    g = stage._gain_db
+    for _ in range(40):
+        stage.transform(b"\x00" * 640)
+    assert stage._gain_db == g
+
+
+def test_mic_channel_kills_digital_black():
+    stage = MicChannelStage(seed=3)
+    out = np.frombuffer(stage.transform(b"\x00" * 640), np.int16).astype(np.float64)
+    assert 0.0 < np.sqrt(np.mean(out**2)) < 60.0  # faint floor, ~−60 dBFS
+
+
+def test_room_stage_is_chunk_boundary_transparent():
+    rng = np.random.default_rng(11)
+    sig = rng.integers(-8000, 8000, 960, dtype=np.int16)
+    whole = RoomStage()
+    ref = np.frombuffer(whole.transform(sig.tobytes()), np.int16)
+    chunked = RoomStage()
+    parts = [chunked.transform(sig[i : i + 320].tobytes()) for i in range(0, 960, 320)]
+    got = np.frombuffer(b"".join(parts), np.int16)
+    assert np.array_equal(ref, got)  # state carry ⇒ identical to one-shot

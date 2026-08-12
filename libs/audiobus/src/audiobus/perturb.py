@@ -91,6 +91,117 @@ class GainStage:
         pass
 
 
+# ---------------------------------------------------------- capture scene
+
+
+class AgcStage:
+    """Speech-referenced mic gain (the caller's phone AGC).
+
+    Nudges utterance level toward −20 dBFS: at most ±0.5 dB per chunk,
+    bounded to ±12 dB total, adapting ONLY on chunks whose input RMS clears
+    a speech gate — the gain is frozen through silence so the scene's noise
+    floor never pumps. Placed FIRST in the chain, this makes the NoiseStage
+    fixed −20 dBFS SNR reference true by construction for every TTS voice.
+    """
+
+    TARGET_RMS = 32768.0 * 10.0 ** (-20.0 / 20.0)
+    GATE_RMS = 32768.0 * 10.0 ** (-45.0 / 20.0)
+    MAX_GAIN_DB = 12.0
+    STEP_DB = 0.5
+
+    def __init__(self) -> None:
+        self._gain_db = 0.0
+
+    def transform(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return chunk
+        x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        rms = float(np.sqrt(np.mean(x**2)))
+        if rms > self.GATE_RMS:
+            applied = rms * 10.0 ** (self._gain_db / 20.0)
+            err_db = 20.0 * np.log10(self.TARGET_RMS / max(applied, 1e-9))
+            step = float(np.clip(err_db, -self.STEP_DB, self.STEP_DB))
+            self._gain_db = float(np.clip(self._gain_db + step, -self.MAX_GAIN_DB, self.MAX_GAIN_DB))
+        out = np.clip(np.rint(x * 10.0 ** (self._gain_db / 20.0)), _INT16_MIN, _INT16_MAX)
+        return out.astype(np.int16).tobytes()
+
+    def reset(self) -> None:
+        self._gain_db = 0.0
+
+
+class RoomStage:
+    """Sparse early reflections: the caller's voice exists in a small space.
+
+    Three FIR taps (13/23/37 ms at −13/−18/−23 dB) with history carried
+    across chunks — bit-identical to one-shot filtering, so chunking adds
+    no seams. The noise bed is NOT run through this stage (it sits before
+    NoiseStage in the chain): beds are real room recordings already.
+    """
+
+    TAPS_MS = (13.0, 23.0, 37.0)
+    GAINS = (0.22, 0.13, 0.07)
+
+    def __init__(self, sample_rate: int = 16_000) -> None:
+        self._delays = [int(sample_rate * t / 1000.0) for t in self.TAPS_MS]
+        self._max_delay = max(self._delays)
+        self._hist = np.zeros(self._max_delay, dtype=np.float64)
+
+    def transform(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return chunk
+        x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        buf = np.concatenate([self._hist, x])
+        y = x.copy()
+        for d, g in zip(self._delays, self.GAINS, strict=True):
+            y += g * buf[len(buf) - len(x) - d : len(buf) - d]
+        self._hist = buf[-self._max_delay :]
+        out = np.clip(np.rint(y), _INT16_MIN, _INT16_MAX)
+        return out.astype(np.int16).tobytes()
+
+    def reset(self) -> None:
+        self._hist = np.zeros(self._max_delay, dtype=np.float64)
+
+
+class MicChannelStage:
+    """One shared capture channel for voice + environment.
+
+    2nd-order Butterworth high-pass (90 Hz) and low-pass (7 kHz) with filter
+    state carried across chunks (no per-chunk edge artifacts), plus a faint
+    seeded comfort floor (−60 dBFS gaussian) so 'silence' is room-quiet, not
+    digital black. Placed AFTER NoiseStage: voice and bed leave the chain
+    wearing the same microphone fingerprint — the glue that makes the bed
+    read as the caller's environment instead of an overlaid track.
+    """
+
+    COMFORT_DBFS = -60.0
+
+    def __init__(self, seed: int = 0, sample_rate: int = 16_000) -> None:
+        from scipy.signal import butter
+
+        self._b_hp, self._a_hp = butter(2, 90.0 / (sample_rate / 2.0), "highpass")
+        self._b_lp, self._a_lp = butter(2, 7000.0 / (sample_rate / 2.0), "lowpass")
+        self._seed = seed
+        self._comfort = 32768.0 * 10.0 ** (self.COMFORT_DBFS / 20.0)
+        self.reset()
+
+    def transform(self, chunk: bytes) -> bytes:
+        from scipy.signal import lfilter
+
+        if not chunk:
+            return chunk
+        x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        x = x + self._rng.standard_normal(x.size) * self._comfort
+        y, self._zi_hp = lfilter(self._b_hp, self._a_hp, x, zi=self._zi_hp)
+        y, self._zi_lp = lfilter(self._b_lp, self._a_lp, y, zi=self._zi_lp)
+        out = np.clip(np.rint(y), _INT16_MIN, _INT16_MAX)
+        return out.astype(np.int16).tobytes()
+
+    def reset(self) -> None:
+        self._zi_hp = np.zeros(max(len(self._a_hp), len(self._b_hp)) - 1)
+        self._zi_lp = np.zeros(max(len(self._a_lp), len(self._b_lp)) - 1)
+        self._rng = np.random.default_rng(self._seed)
+
+
 # -------------------------------------------------------------- noise axis
 
 
@@ -349,27 +460,35 @@ def chain_and_directives(
     *,
     bed_dir: str | Path | None = None,
     speech_ref_rms: float | None = None,
+    scene: bool = True,
 ) -> tuple[PerturbationChain, Directives]:
     """PerturbationSpec → (audio chain, worker directives).
 
-    Chain order per the §11 diagram: NOISE before DEGRADATION — noise is the
-    acoustic environment the speech exists in; degradation is what the line
-    then does to environment+speech together. Degradation internal order:
-    μ-law (the codec) → drops (lost packets of the *coded* stream) → jitter
-    (delayed delivery of whatever survived).
+    Chain order: SCENE (AGC → Room) → NOISE → MIC_CHANNEL → DEGRADATION.
+
+    Scene stages wrap all trials (spec=None included) when ``scene=True``
+    (the default): the model always hears the caller through a mic channel
+    with AGC and early reflections. Pass ``scene=False`` in tests that need
+    to assert the bare noise/degradation stage list.
+
+    Degradation internal order: μ-law (the codec) → drops (lost packets of
+    the *coded* stream) → jitter (delayed delivery of whatever survived).
 
     The accent / behavior / barge-in axes produce no chain stage; they are
     returned as :class:`Directives` for the trial worker (TTS profile,
     persona override, TurnPolicy barge-in hook).
     """
-    if spec is None:
-        return PerturbationChain(), Directives()
     stages: list[PerturbationStage] = []
-    seed = spec.seed if spec.seed is not None else 0
-    if spec.noise is not None:
+    seed = spec.seed if spec is not None and spec.seed is not None else 0
+    if scene:
+        stages.append(AgcStage())
+        stages.append(RoomStage())
+    if spec is not None and spec.noise is not None:
         bed_pcm = load_bed(resolve_bed_path(spec.noise.bed, bed_dir))
         stages.append(NoiseStage(bed_pcm, spec.noise.snr_db, speech_ref_rms=speech_ref_rms))
-    if spec.degradation is not None:
+    if scene:
+        stages.append(MicChannelStage(seed=seed))
+    if spec is not None and spec.degradation is not None:
         deg = spec.degradation
         if deg.mulaw_8k:
             stages.append(MuLawStage())
@@ -377,10 +496,14 @@ def chain_and_directives(
             stages.append(DropStage(deg.drop_pct, seed))
         if deg.jitter_ms > 0.0:
             stages.append(JitterStage(deg.jitter_ms, seed))
-    directives = Directives(
-        accent_profile=spec.accent,
-        persona_override=spec.behavior,
-        barge_in=spec.barge_in,
+    directives = (
+        Directives()
+        if spec is None
+        else Directives(
+            accent_profile=spec.accent,
+            persona_override=spec.behavior,
+            barge_in=spec.barge_in,
+        )
     )
     return PerturbationChain(stages), directives
 
@@ -390,12 +513,17 @@ def build_chain(
     *,
     bed_dir: str | Path | None = None,
     speech_ref_rms: float | None = None,
+    scene: bool = True,
 ) -> PerturbationChain:
     """Build the uphill audio chain for a trial's perturbation condition.
 
     Backcompat entry point: returns just the chain. Accent / behavior /
     barge-in axes no longer raise — they are worker-side directives; use
     :func:`chain_and_directives` to obtain them alongside the chain.
+    Pass ``scene=False`` to suppress the capture-scene stages (useful in
+    tests that check the bare noise/degradation stage list).
     """
-    chain, _ = chain_and_directives(spec, bed_dir=bed_dir, speech_ref_rms=speech_ref_rms)
+    chain, _ = chain_and_directives(
+        spec, bed_dir=bed_dir, speech_ref_rms=speech_ref_rms, scene=scene
+    )
     return chain

@@ -41,7 +41,7 @@ from trial_worker.fakes import (
     output_transcription_msg,
     turn_complete_msg,
 )
-from trial_worker.worker import BARGE_IN_MAX_OVERLAP_MS
+from trial_worker.worker import BARGE_IN_MAX_OVERLAP_MS, LOMBARD_SNR_DB
 
 
 class ProfileRecordingTts(FakeTtsAdapter):
@@ -50,9 +50,11 @@ class ProfileRecordingTts(FakeTtsAdapter):
     def __init__(self) -> None:
         super().__init__()
         self.profiles: list[str] = []
+        self.full_profiles: list[Any] = []
 
     async def synthesize(self, text: str, profile: Any) -> bytes:
         self.profiles.append(profile.name)
+        self.full_profiles.append(profile)
         return await super().synthesize(text, profile)
 
 
@@ -398,7 +400,9 @@ async def test_perturbed_e2e_smoke_noise_plus_mulaw(tmp_path: Path) -> None:
     clean_rms = wav_rms(Path(clean_result.artifacts["user_wav"]))
     noisy_rms = wav_rms(Path(noisy_result.artifacts["user_wav"]))
     assert noisy_rms > clean_rms, (clean_rms, noisy_rms)
-    assert wav_noise_floor(Path(clean_result.artifacts["user_wav"])) < 10.0
+    # MicChannelStage comfort floor (~−60 dBFS ≈ 28–33 RMS) raises the clean
+    # floor above the old 10.0 threshold; 100 leaves headroom below the bed level.
+    assert wav_noise_floor(Path(clean_result.artifacts["user_wav"])) < 100.0
     assert wav_noise_floor(Path(noisy_result.artifacts["user_wav"])) > 300.0
 
     # events well-formed: monotone timestamps, full turn structure
@@ -408,6 +412,39 @@ async def test_perturbed_e2e_smoke_noise_plus_mulaw(tmp_path: Path) -> None:
     assert sum(1 for e in events if e["type"] == "user_speech_start") == 3
     assert sum(1 for e in events if e["type"] == "agent_speech_end") == 3
     assert clean_spec.artifacts_dir != noisy_spec.artifacts_dir
+
+
+# ------------------------------------------------------- Lombard effect tests
+
+
+async def test_lombard_effect_raises_voice_in_loud_noise(tmp_path: Path) -> None:
+    """§11.2 Lombard: snr_db ≤ 5 → every synthesized profile has 'louder'."""
+    bed = write_bed(tmp_path / "bed.wav")
+    perturbation = PerturbationSpec(
+        id="p-lombard-loud",
+        noise=NoiseSpec(bed=str(bed), snr_db=5.0),
+        seed=2,
+    )
+    tts = ProfileRecordingTts()
+    await run_trial(tmp_path, perturbation=perturbation, tts=tts)
+    assert tts.full_profiles, "expected at least one synthesis call"
+    for profile in tts.full_profiles:
+        assert profile.style_prompt is not None, "style_prompt must be set for Lombard SNR"
+        assert "louder" in profile.style_prompt.lower(), (
+            f"expected 'louder' in style_prompt, got: {profile.style_prompt!r}"
+        )
+
+
+async def test_lombard_no_effect_without_noise(tmp_path: Path) -> None:
+    """Without a noise spec the profile style_prompt is unmodified (no Lombard)."""
+    tts = ProfileRecordingTts()
+    await run_trial(tmp_path, tts=tts)
+    assert tts.full_profiles, "expected at least one synthesis call"
+    for profile in tts.full_profiles:
+        if profile.style_prompt is not None:
+            assert "louder" not in profile.style_prompt.lower(), (
+                f"unexpected Lombard hint without noise spec: {profile.style_prompt!r}"
+            )
 
 
 async def test_mic_silence_carries_the_noise_bed(tmp_path: Path) -> None:
