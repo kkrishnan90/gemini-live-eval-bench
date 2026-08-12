@@ -55,6 +55,11 @@ class ChannelRecorder:
         self._wav.setframerate(sample_rate)
 
     @property
+    def empty(self) -> bool:
+        """True until the first write or write_silence call."""
+        return self._frames_written == 0
+
+    @property
     def position_ms(self) -> float:
         """Current write position in ms, derived from the exact frame count."""
         return self._frames_written * 1000.0 / self.sample_rate
@@ -160,7 +165,7 @@ class TrialRecorder:
         silence ever inserted is the one-time lead from recorder start to
         the first mic chunk (the session-connect window).
         """
-        if self.user._frames_written == 0:
+        if self.user.empty:
             lead_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
             self.user.write_silence(lead_ms)
         self.user.write(pcm)

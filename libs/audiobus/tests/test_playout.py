@@ -220,6 +220,36 @@ async def test_event_timestamps_monotone_on_virtual_clock(queue, clock, sink):
     assert timestamps == sorted(timestamps)
 
 
+async def test_on_quantum_not_called_for_flushed_in_flight_quantum(clock, sink):
+    """on_quantum must NOT fire for a quantum that was flushed before it played.
+
+    When flush() is called while a quantum is in-flight (sleeping), _sleep_until
+    returns False and the playout loop returns without reaching the callback.
+    This test pins that invariant so future refactors cannot silently break it.
+    """
+    seen: list[tuple[int, float]] = []
+    queue = PlayoutQueue(clock, sink, on_quantum=lambda p, t: seen.append((len(p), t)))
+    queue.start()
+    try:
+        # Feed 60 ms; mark complete so it starts immediately (below jitter target).
+        queue.feed(pcm(60))
+        queue.mark_turn_audio_complete()
+        await settle()
+
+        # Advance only 10 ms: first quantum (deadline=20 ms) is still in-flight.
+        await advance(clock, 10)
+        assert queue.is_playing
+
+        # Barge-in: flush while the first quantum has not finished sleeping.
+        queue.flush()
+        await settle()
+
+        # No quantum ever completed — callback must not have fired.
+        assert seen == []
+    finally:
+        await queue.aclose()
+
+
 async def test_on_quantum_reports_played_pieces_at_play_head(clock, sink):
     """on_quantum fires once per quantum with (pcm_bytes, quantum_start_ms).
 
