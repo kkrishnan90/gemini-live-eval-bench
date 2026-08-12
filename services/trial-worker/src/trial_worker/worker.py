@@ -79,6 +79,10 @@ END_REASON_TIMEOUT = "timeout"
 END_REASON_SIM_ERROR = "sim_error"
 #: per-call budget for simulator brain requests (wall ms); one retry granted.
 BRAIN_CALL_TIMEOUT_MS = 45_000.0
+#: §11.4 realistic barge-in: maximum double-talk window before the bench
+#: cuts agent playout itself (models a caller who keeps talking until the
+#: agent yields; the server normally reacts well before this).
+BARGE_IN_MAX_OVERLAP_MS = 2000.0
 
 
 # ------------------------------------------------------------------ spec/result
@@ -537,6 +541,7 @@ class TrialWorker:
         reply_task: asyncio.Task[tuple[Any, bytes | StreamedUtterance]] | None = None
         pcm: bytes | StreamedUtterance = b""
         turn_index = 0
+        overlap = False  # True when the preceding trigger was BARGE_IN
         try:
             # Simulator opens (spec: agent speaks first only when its system
             # instruction prompts a greeting; the bench default is user-first).
@@ -560,13 +565,36 @@ class TrialWorker:
                         turn=turn_index,
                         text=brain_turn.text,
                     )
+                    speak = (
+                        mic.speak_stream(pcm, turn_index=turn_index)
+                        if isinstance(pcm, StreamedUtterance)
+                        else mic.speak(pcm, turn_index=turn_index)
+                    )
+                    speak_task = asyncio.ensure_future(speak)
                     try:
-                        if isinstance(pcm, StreamedUtterance):
-                            await mic.speak_stream(pcm, turn_index=turn_index)
-                        else:
-                            await mic.speak(pcm, turn_index=turn_index)
+                        if overlap and tap.is_playing:
+                            # §11.4 double-talk: the caller talks OVER the
+                            # agent. Playout continues until the server
+                            # yields (server interrupted → session flush)
+                            # or the backstop expires.
+                            waiter = asyncio.ensure_future(tee.wait_agent_speech_end())
+                            try:
+                                await _race_clock(clock, waiter, BARGE_IN_MAX_OVERLAP_MS)
+                            finally:
+                                if not waiter.done():
+                                    waiter.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await waiter
+                            if tap.is_playing:
+                                tap.flush()  # model refused to yield: cut now
+                        await speak_task
                     finally:
+                        if not speak_task.done():
+                            speak_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await speak_task
                         await self._drain_stream_cleanup(pcm)
+                    overlap = False  # this turn's overlap consumed
 
                 if clock.now_ms() >= deadline_ms:
                     return END_REASON_TIMEOUT
@@ -594,15 +622,7 @@ class TrialWorker:
                 trigger = await policy.wait_for_turn(
                     tap, utterance_duration_ms=tap.current_utterance_ms or None
                 )
-                if trigger is TurnTrigger.BARGE_IN:
-                    # §11.4 scripted interruption: cut playout NOW. flush()
-                    # emits `interrupted` (played/unplayed) and the tap
-                    # persists exactly what the caller heard; the loop then
-                    # proceeds straight to the next user utterance — no
-                    # persona gap (the policy already skipped it). In-flight
-                    # tool calls ride the existing cancellation path when
-                    # the server reacts to the overlapping audio.
-                    tap.flush()
+                overlap = trigger is TurnTrigger.BARGE_IN
                 if clock.now_ms() >= deadline_ms:
                     return END_REASON_TIMEOUT
 

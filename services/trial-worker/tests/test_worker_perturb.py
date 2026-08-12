@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from audiobus.types import VirtualClock
+import pytest
+from audiobus.types import SAMPLE_RATE_AGENT, VirtualClock
 from eval_mocks.airline import AIRLINE_IGNORE_FIELDS, airline_toolset
 from eval_schemas import BargeInSpec, DegradationSpec, NoiseSpec, PerturbationSpec
 from test_worker import (
@@ -24,9 +25,23 @@ from test_worker import (
     make_spec,
     read_jsonl,
     scripted_airline_session,
+    sine_pcm,
 )
 from trial_worker import TrialWorker
-from trial_worker.fakes import FakeLiveClient
+from trial_worker.fakes import (
+    FakeFunctionCall,
+    FakeLiveClient,
+    FakeLiveSession,
+    FakeServerMessage,
+    FakeSetupComplete,
+    FakeToolCall,
+    FakeUsageMetadata,
+    audio_msg,
+    generation_complete_msg,
+    output_transcription_msg,
+    turn_complete_msg,
+)
+from trial_worker.worker import BARGE_IN_MAX_OVERLAP_MS
 
 
 class ProfileRecordingTts(FakeTtsAdapter):
@@ -113,40 +128,174 @@ async def test_barge_in_prob_one_interrupts_within_bounds(tmp_path: Path) -> Non
 
     events = read_jsonl(Path(spec.artifacts_dir) / "bus_events.jsonl")
     interrupted = [e for e in events if e["type"] == "interrupted"]
-    # every audio-carrying agent turn (3 in the script) is barged into
-    assert len(interrupted) == 3
+
+    # With AGENT_UTTERANCE_MS (800 ms) < BARGE_IN_MAX_OVERLAP_MS (2000 ms):
+    # agent turns 1 and 2c finish naturally before the backstop fires, so the
+    # waiter resolves and no flush is issued for those turns (agent_speech_end
+    # fires instead). Only agent turn 3's barge-in leads to a flush: end_call
+    # fires immediately after the trigger, the speaking block never runs, and
+    # the outer cleanup flushes the still-playing queue.
+    assert len(interrupted) == 1
     for e in interrupted:
         assert set(e) >= {"played_ms", "unplayed_ms"}
-        # interruption fraction within [min_frac, max_frac] of the utterance
+        # turn-3 barge-in fraction within [min_frac, max_frac] of the utterance
         # (slack: 20 ms clock steps + 10 ms policy poll + jitter-buffer start)
         assert min_frac * AGENT_UTTERANCE_MS - 60 <= e["played_ms"]
         assert e["played_ms"] <= max_frac * AGENT_UTTERANCE_MS + 60
         assert e["played_ms"] + e["unplayed_ms"] <= AGENT_UTTERANCE_MS + 1
 
-    # agent WAV recorded as-played: flush markers pinned for every barge-in
+    # agent WAV: flush marker only for the outer-cleanup cut (turn 3)
     m = json.loads((Path(spec.artifacts_dir) / "manifest.json").read_text())
-    assert len(m["channels"]["agent"]["markers"]) == 3
+    assert len(m["channels"]["agent"]["markers"]) == 1
 
-    # no clean agent_speech_end for the interrupted turns
-    assert not [e for e in events if e["type"] == "agent_speech_end"]
+    # agent turns 1 and 2c end naturally (not interrupted)
+    ends = [e for e in events if e["type"] == "agent_speech_end"]
+    assert len(ends) == 2
 
-    # the next user turn starts immediately after the barge-in: no persona
-    # gap (persona-standard would wait 300-600 ms after agent speech end)
+    # three user turns; the overlapping ones (turns 2 and 3) start before
+    # their corresponding agent turn finishes — genuine double-talk.
     starts = [e for e in events if e["type"] == "user_speech_start"]
     assert len(starts) == 3
-    followed = 0
-    for cut in interrupted:
-        gaps = [
-            s["timestamp_ms"] - cut["timestamp_ms"]
-            for s in starts
-            if s["timestamp_ms"] >= cut["timestamp_ms"]
+    assert starts[1]["timestamp_ms"] < ends[0]["timestamp_ms"], (
+        "user turn 2 should start while agent turn 1 is still playing"
+    )
+    assert starts[2]["timestamp_ms"] < ends[1]["timestamp_ms"], (
+        "user turn 3 should start while agent turn 2c is still playing"
+    )
+
+
+async def test_bargein_produces_real_overlap_and_backstop_cut(tmp_path: Path) -> None:
+    """§11.4 real double-talk: barge-in starts the caller OVER agent playout;
+    the local backstop cuts agent playout BARGE_IN_MAX_OVERLAP_MS after the
+    caller started (fake leg never sends a server-side interrupted).
+
+    Uses a 4000 ms first agent turn so the remaining audio at barge-in time
+    (at fraction ≤ 0.3) is at least (1 - 0.3) * 4000 = 2800 ms > 2000 ms,
+    guaranteeing the backstop fires before the agent utterance ends.
+    """
+    LONG_AGENT_MS = 4000.0
+    long_pcm = sine_pcm(LONG_AGENT_MS, SAMPLE_RATE_AGENT, freq=330.0)
+    normal_pcm = sine_pcm(AGENT_UTTERANCE_MS, SAMPLE_RATE_AGENT, freq=330.0)
+
+    def usage_msg() -> FakeServerMessage:
+        return FakeServerMessage(
+            usage_metadata=FakeUsageMetadata(
+                total_token_count=100, prompt_token_count=60, response_token_count=40
+            )
+        )
+
+    def scripted_long_first_session() -> FakeLiveSession:
+        """Airline session with a 4000 ms first turn; remaining turns are normal."""
+        turn1 = [
+            FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-1")),
+            audio_msg(long_pcm),
+            output_transcription_msg(
+                "Sure, I can help with that. Can I get your confirmation code and last name?",
+                finished=True,
+            ),
+            generation_complete_msg(),
+            turn_complete_msg(),
+            usage_msg(),
         ]
-        if not gaps:
-            continue  # the goodbye turn's barge-in: the call ends after it
-        followed += 1
-        gap = min(gaps)
-        assert gap <= 150, f"barge-in was followed by a persona-style gap ({gap} ms)"
-    assert followed == 2  # every non-final barge-in led straight into a user turn
+        turn2a = [
+            FakeServerMessage(
+                tool_call=FakeToolCall(
+                    function_calls=[
+                        FakeFunctionCall(
+                            name="verify_identity",
+                            id="fc-1",
+                            args={"confirmation_code": "QF7HK2", "last_name": "Nakamura"},
+                        )
+                    ]
+                )
+            ),
+        ]
+        turn2b = [
+            FakeServerMessage(
+                tool_call=FakeToolCall(
+                    function_calls=[
+                        FakeFunctionCall(
+                            name="rebook_flight",
+                            id="fc-2",
+                            args={"confirmation_code": "QF7HK2", "new_flight_id": "FL200"},
+                        ),
+                        FakeFunctionCall(
+                            name="send_confirmation",
+                            id="fc-3",
+                            args={"confirmation_code": "QF7HK2"},
+                        ),
+                    ]
+                )
+            ),
+        ]
+        turn2c = [
+            audio_msg(normal_pcm),
+            output_transcription_msg(
+                "You're verified and rebooked on flight FL200 at 15:40; "
+                "a confirmation email is on its way.",
+                finished=True,
+            ),
+            generation_complete_msg(),
+            turn_complete_msg(),
+            usage_msg(),
+        ]
+        turn3 = [
+            audio_msg(normal_pcm),
+            output_transcription_msg("You're welcome. Goodbye!", finished=True),
+            generation_complete_msg(),
+            turn_complete_msg(),
+            usage_msg(),
+        ]
+        return FakeLiveSession(turns=[turn1, turn2a, turn2b, turn2c, turn3])
+
+    # prob=1.0, max_frac=0.3: even at the maximum fraction the remaining audio
+    # is (1 - 0.3) * 4000 = 2800 ms > BARGE_IN_MAX_OVERLAP_MS (2000 ms), so
+    # the backstop ALWAYS fires before the first agent utterance ends.
+    perturbation = PerturbationSpec(
+        id="p-barge-overlap",
+        barge_in=BargeInSpec(prob=1.0, min_frac=0.0, max_frac=0.3),
+        seed=5,
+    )
+    clock = VirtualClock()
+    spec = make_spec(tmp_path, perturbation=perturbation, seed=11)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_long_first_session()]),
+            genai_client=happy_brain(),
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),  # bytes path: no prefill gate, crisp timing
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+
+    events = read_jsonl(Path(spec.artifacts_dir) / "bus_events.jsonl")
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    interrupted_events = [e for e in events if e["type"] == "interrupted"]
+
+    # At least two user turns (turn 2 is the overlapping one) and at least
+    # one interrupted event (the backstop cut for the long first agent turn).
+    assert len(starts) >= 2, f"expected ≥2 user_speech_start events, got {len(starts)}"
+    assert interrupted_events, "expected ≥1 interrupted event from the backstop"
+
+    # user turn 2 (starts[1]) begins while agent turn 1 is still playing.
+    us = starts[1]
+    cut = interrupted_events[0]  # backstop cut for agent turn 1
+    assert us["timestamp_ms"] < cut["timestamp_ms"], (
+        f"user_speech_start ({us['timestamp_ms']} ms) should precede "
+        f"interrupted ({cut['timestamp_ms']} ms)"
+    )
+    # The backstop fires BARGE_IN_MAX_OVERLAP_MS after the caller started.
+    # Tolerance ±40 ms accounts for the 20 ms VirtualClock grid granularity.
+    assert cut["timestamp_ms"] - us["timestamp_ms"] == pytest.approx(
+        BARGE_IN_MAX_OVERLAP_MS, abs=40.0
+    ), (
+        f"backstop gap {cut['timestamp_ms'] - us['timestamp_ms']:.1f} ms "
+        f"should be ≈{BARGE_IN_MAX_OVERLAP_MS} ms (±40 ms)"
+    )
 
 
 async def test_barge_in_prob_zero_never_interrupts(tmp_path: Path) -> None:
