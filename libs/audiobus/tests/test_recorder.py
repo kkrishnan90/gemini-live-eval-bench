@@ -287,6 +287,62 @@ class TestTrialRecorder:
 
 
 # ---------------------------------------------------------------------------
+# Center-weighted mix + manifest format_version 2 (Task 6)
+# ---------------------------------------------------------------------------
+
+def test_master_is_center_weighted_not_hard_panned(tmp_path: Path) -> None:
+    """conversation.wav uses a center-weighted mix (user 0.68L/0.34R, agent 0.34L/0.68R).
+
+    A user-only span (agent silent) must appear on BOTH channels. The hard-panned
+    old layout put user exclusively on the left channel (right would be 0), which
+    this test rejects by requiring right-channel RMS > 0.3 * left-channel RMS.
+    """
+    clock = VirtualClock()
+    trial_dir = tmp_path / "trial-mix"
+    rec = TrialRecorder(trial_dir, clock)
+
+    # User: 100 ms of constant amplitude 8000 at t=0 (16 kHz, 1600 frames).
+    user_amp = 8000
+    user_pcm = np.full(1600, user_amp, dtype=np.int16).tobytes()
+    rec.record_user(user_pcm)
+
+    # Agent: starts at 200 ms — silent for the entire user-only span.
+    clock.advance(200.0)
+    agent_pcm = sine_pcm(440.0, 100, 24_000)
+    rec.record_agent(agent_pcm, start_ms=200.0)
+    clock.advance(100.0)
+    rec.close()
+
+    with wave.open(str(trial_dir / "conversation.wav"), "rb") as w:
+        frames = np.frombuffer(w.readframes(w.getnframes()), np.int16).reshape(-1, 2)
+
+    # Both voices must be audible on both channels overall.
+    assert np.abs(frames[:, 0]).max() > 0 and np.abs(frames[:, 1]).max() > 0
+
+    # User-only span: 1600 frames @ 16k resampled to 24k ≈ 2400 frames.
+    # Use the interior (skip filter transients near boundaries).
+    user_span = frames[100:2000]
+    left_rms = np.sqrt(np.mean(user_span[:, 0].astype(np.float64) ** 2))
+    right_rms = np.sqrt(np.mean(user_span[:, 1].astype(np.float64) ** 2))
+    # Center-weighted: right ≈ 0.34 * user, left ≈ 0.68 * user → right/left ≈ 0.5.
+    # Old hard-pan: right = 0 → ratio = 0. This assertion catches any regression.
+    assert right_rms > 0.3 * left_rms
+
+
+def test_manifest_has_format_version_2(tmp_path: Path) -> None:
+    """manifest.json carries format_version: 2 as its first key."""
+    clock = VirtualClock()
+    rec = TrialRecorder(tmp_path, clock)
+    rec.close()
+
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["format_version"] == 2
+    # format_version must be the first key in the serialised dict.
+    first_key = next(iter(manifest))
+    assert first_key == "format_version"
+
+
+# ---------------------------------------------------------------------------
 # Append-only contract (Task 2): record_user must not fill per-chunk gaps.
 # ---------------------------------------------------------------------------
 

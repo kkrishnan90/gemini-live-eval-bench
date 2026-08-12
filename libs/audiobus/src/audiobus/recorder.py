@@ -222,7 +222,17 @@ class TrialRecorder:
         elif len(a_samples) > target_len:
             a_samples = a_samples[:target_len]
 
-        stereo_samples = np.column_stack((u_resampled, a_samples)).astype(np.int16).tobytes()
+        u = u_resampled.astype(np.float64)
+        a = a_samples.astype(np.float64)
+        # Listening master: both voices in both ears with mild separation —
+        # what a call recorder in the room would capture, not two split
+        # tracks. Samples are untouched apart from this fixed mix matrix.
+        left = np.clip(np.rint(0.68 * u + 0.34 * a), -32768, 32767)
+        right = np.clip(np.rint(0.34 * u + 0.68 * a), -32768, 32767)
+        stereo_samples = (
+            np.column_stack((left, right)).astype(np.int16).tobytes()
+        )
+        self._master_frames = len(left)
         with wave.open(str(self.dir_path / self.CONVERSATION_WAV), "wb") as wc:
             wc.setnchannels(2)
             wc.setsampwidth(BYTES_PER_SAMPLE)
@@ -256,6 +266,7 @@ class TrialRecorder:
         self._generate_stereo_master()
 
         manifest = {
+            "format_version": 2,
             "channels": {
                 "user": {
                     **self._channel_entry(self.user, self.USER_WAV),
@@ -268,7 +279,7 @@ class TrialRecorder:
                 "conversation": {
                     "filename": self.CONVERSATION_WAV,
                     "sample_rate": SAMPLE_RATE_AGENT,
-                    "duration_ms": self.agent.duration_ms,
+                    "duration_ms": getattr(self, "_master_frames", 0) * 1000.0 / SAMPLE_RATE_AGENT,
                     "channels": 2,
                 },
             },
