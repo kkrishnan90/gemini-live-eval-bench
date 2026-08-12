@@ -299,8 +299,8 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
         ]
     )
 
-    # user WAV holds the 3 TTS utterances PLUS keeper silence between them
-    # (continuous uplink keeps the channel timeline-aligned with the bus).
+    # user WAV holds the 3 TTS utterances PLUS mic silence between them
+    # (MicStream continuous uplink keeps the channel timeline-aligned with the bus).
     assert len(tts.synthesized) == 3
     assert wav_duration_ms(d / "user.wav") >= 3 * TTS_UTTERANCE_MS - 5
 
@@ -427,9 +427,8 @@ async def test_uplink_never_goes_silent_between_utterances(
     audio_chunks = [k["audio"].data for k in session.realtime_inputs if "audio" in k]
     assert audio_chunks, "no audio ever sent uphill"
     zero_chunks = [c for c in audio_chunks if set(c) == {0}]
-    # Silence keeper frames must be present (waits between utterances), and
-    # real utterance frames too.
-    assert zero_chunks, "no silence frames sent between utterances (keeper missing)"
+    # MicStream sends silence between utterances; real utterance frames too.
+    assert zero_chunks, "no silence frames sent between utterances (mic missing)"
     assert any(set(c) != {0} for c in audio_chunks), "no utterance frames sent"
 
 

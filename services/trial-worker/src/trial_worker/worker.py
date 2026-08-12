@@ -5,7 +5,7 @@ Wires the agent leg (§7.2), the user simulator (brain + TTS + turn policy,
 per-trial sequence of §7.1:
 
     open recorders → connect Live session → loop [brain decides → TTS →
-    perturbation chain → paced uphill audio → drain model turn(s), executing
+    perturbation chain → continuous mic uplink → drain model turn(s), executing
     tool calls against the trial DB → playback clock plays agent audio →
     turn policy waits for playout end + persona gap → brain consumes the
     agent's output transcription] → brain calls end_call (or the trial hits
@@ -13,17 +13,16 @@ per-trial sequence of §7.1:
 
 Agent-channel recording
 -----------------------
-``PlayoutQueue`` "plays" agent audio against the injected clock but does not
-itself persist PCM, so the worker records the agent channel *as played* via
-:class:`AgentPlayoutTap`: every chunk fed by the agent leg is accumulated per
-utterance, and the tap writes to ``recorder.agent`` when the utterance
-resolves — on a clean ``agent_speech_end`` it writes all fed bytes (by then
-the utterance's audio has fully arrived and fully played), and on
-``interrupted`` it writes only the ``played_ms`` worth the listener actually
-heard, then pins the flush point via ``recorder.record_agent_flush()``. The
-tap learns about both outcomes from :class:`TeeSink`, which wraps the
-recorder's event sink so playout events simultaneously reach
-``bus_events.jsonl``, the tap, and the turn policy's speech-end waiters.
+``PlayoutQueue`` "plays" agent audio against the injected clock and invokes an
+``on_quantum`` callback for every quantum it finishes playing.  The worker
+supplies a lambda that calls ``recorder.record_agent(piece, start_ms=...)``
+per quantum, so the agent WAV is built up exactly as audio is heard — with real
+silence across starvation gaps and correct gap-fill when the playout clock
+jumps forward.  :class:`AgentPlayoutTap` no longer writes WAV audio; it only
+pins the flush position on ``interrupted`` (barge-in) and resets the
+utterance-length accumulator on ``agent_speech_end`` so barge-in timing maths
+stay accurate.  Playout events reach ``bus_events.jsonl``, the tap, and the
+turn policy's speech-end waiters via :class:`TeeSink`.
 
 Deadline strategy
 -----------------
@@ -49,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from audiobus import (
-    Pacer,
+    MicStream,
     PerturbationChain,
     PlayoutQueue,
     TrialRecorder,
@@ -57,9 +56,7 @@ from audiobus import (
 from audiobus.perturb import chain_and_directives
 from audiobus.types import (
     BYTES_PER_SAMPLE,
-    CHUNK_MS_DEFAULT,
     SAMPLE_RATE_AGENT,
-    SAMPLE_RATE_USER,
     Clock,
     EventSink,
     WallClock,
@@ -163,13 +160,15 @@ class TeeSink:
 
 
 class AgentPlayoutTap:
-    """PlayoutQueue wrapper: records the agent channel *as played*.
+    """PlayoutQueue wrapper: tracks utterance length; pins flush on barge-in.
 
     Implements the agent leg's ``PlayoutLike`` (feed / mark / flush pass
     through to the queue) and the turn policy's ``AgentPlayout`` protocol
-    (``is_playing`` + ``wait_agent_speech_end``). Fed bytes are tracked per
-    utterance; the TeeSink hooks below write the played portion to the
-    recorder when the utterance ends (see module docstring).
+    (``is_playing`` + ``wait_agent_speech_end``).  Fed bytes are tracked per
+    utterance so ``current_utterance_ms`` stays accurate for barge-in timing.
+    WAV audio is written by the PlayoutQueue ``on_quantum`` callback (see
+    module docstring); this class only pins the flush position on
+    ``interrupted`` and clears the accumulator on ``agent_speech_end``.
     """
 
     def __init__(self, queue: PlayoutQueue, tee: TeeSink, recorder: TrialRecorder) -> None:
@@ -178,9 +177,7 @@ class AgentPlayoutTap:
         self._recorder = recorder
         self._fed = bytearray()  # current utterance's bytes, in feed order
         self.total_fed_bytes = 0  # trial-lifetime counter (drain progress signal)
-        self._utterance_start_ms: float | None = None
-        tee.on("agent_speech_start", self._on_speech_start)
-        tee.on("agent_speech_end", self._on_speech_end)
+        tee.on("agent_speech_end", lambda _f: self._fed.clear())
         tee.on("interrupted", self._on_interrupted)
 
     # -- PlayoutLike (driven by the agent leg) --------------------------------
@@ -219,96 +216,13 @@ class AgentPlayoutTap:
             return  # nothing pending: the utterance already resolved
         await self._tee.wait_agent_speech_end()
 
-    # -- recording hooks (driven by the tee) -----------------------------------
+    # -- recording hook (driven by the tee) ------------------------------------
 
-    def _on_speech_start(self, fields: dict[str, Any]) -> None:
-        self._utterance_start_ms = float(fields.get("timestamp_ms", self._recorder.clock.now_ms()))
-
-    def _on_speech_end(self, _fields: dict[str, Any]) -> None:
-        # Clean end: the turn's audio fully arrived and fully played.
-        self._recorder.record_agent(bytes(self._fed), start_ms=self._utterance_start_ms)
-        self._fed.clear()
-        self._utterance_start_ms = None
-
-    def _on_interrupted(self, fields: dict[str, Any]) -> None:
-        # Barge-in / forced flush: persist only what the listener heard.
-        played_ms = float(fields.get("played_ms", 0.0))
-        frames = round(played_ms * SAMPLE_RATE_AGENT / 1000.0)
-        n = min(len(self._fed), frames * BYTES_PER_SAMPLE)
-        n -= n % BYTES_PER_SAMPLE
-        self._recorder.record_agent(bytes(self._fed[:n]), start_ms=self._utterance_start_ms)
+    def _on_interrupted(self, _fields: dict[str, Any]) -> None:
+        # Audio is already on disk as played (PlayoutQueue.on_quantum);
+        # only the flush position needs pinning.
         self._recorder.record_agent_flush()
         self._fed.clear()
-        self._utterance_start_ms = None
-
-
-# ----------------------------------------------------------- silence keeper
-
-
-class SilenceKeeper:
-    """Continuous-uplink guard: streams silence whenever the pacer is idle.
-
-    Gemini's server-side VAD detects end-of-speech from the *ongoing* audio
-    stream — a real microphone never stops sending frames. If the uplink goes
-    quiet after an utterance, end-of-speech is never detected, the model
-    never replies, and the server eventually closes the socket (observed
-    live: ``interrupted`` with no audio, then WS close 1000). The keeper
-    therefore sends chain-transformed silence chunks at real-time rate
-    between utterances (and through the agent's own speech, exactly like a
-    live microphone). Routing silence through the perturbation chain is
-    deliberate: §11.2 noise beds must ride through user silence.
-    """
-
-    def __init__(
-        self,
-        clock: Clock,
-        send: Callable[[bytes], Any],
-        chain: PerturbationChain,
-        chunk_ms: int = CHUNK_MS_DEFAULT,
-    ) -> None:
-        self._clock = clock
-        self._send = send
-        self._chain = chain
-        self._chunk = b"\x00" * int(SAMPLE_RATE_USER * chunk_ms / 1000) * BYTES_PER_SAMPLE
-        self._chunk_ms = chunk_ms
-        self._paused = asyncio.Event()  # set = running, cleared = paused
-        self._paused.set()
-        self._stopped = False
-        self._task: asyncio.Task[None] | None = None
-
-    def start(self) -> asyncio.Task[None]:
-        self._task = asyncio.ensure_future(self._run())
-        return self._task
-
-    def pause(self) -> None:
-        """Silence off while the pacer streams a real utterance."""
-        self._paused.clear()
-
-    def resume(self) -> None:
-        self._paused.set()
-
-    async def aclose(self) -> None:
-        self._stopped = True
-        self._paused.set()
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-
-    async def _run(self) -> None:
-        while not self._stopped:
-            await self._paused.wait()
-            if self._stopped:
-                return
-            try:
-                await self._send(self._chain.transform(self._chunk))
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 — silence is best-effort:
-                # the session may be mid-reconnect (or already closed at
-                # trial end); dropping keeper chunks there is harmless.
-                pass
-            await self._clock.sleep_ms(self._chunk_ms)
 
 
 # --------------------------------------------------------------------- worker
@@ -318,7 +232,7 @@ class StreamedUtterance:
     """Eagerly-buffered streaming-synthesis handle for one caller utterance.
 
     Construction starts pulling TTS blocks immediately, so when the reply is
-    prefetched, synthesis runs under the tail of agent playback; the pacer
+    prefetched, synthesis runs under the tail of agent playback; MicStream
     then consumes the buffered blocks via ``async for``. ``aclose`` is
     idempotent and safe on half-consumed streams.
     """
@@ -413,9 +327,13 @@ class TrialWorker:
         recorder = TrialRecorder(artifacts_dir, clock)
         audit = AuditLog(artifacts_dir / "audit_log.jsonl", clock)
 
-        # 3. Playout queue -> tee sink -> recorder; agent WAV via the tap.
+        # 3. Playout queue -> tee sink -> recorder; agent WAV written per-quantum.
         tee = TeeSink(recorder.events)
-        queue = PlayoutQueue(clock, tee)
+        queue = PlayoutQueue(
+            clock,
+            tee,
+            on_quantum=lambda piece, start_ms: recorder.record_agent(piece, start_ms=start_ms),
+        )
         tap = AgentPlayoutTap(queue, tee, recorder)
 
         # 4. Agent leg: config under test + executor/transcript callbacks.
@@ -433,7 +351,7 @@ class TrialWorker:
         )
         leg = AgentLeg(MODEL_ID, build_live_config(spec.agent_config), clock, audit, tap, callbacks)
 
-        # 5. Simulator: brain + voice + pacer + turn policy.
+        # 5. Simulator: brain + voice + mic + turn policy.
         brain = SimulatorBrain(genai_client, spec.scenario, persona, model_id=spec.brain_model_id)
         registry = VoiceRegistry()
         # Voice precedence: explicit spec override > §11.1 accent directive
@@ -449,25 +367,20 @@ class TrialWorker:
         )
 
         async def send_uphill(chunk: bytes) -> None:
-            # Post-chain chunk: exactly what the model hears -> user WAV + leg.
-            # A JitterStage holding back a chunk yields an empty transform
-            # result: nothing to send (the held audio rides the next chunk).
+            # Record FIRST (the mic keeps running even mid-reconnect), then
+            # send; user.wav is exactly the post-chain stream, gapless.
             if not chunk:
                 return
-            await leg.send_audio(chunk)
             recorder.record_user(chunk)
+            await leg.send_audio(chunk)
 
-        pacer = Pacer(clock, tee, send=send_uphill, chain=chain)
+        mic = MicStream(clock, tee, send_uphill, chain=chain)
         policy = TurnPolicy(
             clock,
             spec.seed,
             persona=persona,
             barge_in_hook=_barge_in_hook(directives.barge_in, spec.seed),
         )
-        # Continuous uplink: silence between utterances (see SilenceKeeper).
-        # Sends via send_uphill so the user WAV stays timeline-aligned with
-        # what the model actually heard. Chain applied inside the keeper.
-        keeper = SilenceKeeper(clock, send_uphill, chain)
 
         # 6. Conversation loop (wall-time backstop; clock is primary).
         deadline_ms = clock.now_ms() + spec.max_duration_ms
@@ -477,13 +390,12 @@ class TrialWorker:
         try:
             try:
                 async with asyncio.timeout(backstop_s), leg.connect(live_client):
-                    keeper.start()
+                    mic.start()
                     end_reason = await self._converse(
-                        keeper=keeper,
+                        mic=mic,
                         brain=brain,
                         adapter=adapter,
                         profile=profile,
-                        pacer=pacer,
                         policy=policy,
                         leg=leg,
                         tap=tap,
@@ -499,7 +411,7 @@ class TrialWorker:
             # part and pin a flush marker before closing the WAV.
             if queue.is_playing or queue.depth_ms > 0:
                 queue.flush()
-            await keeper.aclose()
+            await mic.aclose()
             await queue.aclose()
             recorder.close()
             audit.close()
@@ -551,9 +463,9 @@ class TrialWorker:
         """Brain request with a hard timeout + one retry.
 
         A hung generate_content call must never stall the trial (observed
-        live: turn-2 brain call never returned while the keeper held the
-        session open until the trial deadline). Timings are emitted as bus
-        events so stalls are visible in artifacts.
+        live: turn-2 brain call never returned while the session stayed open
+        until the trial deadline). Timings are emitted as bus events so
+        stalls are visible in artifacts.
         """
         for attempt in (1, 2):
             budget_ms = min(BRAIN_CALL_TIMEOUT_MS, deadline_ms - clock.now_ms())
@@ -574,11 +486,10 @@ class TrialWorker:
     async def _converse(
         self,
         *,
-        keeper: SilenceKeeper,
+        mic: MicStream,
         brain: SimulatorBrain,
         adapter: TtsAdapter,
         profile: Any,
-        pacer: Pacer,
         policy: TurnPolicy,
         leg: AgentLeg,
         tap: AgentPlayoutTap,
@@ -590,10 +501,10 @@ class TrialWorker:
         """§7.1 loop body. Returns the end_reason."""
         try:
             return await self._converse_inner(
+                mic=mic,
                 brain=brain,
                 adapter=adapter,
                 profile=profile,
-                pacer=pacer,
                 policy=policy,
                 leg=leg,
                 tap=tap,
@@ -601,7 +512,6 @@ class TrialWorker:
                 clock=clock,
                 deadline_ms=deadline_ms,
                 transcript_parts=transcript_parts,
-                keeper=keeper,
             )
         except TimeoutError:
             # _converse_inner's own finally already stopped the leg and
@@ -611,11 +521,10 @@ class TrialWorker:
     async def _converse_inner(
         self,
         *,
-        keeper: SilenceKeeper,
+        mic: MicStream,
         brain: SimulatorBrain,
         adapter: TtsAdapter,
         profile: Any,
-        pacer: Pacer,
         policy: TurnPolicy,
         leg: AgentLeg,
         tap: AgentPlayoutTap,
@@ -651,14 +560,12 @@ class TrialWorker:
                         turn=turn_index,
                         text=brain_turn.text,
                     )
-                    keeper.pause()
                     try:
                         if isinstance(pcm, StreamedUtterance):
-                            await pacer.pace_stream(pcm, turn_index=turn_index)
+                            await mic.speak_stream(pcm, turn_index=turn_index)
                         else:
-                            await pacer.pace(pcm, turn_index=turn_index)
+                            await mic.speak(pcm, turn_index=turn_index)
                     finally:
-                        keeper.resume()
                         await self._drain_stream_cleanup(pcm)
 
                 if clock.now_ms() >= deadline_ms:
@@ -752,7 +659,7 @@ class TrialWorker:
 
         Adapters that expose ``synthesize_stream`` (Gemini-TTS) return a
         :class:`StreamedUtterance`: synthesis starts NOW, buffers under the
-        remaining agent playback, and the pacer starts the uplink after its
+        remaining agent playback, and MicStream starts the uplink after its
         safety prefill instead of after full synthesis.
         """
         brain_turn = await self._brain_call(brain, agent_said, tee, clock, deadline_ms)

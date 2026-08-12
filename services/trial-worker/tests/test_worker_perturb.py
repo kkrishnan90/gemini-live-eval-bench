@@ -261,30 +261,22 @@ async def test_perturbed_e2e_smoke_noise_plus_mulaw(tmp_path: Path) -> None:
     assert clean_spec.artifacts_dir != noisy_spec.artifacts_dir
 
 
-async def test_keeper_silence_carries_the_noise_bed(tmp_path: Path) -> None:
-    """§11.2: the bed must ride through user silence — keeper chunks pass the
-    same stateful chain, so no all-zero frames reach the session."""
+async def test_mic_silence_carries_the_noise_bed(tmp_path: Path) -> None:
+    """§11.2: the bed must ride through user silence — MicStream chunks pass the
+    same stateful chain, so no all-zero windows appear in user.wav."""
     bed = write_bed(tmp_path / "bed.wav")
     perturbation = PerturbationSpec(
         id="p-noise-only", noise=NoiseSpec(bed=str(bed), snr_db=10.0), seed=2
     )
-    clock = VirtualClock()
-    spec = make_spec(tmp_path, perturbation=perturbation)
-    session = scripted_airline_session()
-    result = await drive_to_completion(
-        TrialWorker().run(
-            spec,
-            live_client=FakeLiveClient(sessions=[session]),
-            genai_client=happy_brain(),
-            toolset=airline_toolset(),
-            tts_adapter=FakeTtsAdapter(),
-            clock=clock,
-            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
-        ),
-        clock,
-    )
+    result, _spec, _ = await run_trial(tmp_path, perturbation=perturbation)
     assert result.end_reason == "goal_resolved"
-    audio_chunks = [k["audio"].data for k in session.realtime_inputs if "audio" in k]
-    assert audio_chunks
-    zero_chunks = [c for c in audio_chunks if set(c) == {0}]
-    assert not zero_chunks, "keeper silence bypassed the noise bed"
+
+    user_wav_path = Path(result.artifacts["user_wav"])
+    with wave.open(str(user_wav_path)) as w:
+        user_wav_frames = w.readframes(w.getnframes())
+
+    frames = np.frombuffer(user_wav_frames, dtype=np.int16).astype(np.float64)
+    win = 320  # 20 ms @ 16 kHz
+    start = int(0.5 * 16000)  # skip the pre-mic lead fill
+    rms = [np.sqrt(np.mean(frames[i : i + win] ** 2)) for i in range(start, len(frames) - win, win)]
+    assert min(rms) > 0.25 * np.median(rms)

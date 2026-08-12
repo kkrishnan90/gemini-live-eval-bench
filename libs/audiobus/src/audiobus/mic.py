@@ -249,9 +249,16 @@ class MicStream:
 
     def _finish(self, utt: _Utterance, grid_ms: float) -> None:
         if utt.speaking:
+            # Stamp at the actual clock position, not the future grid end-time.
+            # grid_ms here is grid_ms + chunk_ms (the last sample's theoretical
+            # end), but the clock hasn't advanced there yet.  Using clock.now_ms()
+            # keeps timestamps monotone with events emitted immediately after
+            # mic.speak() returns (brain calls, user_speech intentions, etc.),
+            # matching Pacer's original behaviour.  The exact duration is already
+            # captured in sent_ms, so no information is lost.
             self._sink.emit(
                 "user_speech_end",
-                grid_ms,
+                self._clock.now_ms(),
                 cancelled=utt.cancelled,
                 sent_ms=utt.sent_ms,
                 underrun_ms=utt.underrun_ms,
