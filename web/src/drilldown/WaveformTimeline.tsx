@@ -38,6 +38,11 @@ interface Props {
   /** Bus-time placement of user.wav content — same slices the Transport
    *  schedules, so the painted lane matches the audible position exactly. */
   userSlices: WavSlice[]
+  /** Bus-time placement of agent.wav content for legacy bundles (format_version
+   *  !== 2). Comes from TrialDrilldown as the SAME array passed to Transport so
+   *  the painted lane is pixel-perfect with the audio. When absent/empty the
+   *  agent lane falls back to whole-buffer painting (v2 path). */
+  agentSlices?: WavSlice[]
   playheadMs: number
   onSeek: (busMs: number) => void
   dark: boolean
@@ -87,6 +92,7 @@ export function WaveformTimeline({
   userBuffer,
   agentBuffer,
   userSlices,
+  agentSlices,
   playheadMs,
   onSeek,
   dark,
@@ -117,11 +123,23 @@ export function WaveformTimeline({
       return peaksForRange(userBuffer, slice.wavStartMs, slice.wavStartMs + slice.durationMs, px)
     })
   }, [userBuffer, userSlices, pxPerMs])
+  // Per-slice peaks for legacy bundles (agentSlices prop provided): mirrors the
+  // user-slice mechanism so painting matches the Transport's scheduled positions.
+  const agentSlicePeaks = useMemo(() => {
+    if (!agentBuffer || !agentSlices || agentSlices.length === 0) return null
+    return agentSlices.map((slice) => {
+      const px = Math.max(1, Math.round(slice.durationMs * pxPerMs))
+      return peaksForRange(agentBuffer, slice.wavStartMs, slice.wavStartMs + slice.durationMs, px)
+    })
+  }, [agentBuffer, agentSlices, pxPerMs])
+
+  // Whole-buffer peaks for v2 bundles (no per-slice array). Skipped when the
+  // per-slice path is active to avoid computing 20 k peaks that go unused.
   const agentPeaks = useMemo(() => {
-    if (!agentBuffer) return null
+    if (!agentBuffer || (agentSlices && agentSlices.length > 0)) return null
     const px = Math.max(1, Math.round(model.durationMs * pxPerMs))
     return peaksForRange(agentBuffer, 0, model.durationMs, px)
-  }, [agentBuffer, model.durationMs, pxPerMs])
+  }, [agentBuffer, agentSlices, model.durationMs, pxPerMs])
 
   const colors = useMemo(
     () => ({
@@ -188,7 +206,15 @@ export function WaveformTimeline({
       for (const seg of model.userSegments)
         g.fillRect(xOf(seg.busStartMs), userMid - 12, xOf(seg.busEndMs) - xOf(seg.busStartMs), 24)
     }
-    if (agentPeaks) {
+    // Legacy: per-slice peaks from the same array Transport uses — painted
+    // position is pixel-perfect with the audible position.
+    // v2: whole-buffer peak drawn from offset 0 (conversation master is aligned).
+    if (agentSlicePeaks && agentSlices) {
+      agentSlices.forEach((slice, i) => {
+        const peaks = agentSlicePeaks[i]
+        if (peaks) drawLane(g, peaks, xOf(slice.busStartMs), agentMid, colors.agent)
+      })
+    } else if (agentPeaks) {
       drawLane(g, agentPeaks, 0, agentMid, colors.agent)
     } else {
       g.fillStyle = colors.agent
@@ -228,6 +254,8 @@ export function WaveformTimeline({
     model,
     userSlices,
     userSlicePeaks,
+    agentSlices,
+    agentSlicePeaks,
     agentPeaks,
     width,
     playheadMs,

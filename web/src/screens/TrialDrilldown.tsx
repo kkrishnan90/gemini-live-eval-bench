@@ -4,6 +4,8 @@ import { useParams } from 'react-router-dom'
 import { useTrial, useTrialArtifacts } from '../api/hooks'
 import {
   type WavSlice,
+  agentSlices as buildAgentSlices,
+  clampSlicesToNextStart,
 } from '../lib/align'
 import { fixtureBundle, isPlayable, resolveBundle, type ResolvedBundle } from '../lib/artifacts'
 import { fmtInt, fmtMs, fmtPct, fmtUsd } from '../lib/format'
@@ -272,6 +274,16 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     return [{ busStartMs: 0, wavStartMs: 0, durationMs: model.durationMs }]
   }, [buffers.user, model])
 
+  // Legacy agent lane: slice the agent.wav per event-log segment so that each
+  // slice plays at the exact bus clock position it was originally heard at.
+  // v2 bundles use the conversation master (mixBuffer) — no per-slice scheduling.
+  // Single source of truth: the same array goes to Transport AND WaveformTimeline
+  // so the audible position and the painted position are always identical.
+  const agentSlicesForTransport: WavSlice[] = useMemo(() => {
+    if (!model || model.formatVersion === 2) return []
+    return clampSlicesToNextStart(buildAgentSlices(model))
+  }, [model])
+
   useEffect(() => {
     if (!model) return
     transportRef.current?.dispose()
@@ -279,13 +291,22 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
       buffers.user,
       buffers.agent,
       model.durationMs,
-      { onEnded: () => setPlaying(false), mixBuffer: buffers.mix },
+      {
+        onEnded: () => setPlaying(false),
+        mixBuffer: buffers.mix,
+        // Legacy: schedule the agent lane per event-log slice (exact bus-clock
+        // placement). v2 bundles use mixBuffer instead; agentSlicesForTransport
+        // is empty for format_version===2 so the v2 path is unaffected.
+        agentSlices: agentSlicesForTransport,
+        // userSlices: Task 5 will populate this. Until then, the user lane
+        // falls back to whole-buffer scheduling (expected intermediate state).
+      },
     )
     return () => {
       transportRef.current?.dispose()
       transportRef.current = null
     }
-  }, [buffers, model])
+  }, [buffers, model, agentSlicesForTransport])
 
   useEffect(() => {
     if (!playing) return
@@ -426,6 +447,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
               userBuffer={buffers.user}
               agentBuffer={buffers.agent}
               userSlices={userSlices}
+              agentSlices={agentSlicesForTransport}
               playheadMs={playheadMs}
               onSeek={seek}
               dark={dark}

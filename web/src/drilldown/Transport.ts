@@ -1,3 +1,5 @@
+import type { WavSlice } from '../lib/align'
+
 /**
  * WebAudio transport for continuous, unmanipulated dual-channel audio.
  *
@@ -5,9 +7,29 @@
  * on the bus clock from session onset t=0. No heuristic slicing, chopping,
  * or silence skipping is applied.
  *
+ * For legacy bundles (format_version !== 2), agent (and eventually user)
+ * slices can be passed in; each slice becomes its own AudioBufferSourceNode
+ * scheduled at the exact bus time it was played. This places each slice's
+ * audible audio at the correct clock position without the whole-buffer offset
+ * approximation. v2 / mixBuffer paths are entirely unchanged.
+ *
  * End-of-playback is detected by a silent sentinel node stopped exactly at
  * `durationMs` on the audio clock.
  */
+
+interface TransportOptions {
+  skipSilences?: boolean
+  onEnded?: () => void
+  mixBuffer?: AudioBuffer | null
+  /** Per-slice scheduling for the agent lane (legacy bundles only).
+   *  Pass `clampSlicesToNextStart(agentSlices(model))` from align.ts.
+   *  When empty / absent the lane falls back to whole-buffer scheduling. */
+  agentSlices?: WavSlice[]
+  /** Per-slice scheduling for the user lane (populated by Task 5).
+   *  When empty / absent the lane falls back to whole-buffer scheduling. */
+  userSlices?: WavSlice[]
+}
+
 export class Transport {
   private ctx: AudioContext | null = null
   private sources: AudioBufferSourceNode[] = []
@@ -21,12 +43,14 @@ export class Transport {
   private readonly mixBuffer: AudioBuffer | null
   private readonly durationMs: number
   private readonly onEnded?: () => void
+  private readonly agentSlices: WavSlice[]
+  private readonly userSlices: WavSlice[]
 
   constructor(
     userBuffer: AudioBuffer | null,
     agentBuffer: AudioBuffer | null,
     durationMsOrUserSlices: number | unknown[],
-    optionsOrAgentSlices?: { skipSilences?: boolean; onEnded?: () => void; mixBuffer?: AudioBuffer | null } | unknown[],
+    optionsOrAgentSlices?: TransportOptions | unknown[],
     _silence?: unknown[],
     durationMs?: number,
     options?: { skipSilences?: boolean; onEnded?: () => void },
@@ -36,13 +60,17 @@ export class Transport {
 
     if (typeof durationMsOrUserSlices === 'number') {
       this.durationMs = durationMsOrUserSlices
-      const opts = optionsOrAgentSlices as { skipSilences?: boolean; onEnded?: () => void; mixBuffer?: AudioBuffer | null } | undefined
+      const opts = optionsOrAgentSlices as TransportOptions | undefined
       this.onEnded = opts?.onEnded
       this.mixBuffer = opts?.mixBuffer ?? null
+      this.agentSlices = opts?.agentSlices ?? []
+      this.userSlices = opts?.userSlices ?? []
     } else {
       this.durationMs = typeof durationMs === 'number' ? durationMs : 0
       this.onEnded = options?.onEnded
       this.mixBuffer = null
+      this.agentSlices = []
+      this.userSlices = []
     }
   }
 
@@ -80,15 +108,57 @@ export class Transport {
     // Prefer the server-side conversation master: ONE continuous source,
     // zero client-side track summing. Falls back to dual user + agent when
     // no mix buffer is available (pre-v2 bundles or decode failure).
-    const lanes = this.mixBuffer ? [this.mixBuffer] : [this.userBuffer, this.agentBuffer]
-    for (const buffer of lanes) {
-      if (buffer && offsetS < buffer.duration) {
+    if (this.mixBuffer) {
+      if (offsetS < this.mixBuffer.duration) {
         const src = ctx.createBufferSource()
-        src.buffer = buffer
+        src.buffer = this.mixBuffer
         src.connect(ctx.destination)
         src.start(t0, offsetS)
         this.sources.push(src)
       }
+    } else {
+      // Legacy / dual-buffer path: schedule each lane independently.
+      // If per-slice arrays are provided, schedule one AudioBufferSourceNode
+      // per slice (exact bus-clock placement). Otherwise fall back to the
+      // whole-buffer offset (v2-dual behavior, unchanged).
+      const scheduleLane = (buffer: AudioBuffer | null, slices: WavSlice[]) => {
+        if (!buffer) return
+        if (slices.length > 0) {
+          // Per-slice scheduling: math places each slice so that at bus time B
+          // the audible sample is exactly wav position wavStart + (B − busStart).
+          // starved_ms splitting is out of scope (all repo bundles have 0 ms
+          // starvation; if a bundle ever has non-zero starved_ms the played WAV
+          // audio will still be correct — starvation only affects the painted
+          // timeline extent, not the WAV content).
+          for (const slice of slices) {
+            const busEnd = slice.busStartMs + slice.durationMs
+            if (busEnd <= fromBusMs) continue // fully in the past — skip
+            const intoSlice = Math.max(0, fromBusMs - slice.busStartMs)
+            const remaining = slice.durationMs - intoSlice
+            if (remaining <= 0) continue
+            const wavOffsetS = (slice.wavStartMs + intoSlice) / 1000
+            if (wavOffsetS >= buffer.duration) continue
+            // Future slices: scheduled ahead; current slice: scheduled now (t0).
+            const whenInCtx = t0 + Math.max(0, slice.busStartMs - fromBusMs) / 1000
+            const src = ctx.createBufferSource()
+            src.buffer = buffer
+            src.connect(ctx.destination)
+            src.start(whenInCtx, wavOffsetS, remaining / 1000)
+            this.sources.push(src)
+          }
+        } else {
+          // Whole-buffer: unchanged v2-dual behavior.
+          if (offsetS < buffer.duration) {
+            const src = ctx.createBufferSource()
+            src.buffer = buffer
+            src.connect(ctx.destination)
+            src.start(t0, offsetS)
+            this.sources.push(src)
+          }
+        }
+      }
+      scheduleLane(this.userBuffer, this.userSlices)
+      scheduleLane(this.agentBuffer, this.agentSlices)
     }
 
     // Silent sentinel: ends playback exactly when the bus timeline runs out.

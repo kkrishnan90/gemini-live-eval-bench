@@ -6,6 +6,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { diffLine, TrialDrilldown } from './TrialDrilldown'
 import { Transport } from '../drilldown/Transport'
+import { agentSlices, clampSlicesToNextStart, type WavSlice } from '../lib/align'
+import { buildTimeline } from '../lib/timeline'
+import { manifest as liveTrial5Manifest, busEvents as liveTrial5Events } from '../test/fixtures/liveTrial5'
 
 describe('diffLine — plain-language DB diff for the task_completion scorecard', () => {
   it('renders changed / removed / added kinds readably', () => {
@@ -151,6 +154,183 @@ describe('Transport — AudioContext playback (Task 7)', () => {
     expect(transport.playing).toBe(false)
 
     transport.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Transport — per-slice scheduling for legacy agent lane (Task 4)
+// ---------------------------------------------------------------------------
+
+/** Minimal mock AudioContext factory — captures created sources for assertion. */
+function makeMockCtx() {
+  const createdSources: {
+    buffer: unknown
+    connect: ReturnType<typeof vi.fn>
+    start: ReturnType<typeof vi.fn>
+    stop: ReturnType<typeof vi.fn>
+    onended: null
+  }[] = []
+  const ctx = {
+    state: 'running' as const,
+    currentTime: 0,
+    createBufferSource: vi.fn(() => {
+      const src = {
+        buffer: null as unknown,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as null,
+      }
+      createdSources.push(src)
+      return src
+    }),
+    createConstantSource: vi.fn(() => ({
+      offset: { value: 0 },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      onended: null as ((() => void) | null),
+    })),
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+  }
+  return { ctx, createdSources }
+}
+
+/** Fake AudioBuffer with a given duration (seconds). */
+function fakeBuffer(durationS: number): AudioBuffer {
+  return { duration: durationS } as unknown as AudioBuffer
+}
+
+describe('Transport — legacy slice scheduling (Task 4)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('(a) 2 agent slices → one source per slice with correct when/offset/duration', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const slices: WavSlice[] = [
+      { busStartMs: 0, wavStartMs: 0, durationMs: 2000 },
+      { busStartMs: 5000, wavStartMs: 2000, durationMs: 3000 },
+    ]
+    const agentBuffer = fakeBuffer(10) // 10 s WAV
+    const transport = new Transport(null, agentBuffer, 10_000, { agentSlices: slices })
+    transport.play(0)
+
+    // One source per slice — no more, no less.
+    expect(createdSources).toHaveLength(2)
+
+    const t0 = 0 + 0.05 // ctx.currentTime + 0.05
+
+    // Slice 0: starts immediately, wav at 0 s, duration 2 s.
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 0, 2)
+
+    // Slice 1: busStart=5000 ms → scheduled 5 s into the future from t0.
+    expect(createdSources[1]!.start).toHaveBeenCalledWith(t0 + 5, 2, 3)
+
+    transport.dispose()
+  })
+
+  it('(b) fromBusMs mid-slice → intoSlice offset math is correct', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const slices: WavSlice[] = [
+      { busStartMs: 0, wavStartMs: 500, durationMs: 5000 },
+    ]
+    const agentBuffer = fakeBuffer(10)
+    const transport = new Transport(null, agentBuffer, 10_000, { agentSlices: slices })
+
+    // Seek to 2000 ms — inside the only slice (which spans 0-5000 ms).
+    transport.play(2000)
+
+    expect(createdSources).toHaveLength(1)
+    const t0 = 0 + 0.05
+    // intoSlice = 2000 - 0 = 2000 ms → 2 s
+    // wavOffset  = (500 + 2000) / 1000 = 2.5 s
+    // remaining  = (5000 - 2000) / 1000 = 3 s
+    // when       = t0 + max(0, 0 - 2000)/1000 = t0 (already started)
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 2.5, 3)
+
+    transport.dispose()
+  })
+
+  it('(c) fromBusMs past a slice → that slice is skipped', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const slices: WavSlice[] = [
+      { busStartMs: 0, wavStartMs: 0, durationMs: 2000 },     // ends at 2000 ms
+      { busStartMs: 5000, wavStartMs: 2000, durationMs: 3000 }, // starts at 5000 ms
+    ]
+    const agentBuffer = fakeBuffer(10)
+    const transport = new Transport(null, agentBuffer, 10_000, { agentSlices: slices })
+
+    // Play from 3000 ms: slice 0 (ends at 2000 ms) must be skipped.
+    transport.play(3000)
+
+    // Only slice 1 should create a source.
+    expect(createdSources).toHaveLength(1)
+    const t0 = 0 + 0.05
+    // when = t0 + (5000 - 3000)/1000 = t0 + 2
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0 + 2, 2, 3)
+
+    transport.dispose()
+  })
+
+  it('(d) v2/mix path: exactly one source regardless of any slices', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const mixBuffer = fakeBuffer(10)
+    const agentBuffer = fakeBuffer(10)
+    const slices: WavSlice[] = [
+      { busStartMs: 0, wavStartMs: 0, durationMs: 5000 },
+      { busStartMs: 5000, wavStartMs: 5000, durationMs: 5000 },
+    ]
+    const transport = new Transport(null, agentBuffer, 10_000, {
+      mixBuffer,
+      agentSlices: slices,
+    })
+    transport.play(0)
+
+    // mixBuffer takes priority: exactly one source (the mix), slice array ignored.
+    expect(createdSources).toHaveLength(1)
+
+    transport.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Model-level: clampSlicesToNextStart(agentSlices(model)) on liveTrial5 fixture
+// ---------------------------------------------------------------------------
+
+describe('agentSlices — liveTrial5 fixture produces correct busStartMs (Task 4)', () => {
+  it('slice busStartMs values match the fixture agent_speech_start timestamps', () => {
+    const model = buildTimeline(liveTrial5Manifest, liveTrial5Events, [])
+    const slices = clampSlicesToNextStart(agentSlices(model))
+
+    // The liveTrial5 fixture has 3 agent_speech_start events.
+    expect(slices).toHaveLength(3)
+
+    // busStartMs must equal the agent_speech_start.timestamp_ms values from the fixture.
+    const expectedBusStarts = [
+      24937.58387499838,
+      60953.55723099783,
+      101566.40006700763,
+    ]
+    for (let i = 0; i < expectedBusStarts.length; i++) {
+      expect(slices[i]!.busStartMs).toBeCloseTo(expectedBusStarts[i]!, 3)
+    }
+
+    // wavStartMs accumulates played durations from prior segments.
+    // Segment 0: wavStartMs = 0
+    expect(slices[0]!.wavStartMs).toBeCloseTo(0, 3)
+    // Segment 1: wavStartMs = duration of segment 0 = 8831.541666666666 ms
+    expect(slices[1]!.wavStartMs).toBeCloseTo(8831.541666666666, 3)
+    // Segment 2: wavStartMs = 8831.54 + 9311.54 = 18143.08 ms
+    expect(slices[2]!.wavStartMs).toBeCloseTo(18143.083333333332, 3)
   })
 })
 
