@@ -1,17 +1,17 @@
 steps:
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/api/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.1', '.']
+    args: ['build', '-f', 'services/api/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.2', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/orchestrator/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.1', '.']
+    args: ['build', '-f', 'services/orchestrator/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.2', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/scenario-gen/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.1', '.']
+    args: ['build', '-f', 'services/scenario-gen/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.2', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'web/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.1', 'web/']
+    args: ['build', '-f', 'web/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.2', 'web/']
 images:
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.1'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.1'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.1'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.1'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.2'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.2'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.2'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.2'
 options:
   machineType: 'E2_HIGHCPU_8'
 timeout: '1200s'
