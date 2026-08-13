@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from audiobus.recorder import ChannelRecorder, JsonlEventSink, TrialRecorder
-from audiobus.types import EventSink, VirtualClock
+from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, EventSink, VirtualClock
 from eval_schemas import BusEvent
 
 
@@ -345,6 +345,61 @@ def test_manifest_has_format_version_2(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Append-only contract (Task 2): record_user must not fill per-chunk gaps.
 # ---------------------------------------------------------------------------
+
+def test_clock_exact_origin_and_close_stamp(tmp_path: Path) -> None:
+    """TrialRecorder constructed at nonzero clock time carries that time as the
+    manifest timeline_origin_ms and computes bus_time_ms_at_close from audio
+    extent (not from a post-stereo-generation clock read).
+
+    Setup:
+      * VirtualClock advanced to t=5000 ms before constructing the recorder.
+      * 10 ms clock advance simulates mic/session connect time.
+      * 100 ms user PCM written (lead = 10 ms + 100 ms audio → user.pos = 110 ms).
+      * 200 ms agent PCM starting at bus time 5010 ms (agent.pos = 210 ms).
+      * 200 ms clock advance to cover the agent extent (t=5210 ms at close).
+
+    Expected:
+      timeline_origin_ms == 5000.0 for both channels (construction time).
+      total_duration_ms = max(session=210, user=110, agent=210) = 210 ms.
+      bus_time_ms_at_close == 5000.0 + 210.0 = 5210.0.
+    """
+    clock = VirtualClock()
+    clock.advance(5000.0)  # epoch at t=5000 ms
+
+    trial_dir = tmp_path / "trial-t5000"
+    rec = TrialRecorder(trial_dir, clock)
+    assert rec.start_time_ms == 5000.0
+
+    # Simulate 10 ms session-connect window before first mic chunk.
+    clock.advance(10.0)  # t=5010
+    user_pcm = sine_pcm(220.0, 100, SAMPLE_RATE_USER)
+    rec.record_user(user_pcm)  # lead=10 ms silence + 100 ms audio → user.pos=110 ms
+
+    # Write 200 ms of agent audio starting at bus time 5010 ms.
+    agent_pcm = sine_pcm(330.0, 200, SAMPLE_RATE_AGENT)
+    rec.record_agent(agent_pcm, start_ms=5010.0)  # target=10 ms, gap=10 ms, agent.pos=210 ms
+
+    # Advance clock to cover the agent playout extent (210 ms from start).
+    clock.advance(200.0)  # t=5210 → session_duration = 210 ms
+    rec.close()
+
+    manifest = json.loads((trial_dir / "manifest.json").read_text())
+
+    # Both channel entries must carry the actual construction-time origin.
+    assert manifest["channels"]["user"]["timeline_origin_ms"] == 5000.0, (
+        f"user origin: expected 5000.0, got {manifest['channels']['user']['timeline_origin_ms']}"
+    )
+    assert manifest["channels"]["agent"]["timeline_origin_ms"] == 5000.0, (
+        f"agent origin: expected 5000.0, got {manifest['channels']['agent']['timeline_origin_ms']}"
+    )
+
+    # total_duration_ms = max(session=210, user.pos=110, agent.pos=210) = 210 ms.
+    # bus_time_ms_at_close = start_time_ms + total_duration_ms = 5000 + 210 = 5210.
+    expected_close = 5000.0 + 210.0
+    assert manifest["bus_time_ms_at_close"] == expected_close, (
+        f"bus_time_ms_at_close: expected {expected_close}, got {manifest['bus_time_ms_at_close']}"
+    )
+
 
 def test_record_user_is_append_only_after_lead(tmp_path: Path) -> None:
     """record_user inserts silence only once (lead), never for mid-stream gaps.

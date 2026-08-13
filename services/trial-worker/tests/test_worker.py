@@ -651,6 +651,76 @@ async def test_barge_in_backstop_anchored_at_onset(tmp_path: Path) -> None:
     )
 
 
+async def test_clock_exact_origin_worker(tmp_path: Path, happy_brain: FakeBrainClient) -> None:
+    """TrialRecorder is now constructed immediately after clock/artifacts_dir setup,
+    so start_time_ms == clock.now_ms() at that point.
+
+    With VirtualClock starting at t=0, start_time_ms == 0.0 exactly, so both
+    channel manifest entries carry timeline_origin_ms == 0.0.
+
+    The mic module stamps user_speech_start at the grid tick when the prefill
+    gate opens, which is sample-aligned with the append-only user WAV by
+    construction (mic.py module docstring).  The WAV onset of the first speech
+    chunk therefore matches the first user_speech_start timestamp within one
+    chunk (±25 ms).
+    """
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    live_client = FakeLiveClient(sessions=[session])
+    tts = FakeTtsAdapter()
+    spec = make_spec(tmp_path)
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+
+    d = spec.artifacts_dir
+    manifest = json.loads((d / "manifest.json").read_text())
+
+    # VirtualClock starts at t=0; recorder is now created before any blocking
+    # work (chain, ScenarioDB, etc.), so start_time_ms == 0.0 exactly.
+    origin_user = manifest["channels"]["user"]["timeline_origin_ms"]
+    origin_agent = manifest["channels"]["agent"]["timeline_origin_ms"]
+    assert origin_user == 0.0, f"user timeline_origin_ms: expected 0.0, got {origin_user}"
+    assert origin_agent == 0.0, f"agent timeline_origin_ms: expected 0.0, got {origin_agent}"
+
+    # Find first user_speech_start event and its bus timestamp relative to origin.
+    events = read_jsonl(d / "bus_events.jsonl")
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    assert starts, "no user_speech_start events found"
+    first_speech_ts = starts[0]["timestamp_ms"] - origin_user
+
+    # Find speech onset in user.wav: scan 20 ms windows for the first window
+    # whose RMS exceeds 2000 (speech ≈ −20 dBFS ≈ 3277 amplitude vs. comfort
+    # noise ≈ −60 dBFS ≈ 32 amplitude).
+    with wave.open(str(d / "user.wav"), "rb") as w:
+        frames_data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    chunk_samples = SAMPLE_RATE_USER * 20 // 1000  # 20 ms window
+    onset_ms: float | None = None
+    for i in range(0, len(frames_data), chunk_samples):
+        window = frames_data[i : i + chunk_samples]
+        rms = float(np.sqrt(np.mean(window.astype(np.float64) ** 2)))
+        if rms > 2000.0:
+            onset_ms = i * 1000.0 / SAMPLE_RATE_USER
+            break
+    assert onset_ms is not None, "no speech detected in user.wav (all windows below RMS 2000)"
+
+    assert abs(onset_ms - first_speech_ts) <= 25.0, (
+        f"WAV speech onset {onset_ms:.1f} ms vs bus user_speech_start {first_speech_ts:.1f} ms, "
+        f"delta {abs(onset_ms - first_speech_ts):.1f} ms > 25 ms — recorder not sample-aligned"
+    )
+
+
 async def test_bytes_path_barge_in_unchanged(tmp_path: Path) -> None:
     """Existing bytes-path (non-streamed) barge-in still resolves cleanly.
 

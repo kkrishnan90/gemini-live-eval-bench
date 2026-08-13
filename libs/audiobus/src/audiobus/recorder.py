@@ -253,7 +253,8 @@ class TrialRecorder:
             return
         self._closed = True
 
-        session_duration_ms = max(0.0, self.clock.now_ms() - self.start_time_ms)
+        now_ms = self.clock.now_ms()  # captured once — no clock drift from stereo generation
+        session_duration_ms = max(0.0, now_ms - self.start_time_ms)
         total_duration_ms = max(session_duration_ms, self.user.position_ms, self.agent.position_ms)
 
         gap_user = total_duration_ms - self.user.position_ms
@@ -275,11 +276,11 @@ class TrialRecorder:
             "channels": {
                 "user": {
                     **self._channel_entry(self.user, self.USER_WAV),
-                    "timeline_origin_ms": 0.0,
+                    "timeline_origin_ms": self.start_time_ms,
                 },
                 "agent": {
                     **self._channel_entry(self.agent, self.AGENT_WAV),
-                    "timeline_origin_ms": 0.0,
+                    "timeline_origin_ms": self.start_time_ms,
                 },
                 "conversation": {
                     "filename": self.CONVERSATION_WAV,
@@ -289,7 +290,7 @@ class TrialRecorder:
                 },
             },
             "events": {"filename": self.EVENTS_JSONL, "count": self.events.count},
-            "bus_time_ms_at_close": self.clock.now_ms(),
+            "bus_time_ms_at_close": self.start_time_ms + total_duration_ms,
         }
         manifest_path = self.dir_path / self.MANIFEST_JSON
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

@@ -318,8 +318,9 @@ class TrialWorker:
         """
         clock = clock if clock is not None else WallClock()
         artifacts_dir = Path(spec.artifacts_dir)
+        recorder = TrialRecorder(artifacts_dir, clock)
 
-        # 1-2. Trial DB + executor; recorders, audit log, perturbation chain.
+        # 1-2. Trial DB + executor; audit log, perturbation chain.
         # Non-chain axes come back as directives (spec §11): accent = TTS
         # voice profile, behavior = persona override, barge-in = policy hook.
         chain, directives = chain_and_directives(spec.perturbation)
@@ -334,7 +335,6 @@ class TrialWorker:
             )
         db = ScenarioDB(spec.scenario, ignore_fields=db_ignore_fields)
         executor = MockToolExecutor(toolset, db, spec.scenario)
-        recorder = TrialRecorder(artifacts_dir, clock)
         audit = AuditLog(artifacts_dir / "audit_log.jsonl", clock)
 
         # 3. Playout queue -> tee sink -> recorder; agent WAV written per-quantum.
