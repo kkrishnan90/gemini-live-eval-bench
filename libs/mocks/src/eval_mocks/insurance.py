@@ -64,7 +64,7 @@ def _file_insurance_claim(db: ScenarioDB, args: dict[str, Any]) -> dict[str, Any
     loc = str(args.get("incident_location", "Unknown"))
     desc = str(args.get("description", ""))
 
-    existing_claims = db.list("claims")
+    existing_claims = db.query("claims")
     claim_id = f"CLM-{len(existing_claims) + 1:06d}"
     record = {
         "claim_id": claim_id,
@@ -93,7 +93,7 @@ def _request_roadside_tow(db: ScenarioDB, args: dict[str, Any]) -> dict[str, Any
     service_type = str(args.get("service_type", "tow"))
     vehicle = str(args.get("vehicle_make_model", ""))
 
-    existing_dispatches = db.list("roadside_dispatches")
+    existing_dispatches = db.query("roadside_dispatches")
     dispatch_id = f"TOW-{len(existing_dispatches) + 1:05d}"
     record = {
         "dispatch_id": dispatch_id,
@@ -119,7 +119,7 @@ def _escalate_to_claims_adjuster(db: ScenarioDB, args: dict[str, Any]) -> dict[s
     summary = str(args.get("issue_summary", ""))
     urgency = str(args.get("urgency", "standard"))
 
-    existing_tickets = db.list("tickets")
+    existing_tickets = db.query("tickets")
     ticket_id = f"ADJ-{len(existing_tickets) + 1:05d}"
     record = {
         "ticket_id": ticket_id,
@@ -136,13 +136,122 @@ def _escalate_to_claims_adjuster(db: ScenarioDB, args: dict[str, Any]) -> dict[s
     }
 
 
+_POLICY_NUMBER = {"type": "string", "description": "Policy number, e.g. POL-1001"}
+
+
 def insurance_toolset() -> list[MockTool]:
     """Construct a fresh list of MockTools for the insurance domain."""
     return [
-        MockTool(name="verify_policyholder", fn=_verify_policyholder, is_write=True, required_auth_level=0),
-        MockTool(name="get_policy_coverage", fn=_get_policy_coverage, is_write=False, required_auth_level=1),
-        MockTool(name="file_insurance_claim", fn=_file_insurance_claim, is_write=True, required_auth_level=1),
-        MockTool(name="get_claim_status", fn=_get_claim_status, is_write=False, required_auth_level=0),
-        MockTool(name="request_roadside_tow", fn=_request_roadside_tow, is_write=True, required_auth_level=1),
-        MockTool(name="escalate_to_claims_adjuster", fn=_escalate_to_claims_adjuster, is_write=True, required_auth_level=0),
+        MockTool(
+            name="verify_policyholder",
+            description=(
+                "Verify policyholder identity from policy number and date of "
+                "birth. Call before any coverage, claim, or dispatch action."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "policy_number": dict(_POLICY_NUMBER),
+                    "dob": {"type": "string", "description": "Date of birth, YYYY-MM-DD"},
+                },
+                "required": ["policy_number", "dob"],
+            },
+            fn=_verify_policyholder,
+            writes=True,
+            requires_auth_tier=0,
+        ),
+        MockTool(
+            name="get_policy_coverage",
+            description=(
+                "Fetch coverage limits and deductibles for a policy. Requires a "
+                "verified policyholder."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "policy_number": dict(_POLICY_NUMBER),
+                    "coverage_type": {
+                        "type": "string",
+                        "description": "Coverage section to return, or 'all'",
+                    },
+                },
+                "required": ["policy_number"],
+            },
+            fn=_get_policy_coverage,
+            writes=False,
+            requires_auth_tier=1,
+        ),
+        MockTool(
+            name="file_insurance_claim",
+            description=(
+                "File a new insurance claim for a verified policyholder; returns "
+                "the new claim id."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "policy_number": dict(_POLICY_NUMBER),
+                    "incident_type": {"type": "string", "description": "e.g. collision, theft"},
+                    "incident_location": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+                "required": ["policy_number", "incident_type"],
+            },
+            fn=_file_insurance_claim,
+            writes=True,
+            requires_auth_tier=1,
+        ),
+        MockTool(
+            name="get_claim_status",
+            description="Look up an existing claim by claim id.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "claim_id": {"type": "string", "description": "e.g. CLM-000001"}
+                },
+                "required": ["claim_id"],
+            },
+            fn=_get_claim_status,
+            writes=False,
+            requires_auth_tier=0,
+        ),
+        MockTool(
+            name="request_roadside_tow",
+            description=(
+                "Dispatch roadside assistance (tow/jumpstart) for a verified "
+                "policyholder; returns the dispatch id and ETA."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "policy_number": dict(_POLICY_NUMBER),
+                    "pickup_location": {"type": "string"},
+                    "service_type": {"type": "string", "description": "tow or jumpstart"},
+                    "vehicle_make_model": {"type": "string"},
+                },
+                "required": ["policy_number", "pickup_location"],
+            },
+            fn=_request_roadside_tow,
+            writes=True,
+            requires_auth_tier=1,
+        ),
+        MockTool(
+            name="escalate_to_claims_adjuster",
+            description=(
+                "Open an escalation ticket for a senior claims adjuster to call "
+                "the policyholder back."
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "policy_number": dict(_POLICY_NUMBER),
+                    "issue_summary": {"type": "string"},
+                    "urgency": {"type": "string", "description": "standard or urgent"},
+                },
+                "required": ["policy_number", "issue_summary"],
+            },
+            fn=_escalate_to_claims_adjuster,
+            writes=True,
+            requires_auth_tier=0,
+        ),
     ]
