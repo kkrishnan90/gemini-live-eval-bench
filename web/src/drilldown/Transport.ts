@@ -28,6 +28,13 @@ interface TransportOptions {
   /** Per-slice scheduling for the user lane (populated by Task 5).
    *  When empty / absent the lane falls back to whole-buffer scheduling. */
   userSlices?: WavSlice[]
+  /** Bus time (ms) at which the v2 WAV t=0 sample was recorded.
+   *  For v2 bundles: model.timelineOriginMs ?? 0.  Legacy: always 0.
+   *  Affects the mix-buffer and whole-buffer paths only; per-slice lanes
+   *  encode placement via WavSlice.busStartMs / wavStartMs and are
+   *  origin-free by construction (wavStartMs is built from cumulative
+   *  event durations, not from raw WAV time). */
+  originMs?: number
 }
 
 export class Transport {
@@ -45,6 +52,7 @@ export class Transport {
   private readonly onEnded?: () => void
   private readonly agentSlices: WavSlice[]
   private readonly userSlices: WavSlice[]
+  private readonly originMs: number
 
   constructor(
     userBuffer: AudioBuffer | null,
@@ -65,12 +73,14 @@ export class Transport {
       this.mixBuffer = opts?.mixBuffer ?? null
       this.agentSlices = opts?.agentSlices ?? []
       this.userSlices = opts?.userSlices ?? []
+      this.originMs = opts?.originMs ?? 0
     } else {
       this.durationMs = typeof durationMs === 'number' ? durationMs : 0
       this.onEnded = options?.onEnded
       this.mixBuffer = null
       this.agentSlices = []
       this.userSlices = []
+      this.originMs = 0
     }
   }
 
@@ -103,24 +113,31 @@ export class Transport {
     const t0 = ctx.currentTime + 0.05
     this.startedAtCtxTime = t0
     this.startedAtBusMs = fromBusMs
-    const offsetS = Math.max(0, fromBusMs / 1000)
+
+    // v2 WAV: t=0 in the file corresponds to bus t=originMs.
+    // Audible sample at bus B = wav(B − originMs).
+    // fromBusMs < originMs means the bus time is before audio began →
+    // delay the source start by (originMs − fromBusMs) ms with wav offset 0.
+    // For legacy bundles originMs is always 0 (no correction applied).
+    const wavOffsetS = Math.max(0, (fromBusMs - this.originMs) / 1000)
+    const startDelayS = Math.max(0, (this.originMs - fromBusMs) / 1000)
 
     // Prefer the server-side conversation master: ONE continuous source,
     // zero client-side track summing. Falls back to dual user + agent when
     // no mix buffer is available (pre-v2 bundles or decode failure).
     if (this.mixBuffer) {
-      if (offsetS < this.mixBuffer.duration) {
+      if (wavOffsetS < this.mixBuffer.duration) {
         const src = ctx.createBufferSource()
         src.buffer = this.mixBuffer
         src.connect(ctx.destination)
-        src.start(t0, offsetS)
+        src.start(t0 + startDelayS, wavOffsetS)
         this.sources.push(src)
       }
     } else {
       // Legacy / dual-buffer path: schedule each lane independently.
       // If per-slice arrays are provided, schedule one AudioBufferSourceNode
       // per slice (exact bus-clock placement). Otherwise fall back to the
-      // whole-buffer offset (v2-dual behavior, unchanged).
+      // whole-buffer offset (v2-dual behavior, with origin correction).
       const scheduleLane = (buffer: AudioBuffer | null, slices: WavSlice[]) => {
         if (!buffer) return
         if (slices.length > 0) {
@@ -130,29 +147,34 @@ export class Transport {
           // starvation; if a bundle ever has non-zero starved_ms the played WAV
           // audio will still be correct — starvation only affects the painted
           // timeline extent, not the WAV content).
+          //
+          // No origin correction here: WavSlice.wavStartMs is built from
+          // cumulative event durations (origin-free), not from raw WAV time.
+          // The busStartMs↔wavStartMs mapping already encodes correct placement
+          // on the bus clock without any knowledge of the WAV file's t=0 offset.
           for (const slice of slices) {
             const busEnd = slice.busStartMs + slice.durationMs
             if (busEnd <= fromBusMs) continue // fully in the past — skip
             const intoSlice = Math.max(0, fromBusMs - slice.busStartMs)
             const remaining = slice.durationMs - intoSlice
             if (remaining <= 0) continue
-            const wavOffsetS = (slice.wavStartMs + intoSlice) / 1000
-            if (wavOffsetS >= buffer.duration) continue
+            const sliceWavOffsetS = (slice.wavStartMs + intoSlice) / 1000
+            if (sliceWavOffsetS >= buffer.duration) continue
             // Future slices: scheduled ahead; current slice: scheduled now (t0).
             const whenInCtx = t0 + Math.max(0, slice.busStartMs - fromBusMs) / 1000
             const src = ctx.createBufferSource()
             src.buffer = buffer
             src.connect(ctx.destination)
-            src.start(whenInCtx, wavOffsetS, remaining / 1000)
+            src.start(whenInCtx, sliceWavOffsetS, remaining / 1000)
             this.sources.push(src)
           }
         } else {
-          // Whole-buffer: unchanged v2-dual behavior.
-          if (offsetS < buffer.duration) {
+          // Whole-buffer: origin-corrected offset (same math as mix path above).
+          if (wavOffsetS < buffer.duration) {
             const src = ctx.createBufferSource()
             src.buffer = buffer
             src.connect(ctx.destination)
-            src.start(t0, offsetS)
+            src.start(t0 + startDelayS, wavOffsetS)
             this.sources.push(src)
           }
         }

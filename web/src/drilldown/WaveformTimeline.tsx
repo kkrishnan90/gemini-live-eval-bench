@@ -208,14 +208,16 @@ export function WaveformTimeline({
     }
     // Legacy: per-slice peaks from the same array Transport uses — painted
     // position is pixel-perfect with the audible position.
-    // v2: whole-buffer peak drawn from offset 0 (conversation master is aligned).
+    // v2: whole-buffer peak drawn starting at xOf(origin) so the waveform
+    // aligns with the audio and event markers on the bus clock.
     if (agentSlicePeaks && agentSlices) {
       agentSlices.forEach((slice, i) => {
         const peaks = agentSlicePeaks[i]
         if (peaks) drawLane(g, peaks, xOf(slice.busStartMs), agentMid, colors.agent)
       })
     } else if (agentPeaks) {
-      drawLane(g, agentPeaks, 0, agentMid, colors.agent)
+      const agentOriginX = xOf(model.formatVersion === 2 ? (model.timelineOriginMs ?? 0) : 0)
+      drawLane(g, agentPeaks, agentOriginX, agentMid, colors.agent)
     } else {
       g.fillStyle = colors.agent
       for (const seg of model.agentSegments)

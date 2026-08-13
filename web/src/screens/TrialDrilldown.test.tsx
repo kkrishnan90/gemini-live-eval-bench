@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -706,5 +706,167 @@ describe('TrialDrilldown — end-reason chip via direct trial_result link (regre
     // The chip text "end: goal_resolved" spans two DOM nodes; findByText on the
     // inner mono span pins that end_reason is populated (not undefined).
     expect(await screen.findByText('goal_resolved')).toBeInTheDocument()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Transport — originMs correction (Task 6)
+// ---------------------------------------------------------------------------
+
+describe('Transport — originMs offset correction (Task 6)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('mix path: play(7000) with originMs=5000 → source.start(t0, 2.0)', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const mixBuffer = fakeBuffer(10) // 10 s WAV
+    const transport = new Transport(null, null, 15_000, { mixBuffer, originMs: 5000 })
+    transport.play(7000)
+
+    expect(createdSources).toHaveLength(1)
+    const t0 = 0 + 0.05
+    // wavOffset = (7000 - 5000) / 1000 = 2.0 s; startDelay = 0
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 2.0)
+    transport.dispose()
+  })
+
+  it('mix path: play(3000) with originMs=5000 → source delayed, wav offset 0', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const mixBuffer = fakeBuffer(10)
+    const transport = new Transport(null, null, 15_000, { mixBuffer, originMs: 5000 })
+    transport.play(3000)
+
+    // Bus time 3000 < originMs 5000: audio hasn't started at that bus position.
+    // Source must start 2 s late (delay = (5000 - 3000) / 1000) with wav offset 0.
+    expect(createdSources).toHaveLength(1)
+    const t0 = 0 + 0.05
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0 + 2.0, 0)
+    transport.dispose()
+  })
+
+  it('originMs=0 (legacy): mix path is unchanged — start(t0, fromBusMs/1000)', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const mixBuffer = fakeBuffer(10)
+    const transport = new Transport(null, null, 10_000, { mixBuffer })
+    transport.play(4000)
+
+    expect(createdSources).toHaveLength(1)
+    const t0 = 0 + 0.05
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 4.0)
+    transport.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TrialDrilldown — v2 bundle with timeline_origin_ms passes originMs to Transport
+// (Task 6)
+// ---------------------------------------------------------------------------
+
+const v2OriginManifest = {
+  format_version: 2,
+  channels: {
+    user: {
+      filename: 'user.wav',
+      sample_rate: 16000,
+      duration_ms: 10000,
+      markers: [],
+      timeline_origin_ms: 5000,
+    },
+    agent: { filename: 'agent.wav', sample_rate: 24000, duration_ms: 10000, markers: [] },
+  },
+  events: { filename: 'bus_events.jsonl', count: 0 },
+  bus_time_ms_at_close: 10000,
+}
+
+describe('TrialDrilldown — v2 bundle originMs wired through to Transport (Task 6)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('play from 0 with originMs=5000 starts mix source at t0+5s with wav offset 0', async () => {
+    // Capture ALL AudioBufferSourceNode.start() calls from all AudioContext instances.
+    // The decode context never calls createBufferSource; only the playback context does.
+    const allSources: Array<{ start: ReturnType<typeof vi.fn> }> = []
+    const fakeMixBuffer = { duration: 10.0 } as unknown as AudioBuffer // 10 s mix WAV
+
+    vi.stubGlobal('AudioContext', vi.fn(() => ({
+      state: 'running',
+      currentTime: 0,
+      createBufferSource: vi.fn(() => {
+        const src = {
+          buffer: null as unknown,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null as ((() => void) | null),
+        }
+        allSources.push(src)
+        return src
+      }),
+      createConstantSource: vi.fn(() => ({
+        offset: { value: 0 },
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as ((() => void) | null),
+      })),
+      destination: {},
+      resume: vi.fn().mockResolvedValue(undefined),
+      // decodeAudioData resolves so conversationWav sets buffers.mix = fakeMixBuffer
+      decodeAudioData: vi.fn().mockResolvedValue(fakeMixBuffer),
+      close: vi.fn().mockResolvedValue(undefined),
+    })))
+
+    legacyServer.use(
+      http.get('/artifacts/test-origin/manifest.json', () => HttpResponse.json(v2OriginManifest)),
+      http.get('/artifacts/test-origin/bus_events.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-origin/audit_log.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-origin/completion.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-origin/trial_result.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-origin/user.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-origin/agent.wav', () => new HttpResponse(null, { status: 404 })),
+      // Serve fake bytes so decodeWav fetches and decodeAudioData mock fires
+      http.get('/artifacts/test-origin/conversation.wav', () =>
+        new HttpResponse(new Uint8Array([0]).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'audio/wav' },
+        }),
+      ),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-origin']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // Wait for the v2 label confirming model loaded.
+    await screen.findByText(/aligned to bus time/)
+
+    // Wait for the mix buffer to decode so the Play button becomes enabled.
+    const playButton = screen.getByRole('button', { name: /^play$/i })
+    await waitFor(() => expect(playButton).not.toBeDisabled())
+
+    // Click Play — component calls transport.play(0) with originMs=5000.
+    // Expected: startDelayS = (5000 − 0) / 1000 = 5.0, wavOffsetS = 0.
+    // t0 = ctx.currentTime + 0.05 = 0.05
+    fireEvent.click(playButton)
+
+    const t0 = 0.05 // AudioContext.currentTime=0 + 0.05 lookahead
+    // The mix source must start at t0 + 5.0 s (delayed by originMs) with wav offset 0.
+    const originSource = allSources.find((s) => {
+      const call = s.start.mock.calls[0] as [number, number] | undefined
+      if (!call) return false
+      return Math.abs(call[0] - (t0 + 5.0)) < 0.01 && call[1] === 0
+    })
+    expect(originSource, 'mix source must start at t0+5s (originMs delay) with wav offset 0').toBeDefined()
   })
 })

@@ -279,10 +279,12 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
   } => {
     if (!model) return { userSlices: [], userTier: undefined }
     if (model.formatVersion === 2) {
-      // v2: identity slice for painting only; Transport uses mix buffer.
+      // v2: origin-shifted identity slice for painting; Transport uses mix buffer.
+      // WAV t=0 corresponds to bus t=origin, so the slice starts at busStartMs=origin.
+      const origin = model.timelineOriginMs ?? 0
       return {
         userSlices: buffers.user
-          ? [{ busStartMs: 0, wavStartMs: 0, durationMs: model.durationMs }]
+          ? [{ busStartMs: origin, wavStartMs: 0, durationMs: model.durationMs - origin }]
           : [],
         userTier: undefined,
       }
@@ -338,6 +340,10 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
         // Legacy user lane: 4-tier clock placement (Task 5). For v2, userSlices
         // is the identity slice — ignored since mixBuffer takes priority.
         userSlices: model.formatVersion !== 2 ? userSlices : [],
+        // v2: WAV t=0 corresponds to bus t=timelineOriginMs; correct source
+        // offset so audio, events, markers, and painted peaks share one clock.
+        // Legacy bundles always use 0 (no correction).
+        originMs: model.formatVersion === 2 ? (model.timelineOriginMs ?? 0) : 0,
       },
     )
     return () => {
