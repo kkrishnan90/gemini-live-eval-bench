@@ -64,8 +64,8 @@ describe('validateStep — per-step wizard validation', () => {
     const errors = validateStep('configs', {
       ...base,
       configs: [
-        { config_id: 'a', system_instruction: 'x', voice: 'Kore', language: 'en-US' },
-        { config_id: 'a', system_instruction: '', voice: 'Kore', language: 'en-US' },
+        { config_id: 'a', system_instruction: 'x', voice: 'Kore', language: 'en-US', model: 'gemini-live-2.5-flash-native-audio' as const },
+        { config_id: 'a', system_instruction: '', voice: 'Kore', language: 'en-US', model: 'gemini-live-2.5-flash-native-audio' as const },
       ],
     })
     expect(errors.some((e) => e.includes('unique'))).toBe(true)
