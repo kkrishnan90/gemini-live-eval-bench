@@ -67,6 +67,17 @@ async def generate_scenarios(
     except InputContractError as exc:
         raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
 
+    if body.n_multi > 0 and body.n_single < 2:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "errors": [
+                    f"multi-intent scenarios are composed from at least 2 single-intent scenarios; "
+                    f"requested n_single={body.n_single}"
+                ]
+            },
+        )
+
     api_store = request.app.state.api_store
     job_id = str(uuid.uuid4())
     await api_store.create_generation_job(job_id, body.contract)

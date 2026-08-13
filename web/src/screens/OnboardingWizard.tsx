@@ -901,6 +901,12 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                 />
               </label>
             </div>
+            {nMulti > 0 && nSingle < 2 && (
+              <p role="alert" className="small field-error" style={{ margin: 0 }}>
+                Multi-intent scenarios are composed from at least 2 single-intent scenarios
+                — set single-intent ≥ 2 or multi-intent to 0 (requested single={nSingle}).
+              </p>
+            )}
             <div className="row">
               <button type="button" className="btn" onClick={download}>
                 Download input-contract.json
@@ -909,6 +915,7 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                 type="button"
                 className="btn primary"
                 disabled={
+                  (nMulti > 0 && nSingle < 2) ||
                   gen.phase === 'starting' ||
                   (gen.phase === 'tracking' && gen.status !== 'done' && gen.status !== 'failed')
                 }

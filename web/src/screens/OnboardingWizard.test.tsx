@@ -461,6 +461,35 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
     expect(status).toHaveTextContent('pending')
     expect(status).toHaveTextContent(/Dev mode/i)
   })
+
+  it('disables Generate and shows error when n_multi > 0 and n_single < 2', async () => {
+    const user = userEvent.setup()
+    renderWizard({ pollIntervalMs: 20 })
+    await user.click(screen.getByRole('button', { name: /6 · Contract/ }))
+
+    const singleInput = screen.getByLabelText('Single-intent scenarios')
+    const multiInput = screen.getByLabelText('Multi-intent scenarios')
+    const generateBtn = screen.getByRole('button', { name: 'Generate scenarios' })
+
+    // Set single=1, multi=3 → doomed config
+    await user.clear(singleInput)
+    await user.type(singleInput, '1')
+    await user.clear(multiInput)
+    await user.type(multiInput, '3')
+
+    // Button disabled and error message visible
+    expect(generateBtn).toBeDisabled()
+    expect(
+      screen.getByRole('alert', { hidden: false }),
+    ).toHaveTextContent('Multi-intent scenarios are composed from at least 2 single-intent scenarios')
+    expect(screen.getByRole('alert')).toHaveTextContent('requested single=1')
+
+    // Bump single to 2 → valid config, button re-enabled, error gone
+    await user.clear(singleInput)
+    await user.type(singleInput, '2')
+    expect(generateBtn).toBeEnabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
 
 describe('<OnboardingWizard /> — remount recovery from server list', () => {

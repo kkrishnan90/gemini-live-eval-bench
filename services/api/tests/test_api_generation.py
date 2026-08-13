@@ -87,6 +87,35 @@ async def test_kickoff_invalid_contract_422_with_error_list(wired_app, fake_trig
     assert fake_trigger.envs == []  # nothing was triggered
 
 
+async def test_kickoff_doomed_config_422_when_multi_needs_more_singles(
+    wired_app, fake_trigger
+):
+    """n_multi > 0 with n_single < 2 is rejected with a clear 422 before any DB work."""
+    async with make_client(wired_app) as client:
+        # n_single=1, n_multi=3 → 422 (doomed: only 1 single, can't compose multi)
+        resp = await client.post(
+            "/scenarios/generate",
+            json={"contract": VALID_CONTRACT, "n_single": 1, "n_multi": 3},
+        )
+    assert resp.status_code == 422
+    errors = resp.json()["detail"]["errors"]
+    assert len(errors) == 1
+    assert "multi-intent scenarios are composed from at least 2 single-intent scenarios" in errors[0]
+    assert "n_single=1" in errors[0]
+    assert fake_trigger.envs == []  # nothing triggered
+
+
+async def test_kickoff_two_singles_one_multi_accepted(wired_app, fake_trigger):
+    """n_single=2, n_multi=1 is a valid combination and receives 202."""
+    async with make_client(wired_app) as client:
+        resp = await client.post(
+            "/scenarios/generate",
+            json={"contract": VALID_CONTRACT, "n_single": 2, "n_multi": 1},
+        )
+    assert resp.status_code == 202
+    assert resp.json()["triggered"] is True
+
+
 async def test_kickoff_creates_row_uploads_and_triggers(
     store, wired_app, fake_uploader, fake_trigger
 ):
