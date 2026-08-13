@@ -487,6 +487,113 @@ describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
 })
 
 // ---------------------------------------------------------------------------
+// TrialDrilldown — concat-tier alignment (Task 5)
+// ---------------------------------------------------------------------------
+
+/** Pure-concat vintage: WAV duration ≈ Σ sent_ms → concat tier fires.
+ *  sent_ms values chosen so the WAV sample count equals the sum exactly
+ *  (within 100 ms slack), triggering per-turn slices instead of the
+ *  energy-anchoring or identity fallback path. */
+const CONCAT_SENT_1 = 3731
+const CONCAT_SENT_2 = 3891
+const CONCAT_TOTAL_MS = CONCAT_SENT_1 + CONCAT_SENT_2 // 7622
+
+const concatManifest = {
+  // no format_version → legacy bundle
+  channels: {
+    user: {
+      filename: 'user.wav',
+      sample_rate: 16_000,
+      duration_ms: CONCAT_TOTAL_MS,
+      markers: [],
+    },
+    agent: { filename: 'agent.wav', sample_rate: 24_000, duration_ms: 1_000, markers: [] },
+  },
+  events: { filename: 'bus_events.jsonl', count: 4 },
+  bus_time_ms_at_close: 15_000,
+}
+
+// Bus events: two user turns whose sent_ms sum to CONCAT_TOTAL_MS.
+const concatBusEventsJsonl = [
+  `{"timestamp_ms":2000,"type":"user_speech_start","turn_index":1,"duration_ms":${CONCAT_SENT_1}}`,
+  `{"timestamp_ms":${2000 + CONCAT_SENT_1},"type":"user_speech_end","turn_index":1,"sent_ms":${CONCAT_SENT_1},"cancelled":false}`,
+  `{"timestamp_ms":8000,"type":"user_speech_start","turn_index":2,"duration_ms":${CONCAT_SENT_2}}`,
+  `{"timestamp_ms":${8000 + CONCAT_SENT_2},"type":"user_speech_end","turn_index":2,"sent_ms":${CONCAT_SENT_2},"cancelled":false}`,
+].join('\n')
+
+describe('TrialDrilldown — concat-tier alignment (Task 5)', () => {
+  it('shows "re-anchored from event log" caption and "reconstructed" badge when concat tier fires', async () => {
+    // Fake AudioBuffer: WAV duration matches Σ sent_ms exactly → concat tier.
+    const SR = 16_000
+    const totalSamples = Math.round((CONCAT_TOTAL_MS / 1000) * SR)
+    const fakeUserBuffer = {
+      sampleRate: SR,
+      length: totalSamples,
+      duration: CONCAT_TOTAL_MS / 1000,
+      numberOfChannels: 1,
+      getChannelData: () => new Float32Array(totalSamples),
+    } as unknown as AudioBuffer
+
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        state: 'running',
+        currentTime: 0,
+        createBufferSource: vi.fn(() => ({
+          buffer: null,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        createConstantSource: vi.fn(() => ({
+          offset: { value: 0 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        destination: {},
+        resume: vi.fn().mockResolvedValue(undefined),
+        // Resolve with the fake buffer so the concat tier logic can run.
+        decodeAudioData: vi.fn().mockResolvedValue(fakeUserBuffer),
+        close: vi.fn().mockResolvedValue(undefined),
+      })),
+    )
+
+    legacyServer.use(
+      http.get('/artifacts/test-concat/manifest.json', () => HttpResponse.json(concatManifest)),
+      http.get('/artifacts/test-concat/bus_events.jsonl', () => new HttpResponse(concatBusEventsJsonl)),
+      http.get('/artifacts/test-concat/audit_log.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-concat/completion.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-concat/trial_result.json', () => new HttpResponse(null, { status: 404 })),
+      // Return 200 with empty body so decodeAudioData is invoked (it is mocked).
+      http.get('/artifacts/test-concat/user.wav', () =>
+        new HttpResponse(new Uint8Array(0).buffer, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+      ),
+      http.get('/artifacts/test-concat/agent.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-concat/conversation.wav', () => new HttpResponse(null, { status: 404 })),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-concat']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // WaveformTimeline lane label: concat tier → "re-anchored from event log".
+    expect(await screen.findByText(/re-anchored from event log/)).toBeInTheDocument()
+    // Transport badge: concat tier → "timing reconstructed from event log".
+    expect(screen.getByText(/timing reconstructed from event log/i)).toBeInTheDocument()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // TrialDrilldown — end-reason chip via direct trial_result link (regression)
 // ---------------------------------------------------------------------------
 

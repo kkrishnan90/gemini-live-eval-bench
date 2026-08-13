@@ -209,7 +209,89 @@ export function buildUserSlices(
   return slices
 }
 
-/** Convenience: energies + anchors + slices from raw decoded samples. */
+export type UserAlignmentTier = 'origin' | 'concat' | 'anchored' | 'unaligned'
+
+/**
+ * Compute user-channel playback slices AND report which tier of the priority
+ * chain fired, so callers can surface `userAlignment` on the model without
+ * running the detection twice.
+ *
+ * Priority chain (most-exact first):
+ *  1. `timeline_origin_ms` present → single origin slice ('origin')
+ *  2. Pure-concat vintage: |wav duration − Σ sent_ms| ≤ 100 ms → per-turn
+ *     slices with wavStartMs = cumulative sent_ms ('concat')
+ *  3. WAV ≈ bus duration (already aligned, ≤ 250 ms slack) → identity slice,
+ *     reported as 'origin' (effectively clock-aligned)
+ *  4. Energy-based per-turn onset anchoring → 'anchored'
+ *  5. Unaligned identity fallback → 'unaligned'
+ */
+export function computeUserSlicesWithTier(
+  samples: Float32Array,
+  sampleRate: number,
+  segments: UserSegment[],
+  busDurationMs: number,
+  timelineOriginMs: number | null,
+): { slices: WavSlice[]; tier: UserAlignmentTier } {
+  const wavDurationMs = (samples.length / sampleRate) * 1000
+  if (wavDurationMs <= 0) return { slices: [], tier: 'unaligned' }
+
+  // Tier 1: exact origin placement (gap-filling recorders with timeline_origin_ms).
+  if (timelineOriginMs !== null && Number.isFinite(timelineOriginMs)) {
+    return {
+      slices: [{ busStartMs: timelineOriginMs, wavStartMs: 0, durationMs: wavDurationMs }],
+      tier: 'origin',
+    }
+  }
+
+  // Tier 2: pure-concat vintage — the WAV is a direct concatenation of user
+  // speech segments with no inter-turn silence. Detected when wav duration ≈ Σ
+  // sent_ms (busEndMs−busStartMs) across all turns. Cancelled turns consume
+  // their partial length (sent_ms is already the partial value).
+  const sortedSegs = [...segments].sort((a, b) => a.busStartMs - b.busStartMs)
+  const sumSentMs = sortedSegs.reduce((acc, s) => acc + (s.busEndMs - s.busStartMs), 0)
+  if (sortedSegs.length > 0 && Math.abs(wavDurationMs - sumSentMs) <= 100) {
+    let wavCursor = 0
+    const rawSlices: WavSlice[] = sortedSegs.map((seg) => {
+      const durationMs = seg.busEndMs - seg.busStartMs
+      const slice: WavSlice = { busStartMs: seg.busStartMs, wavStartMs: wavCursor, durationMs }
+      wavCursor += durationMs
+      return slice
+    })
+    return { slices: clampSlicesToNextStart(rawSlices), tier: 'concat' }
+  }
+
+  // Tier 3: WAV already close to bus duration — treat as aligned. No heuristic
+  // slicing needed; a single identity slice is effectively exact.
+  if (Math.abs(wavDurationMs - busDurationMs) <= ALIGNED_SLACK_MS) {
+    return {
+      slices: [{ busStartMs: 0, wavStartMs: 0, durationMs: wavDurationMs }],
+      tier: 'origin',
+    }
+  }
+
+  // Tier 4: energy-based per-turn onset anchoring.
+  if (sortedSegs.length > 0) {
+    const anchors = detectUserAnchors(frameEnergies(samples, sampleRate), segments)
+    if (anchors.length > 0) {
+      return {
+        slices: buildUserSlices(wavDurationMs, busDurationMs, null, anchors),
+        tier: 'anchored',
+      }
+    }
+  }
+
+  // Tier 5: unaligned identity fallback.
+  return {
+    slices: [{ busStartMs: 0, wavStartMs: 0, durationMs: wavDurationMs }],
+    tier: 'unaligned',
+  }
+}
+
+/**
+ * Convenience: compute user-channel playback slices from raw decoded samples.
+ * Existing public API — delegates to computeUserSlicesWithTier so the existing
+ * signature is fully backward-compatible and align.test.ts passes unmodified.
+ */
 export function computeUserSlices(
   samples: Float32Array,
   sampleRate: number,
@@ -217,16 +299,8 @@ export function computeUserSlices(
   busDurationMs: number,
   timelineOriginMs: number | null,
 ): WavSlice[] {
-  const wavDurationMs = (samples.length / sampleRate) * 1000
-  let anchors: Anchor[] = []
-  if (
-    timelineOriginMs === null &&
-    Math.abs(wavDurationMs - busDurationMs) > ALIGNED_SLACK_MS &&
-    segments.length
-  ) {
-    anchors = detectUserAnchors(frameEnergies(samples, sampleRate), segments)
-  }
-  return buildUserSlices(wavDurationMs, busDurationMs, timelineOriginMs, anchors)
+  return computeUserSlicesWithTier(samples, sampleRate, segments, busDurationMs, timelineOriginMs)
+    .slices
 }
 
 /** Agent segments already carry bus + as-played wav positions; reuse as slices. */

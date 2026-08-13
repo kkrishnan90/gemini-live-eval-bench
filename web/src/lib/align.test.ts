@@ -3,6 +3,7 @@ import {
   buildUserSlices,
   clampSlicesToNextStart,
   computeUserSlices,
+  computeUserSlicesWithTier,
   detectSpeechRuns,
   detectUserAnchors,
   frameEnergies,
@@ -192,6 +193,85 @@ describe('computeUserSlices — end to end on synthetic samples', () => {
     expect(computeUserSlices(samples, sr, [seg(1, 500, 1_000)], 12_000, 1_500)).toEqual([
       { busStartMs: 1_500, wavStartMs: 0, durationMs: 10_000 },
     ])
+  })
+})
+
+describe('computeUserSlicesWithTier — 4-tier priority chain', () => {
+  it('tier origin: timeline_origin_ms present → single slice at that bus offset', () => {
+    const sr = 1000
+    const samples = new Float32Array(10 * sr) // 10 s WAV
+    const { slices, tier } = computeUserSlicesWithTier(samples, sr, [seg(1, 500, 1_000)], 12_000, 1_500)
+    expect(tier).toBe('origin')
+    expect(slices).toEqual([{ busStartMs: 1_500, wavStartMs: 0, durationMs: 10_000 }])
+  })
+
+  it('tier concat: wav duration ≈ Σ sent_ms (probe-trial vintage) → per-turn slices', () => {
+    const sr = 16_000
+    const SENT_MS_1 = 3_731, SENT_MS_2 = 3_891
+    // WAV contains exactly the speech bytes: 7622 ms total.
+    const totalSamples = Math.round(((SENT_MS_1 + SENT_MS_2) / 1000) * sr)
+    const samples = new Float32Array(totalSamples)
+    const { slices, tier } = computeUserSlicesWithTier(
+      samples,
+      sr,
+      [seg(1, 2_000, 2_000 + SENT_MS_1), seg(2, 8_000, 8_000 + SENT_MS_2)],
+      20_000,
+      null,
+    )
+    expect(tier).toBe('concat')
+    expect(slices).toHaveLength(2)
+    expect(slices[0]).toMatchObject({ busStartMs: 2_000, wavStartMs: 0, durationMs: SENT_MS_1 })
+    expect(slices[1]).toMatchObject({
+      busStartMs: 8_000,
+      wavStartMs: SENT_MS_1,
+      durationMs: SENT_MS_2,
+    })
+  })
+
+  it('tier concat: mismatch > 100 ms falls through to the next tier (anchored)', () => {
+    const sr = 1000
+    // 50 s WAV vs Σ sent_ms = 20 s → 30 s mismatch → concat does NOT fire.
+    const samples = new Float32Array(50 * sr)
+    samples.fill(0.5, 9 * sr, 19 * sr)   // turn 1 speech
+    samples.fill(0.5, 37 * sr, 47 * sr)  // turn 2 speech
+    const { tier } = computeUserSlicesWithTier(
+      samples,
+      sr,
+      [seg(1, 10_000, 20_000), seg(2, 40_000, 50_000)],
+      60_000,
+      null,
+    )
+    // Drift > 250 ms → not identity-if-close; energy runs found → 'anchored'.
+    expect(tier).toBe('anchored')
+  })
+
+  it('tier unaligned: large drift, flat audio, no reliable energy → identity slice + unaligned', () => {
+    const sr = 1000
+    // All-zero samples: no speech detected, energy anchoring fails → unaligned.
+    const samples = new Float32Array(50 * sr)
+    const { slices, tier } = computeUserSlicesWithTier(
+      samples,
+      sr,
+      [seg(1, 10_000, 20_000), seg(2, 40_000, 50_000)],
+      60_000,
+      null,
+    )
+    expect(tier).toBe('unaligned')
+    expect(slices).toEqual([{ busStartMs: 0, wavStartMs: 0, durationMs: 50_000 }])
+  })
+
+  it('tier origin (identity-if-close): wav ≈ bus duration → treated as already aligned', () => {
+    const sr = 1000
+    const samples = new Float32Array(100_100 / sr * sr) // ~100.1 s
+    const { slices, tier } = computeUserSlicesWithTier(
+      samples,
+      sr,
+      [seg(1, 5_000, 15_000)],
+      100_000,
+      null,
+    )
+    expect(tier).toBe('origin')
+    expect(slices[0]).toMatchObject({ busStartMs: 0, wavStartMs: 0 })
   })
 })
 

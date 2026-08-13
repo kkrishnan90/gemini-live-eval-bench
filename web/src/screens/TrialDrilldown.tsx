@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { useTrial, useTrialArtifacts } from '../api/hooks'
 import {
+  type UserAlignmentTier,
   type WavSlice,
   agentSlices as buildAgentSlices,
   clampSlicesToNextStart,
+  computeUserSlicesWithTier,
 } from '../lib/align'
 import { fixtureBundle, isPlayable, resolveBundle, type ResolvedBundle } from '../lib/artifacts'
 import { fmtInt, fmtMs, fmtPct, fmtUsd } from '../lib/format'
@@ -266,13 +268,48 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     }
   }, [bundle, model])
 
-  // Continuous recordings: user and agent are unbroken 1:1 streams aligned
-  // from session onset t=0; no heuristic slicing or silence chopping.
-  const userSlices: WavSlice[] = useMemo(() => {
-    if (!model) return []
-    if (!buffers.user) return []
-    return [{ busStartMs: 0, wavStartMs: 0, durationMs: model.durationMs }]
-  }, [buffers.user, model])
+  // User lane: 4-tier alignment for legacy bundles (origin / concat / anchored /
+  // unaligned). v2 bundles keep the identity slice — user.wav is already
+  // bus-aligned and Transport uses the conversation master (mixBuffer).
+  // Single source of truth: the same slice array goes to Transport AND
+  // WaveformTimeline so the audible and painted positions are identical.
+  const { userSlices, userTier } = useMemo((): {
+    userSlices: WavSlice[]
+    userTier: UserAlignmentTier | undefined
+  } => {
+    if (!model) return { userSlices: [], userTier: undefined }
+    if (model.formatVersion === 2) {
+      // v2: identity slice for painting only; Transport uses mix buffer.
+      return {
+        userSlices: buffers.user
+          ? [{ busStartMs: 0, wavStartMs: 0, durationMs: model.durationMs }]
+          : [],
+        userTier: undefined,
+      }
+    }
+    if (!buffers.user) {
+      // No audio decoded — fallback; Transport uses whole-buffer scheduling.
+      return { userSlices: [], userTier: 'unaligned' }
+    }
+    // Legacy path: run the 4-tier placement chain from the decoded samples.
+    const samples = buffers.user.getChannelData(0)
+    const { slices, tier } = computeUserSlicesWithTier(
+      samples,
+      buffers.user.sampleRate,
+      model.userSegments,
+      model.durationMs,
+      model.timelineOriginMs,
+    )
+    return { userSlices: slices, userTier: tier }
+  }, [model, buffers.user])
+
+  // Compose model with the derived userAlignment so the badge and WaveformTimeline
+  // both read the same tier that Transport uses for scheduling. The spread keeps
+  // buildTimeline pure — no mutation; just a shallow override for rendering.
+  const effectiveModel = useMemo(
+    () => (model && userTier !== undefined ? { ...model, userAlignment: userTier } : model),
+    [model, userTier],
+  )
 
   // Legacy agent lane: slice the agent.wav per event-log segment so that each
   // slice plays at the exact bus clock position it was originally heard at.
@@ -298,15 +335,16 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
         // placement). v2 bundles use mixBuffer instead; agentSlicesForTransport
         // is empty for format_version===2 so the v2 path is unaffected.
         agentSlices: agentSlicesForTransport,
-        // userSlices: Task 5 will populate this. Until then, the user lane
-        // falls back to whole-buffer scheduling (expected intermediate state).
+        // Legacy user lane: 4-tier clock placement (Task 5). For v2, userSlices
+        // is the identity slice — ignored since mixBuffer takes priority.
+        userSlices: model.formatVersion !== 2 ? userSlices : [],
       },
     )
     return () => {
       transportRef.current?.dispose()
       transportRef.current = null
     }
-  }, [buffers, model, agentSlicesForTransport])
+  }, [buffers, model, agentSlicesForTransport, userSlices])
 
   useEffect(() => {
     if (!playing) return
@@ -434,16 +472,16 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
               {trial.data?.resumed && <span className="badge">resumed session</span>}
               {model.formatVersion !== 2 && (
                 <span className="legacy-note">
-                  {model.userAlignment === 'origin' ||
-                  model.userAlignment === 'concat' ||
-                  model.userAlignment === 'anchored'
+                  {(effectiveModel ?? model).userAlignment === 'origin' ||
+                  (effectiveModel ?? model).userAlignment === 'concat' ||
+                  (effectiveModel ?? model).userAlignment === 'anchored'
                     ? 'Legacy recording — timing reconstructed from event log'
                     : 'Legacy recording — replay timing may be approximate'}
                 </span>
               )}
             </div>
             <WaveformTimeline
-              model={model}
+              model={effectiveModel ?? model}
               userBuffer={buffers.user}
               agentBuffer={buffers.agent}
               userSlices={userSlices}
