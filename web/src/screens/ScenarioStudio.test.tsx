@@ -231,19 +231,24 @@ describe('<ScenarioStudio /> — generation-job status strip', () => {
     await screen.findByRole('status', { name: 'Generation jobs' })
     const countBefore = scenarioFetchCount
 
-    // Second poll (30 ms) flips the job to done → invalidation triggers a scenarios refetch
+    // Second poll (30 ms) flips the job to done → invalidation triggers a scenarios refetch.
+    // Both the strip disappearance and the counter increment are async effects; wrap each
+    // independently to avoid relying on microtask ordering between them.
     await waitFor(() => {
       expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
     })
-    expect(scenarioFetchCount).toBeGreaterThan(countBefore)
+    await waitFor(() => {
+      expect(scenarioFetchCount).toBeGreaterThan(countBefore)
+    })
   })
 
-  it('shows a dismissible error for a recently-failed job', async () => {
+  it('shows a dismissible error for a failed job created 30 min ago (within 24 h)', async () => {
     const user = userEvent.setup()
     const failedJob: GenerationJobStatus = {
       ...runningJob,
       status: 'failed',
       error: 'pipeline exploded',
+      created_at: new Date(Date.now() - 30 * 60_000).toISOString(), // 30 min ago
     }
     server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([failedJob])))
     renderStudio(50)
@@ -254,5 +259,21 @@ describe('<ScenarioStudio /> — generation-job status strip', () => {
 
     await user.click(screen.getByRole('button', { name: /Dismiss error for job abcdef12/ }))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('does NOT show an error row for a failed job older than 24 h', async () => {
+    const oldFailedJob: GenerationJobStatus = {
+      ...runningJob,
+      status: 'failed',
+      error: 'ancient failure',
+      created_at: new Date(Date.now() - 25 * 60 * 60_000).toISOString(), // 25 h ago
+    }
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([oldFailedJob])))
+    // Give the hook time to fetch; wait for scenarios to load as a proxy for
+    // the component having settled, then assert the error banner is absent.
+    renderStudio(50)
+    await screen.findByRole('button', { name: 'All (4)' }) // scenarios loaded
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
   })
 })

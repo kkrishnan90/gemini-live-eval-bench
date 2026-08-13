@@ -458,4 +458,25 @@ describe('<OnboardingWizard /> — remount recovery from server list', () => {
     // Generate button is disabled while a job is in flight.
     expect(screen.getByRole('button', { name: 'Generate scenarios' })).toBeDisabled()
   })
+
+  it('does NOT show a tracking card when the server list contains only done/failed jobs', async () => {
+    const terminalJob: GenerationJobStatus = {
+      ...recoveryJob,
+      job_id: 'finished-job-9999-0000',
+      status: 'done',
+      counts: { generated: 5, passed_consistency: 4, discarded: 1, stress_passed: 4 },
+    }
+    // Override the server handler for this test to return a done job.
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([terminalJob])))
+
+    const user = userEvent.setup()
+    renderWizard({ pollIntervalMs: 50 })
+    await user.click(await screen.findByRole('button', { name: /6 · Contract/ }))
+
+    // Wait for the hook to fetch (Generate button being enabled means gen is idle).
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Generate scenarios' })).toBeEnabled(),
+    )
+    expect(screen.queryByRole('status', { name: 'Generation job status' })).toBeNull()
+  })
 })

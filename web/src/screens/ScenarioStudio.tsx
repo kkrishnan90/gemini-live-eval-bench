@@ -233,7 +233,11 @@ function ScenarioCard({ env }: { env: ScenarioEnvelope }) {
 // ---------------------------------------------------------------------------
 // Generation-job status strip
 
-const TEN_MIN_MS = 10 * 60_000
+// Show failed-job errors for jobs created within the last 24 h. We use
+// created_at (not a completion timestamp) because the schema has no
+// completed_at column — a job that takes >10 min and then fails would
+// otherwise vanish from the banner before the user notices.
+const TWENTY_FOUR_H_MS = 24 * 60 * 60_000
 
 function relativeTime(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime()
@@ -256,7 +260,7 @@ function GenerationJobsStrip({
   const failed = jobs.filter(
     (j) =>
       j.status === 'failed' &&
-      Date.now() - new Date(j.created_at).getTime() < TEN_MIN_MS &&
+      Date.now() - new Date(j.created_at).getTime() < TWENTY_FOUR_H_MS &&
       !dismissedIds.has(j.job_id),
   )
 

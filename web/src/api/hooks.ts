@@ -118,7 +118,7 @@ export function useTrial(trialId: string | undefined) {
  */
 export function useGenerationJobs(limit = 20, pollMs?: number) {
   return useQuery<GenerationJobStatus[]>({
-    queryKey: ['generation-jobs'],
+    queryKey: ['generation-jobs', limit],
     queryFn: () => listGenerationJobs(limit),
     refetchInterval: (query) => {
       if (pollMs !== undefined) return pollMs
