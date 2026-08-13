@@ -1,7 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WavSlice } from '../lib/align'
 import { fmtMs } from '../lib/format'
-import type { TimelineModel } from '../lib/timeline'
+import type { AgentSegment, TimelineModel } from '../lib/timeline'
+
+/**
+ * Compute the hatched "generated but never heard" region for an interrupted
+ * agent segment. Returns the region in bus-time ms, or null when there is
+ * nothing to shade (no interruption, or unplayedMs is 0/null).
+ *
+ * Exported so unit tests can exercise the geometry without touching the canvas.
+ */
+export function hatchExtent(
+  seg: AgentSegment,
+  durationMs: number,
+): { startMs: number; endMs: number } | null {
+  const intr = seg.interruption
+  if (!intr || intr.playedMs === null) return null
+  const unplayed = intr.unplayedMs ?? 0
+  if (unplayed <= 0) return null
+  const startMs = seg.busStartMs + intr.playedMs
+  const endMs = Math.min(durationMs, startMs + unplayed)
+  if (endMs <= startMs) return null
+  return { startMs, endMs }
+}
 
 const LANE_H = 96
 const RULER_H = 26
@@ -225,20 +246,33 @@ export function WaveformTimeline({
     }
 
     // played-vs-unplayed shading on interrupted agent turns (§16 gotcha #1)
+    // hatchExtent() gives the REAL unplayed tail (busStart+playedMs →
+    // busStart+playedMs+unplayedMs, capped at timeline end). busEndMs already
+    // equals busStart+playedMs, so the old endX≈cutX 2-px sliver is gone.
     for (const seg of model.agentSegments) {
       const intr = seg.interruption
       if (!intr || intr.playedMs === null) continue
       const cutX = xOf(seg.busStartMs + intr.playedMs)
-      const endX = xOf(seg.busEndMs)
-      g.fillStyle = colors.unplayed
-      g.fillRect(cutX, LANE_H + RULER_H, Math.max(2, endX - cutX), LANE_H)
-      g.strokeStyle = colors.unplayed
-      g.lineWidth = 1
-      for (let x = cutX; x < endX; x += 6) {
-        g.beginPath()
-        g.moveTo(x, LANE_H + RULER_H + LANE_H)
-        g.lineTo(Math.min(endX, x + 6), LANE_H + RULER_H)
-        g.stroke()
+      const extent = hatchExtent(seg, model.durationMs)
+      if (extent) {
+        // Hatched region: the audio that was generated but never reached the
+        // caller. No waveform here — that audio is NOT in agent.wav.
+        const endX = xOf(extent.endMs)
+        g.fillStyle = colors.unplayed
+        g.fillRect(cutX, LANE_H + RULER_H, Math.max(2, endX - cutX), LANE_H)
+        g.strokeStyle = colors.unplayed
+        g.lineWidth = 1
+        for (let x = cutX; x < endX; x += 6) {
+          g.beginPath()
+          g.moveTo(x, LANE_H + RULER_H + LANE_H)
+          g.lineTo(Math.min(endX, x + 6), LANE_H + RULER_H)
+          g.stroke()
+        }
+      } else {
+        // unplayedMs is 0/null: keep the minimal 2-px cut indicator so the
+        // cut point is still visible (the red triangle marker is separate).
+        g.fillStyle = colors.unplayed
+        g.fillRect(cutX, LANE_H + RULER_H, 2, LANE_H)
       }
     }
 

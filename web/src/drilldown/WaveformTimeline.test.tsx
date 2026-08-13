@@ -1,0 +1,105 @@
+/**
+ * WaveformTimeline geometry tests.
+ *
+ * jsdom's canvas getContext() returns null (no WebGL/2D implementation),
+ * so full render tests are disproportionate to maintain. Instead we test the
+ * extracted pure helper `hatchExtent`, which owns all of the interrupted-turn
+ * hatch geometry. The component delegates to this helper, so correctness here
+ * implies correctness in the painted output.
+ *
+ * Fixture values come from the "barge-in with a partially played utterance"
+ * describe block in lib/timeline.test.ts (lines 315-357):
+ *   busStartMs=20000, played_ms=2990, unplayed_ms=7000, timeline 60000 ms.
+ */
+
+import { describe, it, expect } from 'vitest'
+import { hatchExtent } from './WaveformTimeline'
+import type { AgentSegment } from '../lib/timeline'
+
+/** Build a minimal interrupted AgentSegment for test use. */
+function interruptedSeg(
+  busStartMs: number,
+  playedMs: number,
+  unplayedMs: number | null,
+): AgentSegment {
+  return {
+    index: 0,
+    turnHint: 1,
+    busStartMs,
+    // timeline.ts closes interrupted segments at busStartMs + playedMs
+    busEndMs: busStartMs + playedMs,
+    wavStartMs: 0,
+    durationMs: playedMs,
+    starvedMs: 0,
+    interruption: {
+      busMs: busStartMs + playedMs,
+      kind: 'caller_bargein',
+      playedMs,
+      unplayedMs,
+      segmentIndex: 0,
+    },
+  }
+}
+
+/** Build a non-interrupted AgentSegment. */
+function cleanSeg(busStartMs: number, durationMs: number): AgentSegment {
+  return {
+    index: 0,
+    turnHint: null,
+    busStartMs,
+    busEndMs: busStartMs + durationMs,
+    wavStartMs: 0,
+    durationMs,
+    starvedMs: 0,
+    interruption: null,
+  }
+}
+
+describe('hatchExtent — unplayed-tail geometry', () => {
+  // From timeline.test.ts fixture: turn starts at 20000, played 2990, unplayed 7000
+  it('spans busStart+playedMs → busStart+playedMs+unplayedMs', () => {
+    const seg = interruptedSeg(20000, 2990, 7000)
+    expect(hatchExtent(seg, 60000)).toEqual({ startMs: 22990, endMs: 29990 })
+  })
+
+  it('caps endMs at durationMs when the tail overruns the timeline', () => {
+    // same segment but with a very short timeline (25000 ms)
+    const seg = interruptedSeg(20000, 2990, 7000)
+    expect(hatchExtent(seg, 25000)).toEqual({ startMs: 22990, endMs: 25000 })
+  })
+
+  it('returns null when unplayedMs is 0 (no region to shade)', () => {
+    const seg = interruptedSeg(20000, 2990, 0)
+    expect(hatchExtent(seg, 60000)).toBeNull()
+  })
+
+  it('returns null when unplayedMs is null', () => {
+    const seg = interruptedSeg(20000, 2990, null)
+    expect(hatchExtent(seg, 60000)).toBeNull()
+  })
+
+  it('returns null for a non-interrupted segment', () => {
+    const seg = cleanSeg(1000, 10000)
+    expect(hatchExtent(seg, 60000)).toBeNull()
+  })
+
+  it('returns null when playedMs is null (no cut point known)', () => {
+    const seg: AgentSegment = {
+      ...interruptedSeg(20000, 0, 7000),
+      interruption: {
+        busMs: 20000,
+        kind: 'caller_bargein',
+        playedMs: null,
+        unplayedMs: 7000,
+        segmentIndex: 0,
+      },
+    }
+    expect(hatchExtent(seg, 60000)).toBeNull()
+  })
+
+  it('works for segments at any bus position (not just t=20000)', () => {
+    // Ensure the math is relative to busStartMs, not hard-coded
+    const seg = interruptedSeg(5000, 1500, 3000)
+    expect(hatchExtent(seg, 60000)).toEqual({ startMs: 6500, endMs: 9500 })
+  })
+})
