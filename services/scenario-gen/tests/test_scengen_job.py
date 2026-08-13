@@ -52,7 +52,7 @@ async def test_execute_success_inserts_scenarios_and_reports_counts():
         assert (config.n_single, config.n_multi, config.n_adversarial) == (2, 0, 0)
         for s in scenarios:
             scenario_sink(s)
-        report = make_report(generated=3, passed_consistency=2, discarded=1, stress_passed=1)
+        report = make_report(generated=2, passed_consistency=2, discarded=0, stress_passed=2)
         report.scenario_ids = [s.scenario_id for s in scenarios]
         return report
 
@@ -69,19 +69,20 @@ async def test_execute_success_inserts_scenarios_and_reports_counts():
     assert status == "done"
     assert sink.scenarios == scenarios
     assert [c["status"] for c in sink.status_calls] == ["running", "done"]
-    assert sink.status_calls[-1] == {
-        "job_id": "job-ok",
-        "status": "done",
-        "counts": {
-            "generated": 3,
-            "passed_consistency": 2,
-            "discarded": 1,
-            "stress_passed": 1,
-            "inserted": 2,
-            "skipped_existing": 0,
-        },
-        "error": None,
-    }
+    final = sink.status_calls[-1]
+    assert final["job_id"] == "job-ok"
+    assert final["status"] == "done"
+    assert final["error"] is None
+    counts = final["counts"]
+    assert counts["generated"] == 2
+    assert counts["passed_consistency"] == 2
+    assert counts["discarded"] == 0
+    assert counts["stress_passed"] == 2
+    assert counts["inserted"] == 2
+    assert counts["skipped_existing"] == 0
+    assert counts["expected"] == 2
+    # No discards → no discard_reasons key
+    assert "discard_reasons" not in counts
     assert report is not None and len(report.scenario_ids) == 2
 
 
@@ -142,14 +143,54 @@ async def test_execute_insert_failure_marks_failed_not_done():
     assert "db unreachable" in sink.status_calls[-1]["error"]
 
 
-async def test_execute_rejects_partial_pool_before_inserting():
+async def test_execute_partial_pool_inserts_and_sets_done():
+    """Non-empty pool smaller than expected → done with inserted scenarios + discard_reasons."""
+    from scenario_gen.models import Discard
+
+    good = make_single_scenario("AC001")
+
     async def fake_generate_pool(clients, use_case, config, *, scenario_sink, report_sink):
-        scenario_sink(make_single_scenario("AC001"))
-        return make_report(generated=2, passed_consistency=1, discarded=1)
+        scenario_sink(good)
+        report = make_report(generated=4, passed_consistency=1, discarded=1, stress_passed=1)
+        report.discards.append(
+            Discard(scenario_id="workflow-slot-1", reason="consistency violations: entity missing")
+        )
+        report.scenario_ids = [good.scenario_id]
+        return report
+
+    sink = FakeSink()
+    status, rpt = await execute(
+        "job-partial",
+        telco_contract(),
+        GenConfig(n_single=2, n_multi=0, n_adversarial=0),
+        sink,
+        GenClients(brain=object()),
+        generate_pool_fn=fake_generate_pool,
+    )
+
+    # Partial pool → done (not failed), scenarios inserted.
+    assert status == "done"
+    assert sink.scenarios == [good]
+    assert [c["status"] for c in sink.status_calls] == ["running", "done"]
+    counts = sink.status_calls[-1]["counts"]
+    assert counts["inserted"] == 1
+    assert counts["expected"] == 2
+    assert counts["discard_reasons"] == [
+        {"scenario_id": "workflow-slot-1", "reason": "consistency violations: entity missing"}
+    ]
+    assert sink.status_calls[-1]["error"] is None
+
+
+async def test_execute_empty_pool_fails_with_error():
+    """Empty pool (all slots discarded) → failed, nothing inserted."""
+
+    async def fake_generate_pool(clients, use_case, config, *, scenario_sink, report_sink):
+        # No scenarios added to pool — all discarded.
+        return make_report(generated=4, passed_consistency=0, discarded=2)
 
     sink = FakeSink()
     status, _ = await execute(
-        "job-partial",
+        "job-empty",
         telco_contract(),
         GenConfig(n_single=2, n_multi=0, n_adversarial=0),
         sink,
@@ -159,7 +200,7 @@ async def test_execute_rejects_partial_pool_before_inserting():
 
     assert status == "failed"
     assert sink.scenarios == []
-    assert "incomplete scenario pool: expected 2, generated 1" in sink.status_calls[-1]["error"]
+    assert "incomplete scenario pool: expected 2, generated 0" in sink.status_calls[-1]["error"]
 
 
 def test_main_requires_job_env(monkeypatch):

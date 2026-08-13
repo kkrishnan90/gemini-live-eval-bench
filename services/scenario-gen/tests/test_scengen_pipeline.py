@@ -236,3 +236,56 @@ async def test_model_routing_brain_vs_review(fake_client, telco_use_case, config
     assert by_marker[JOINTGEN_STAGE_MARKER] == {"gemini-3.5-flash"}  # brain default
     assert by_marker[ADVERSARIAL_STAGE_MARKER] == {"gemini-3.1-pro-preview"}
     assert by_marker[STRESS_STAGE_MARKER] == {"fake-pro"}  # config override
+
+
+async def test_two_passing_singles_are_visible_to_multi_stage(
+    fake_client, telco_use_case, tmp_path
+):
+    """Regression: production shape n_single=2 (both pass), n_multi=3.
+
+    The multi stage snapshots ``singles`` after the single loop completes.
+    When both singles are in the pool, the multi loop must attempt composition
+    for every multi slot — never auto-discard with 'fewer than 2 consistency-
+    passing single-intent scenarios'.  That reason can only appear when
+    len(singles) < 2, which contradicts passed_consistency >= 2 from singles.
+    """
+    config = GenConfig(
+        n_single=2,
+        n_multi=3,
+        n_adversarial=0,
+        multi_k=2,
+        max_attempts=2,
+        stress_models=["fake-pro"],
+        output_dir=str(tmp_path / "pool"),
+    )
+    report = await generate_pool(GenClients(brain=fake_client), telco_use_case, config)
+
+    # Both single slots must have passed consistency.
+    singles_passed = sum(
+        1
+        for sid in report.scenario_ids
+        if "multi" not in sid and "adversarial" not in sid
+    )
+    assert singles_passed >= 2, (
+        f"Expected >= 2 pooled singles, got {singles_passed}; "
+        f"report.counts={report.counts}"
+    )
+
+    # No multi slot may have been discarded with the 'fewer than 2 singles' reason —
+    # that would mean the multi stage couldn't see the two consistency-passing singles.
+    forbidden_reason = "fewer than 2 consistency-passing single-intent scenarios"
+    bad_discards = [d for d in report.discards if forbidden_reason in d.reason]
+    assert not bad_discards, (
+        f"Multi stage auto-discarded {len(bad_discards)} slot(s) with "
+        f"'{forbidden_reason}' despite 2 passing singles in pool: {bad_discards}"
+    )
+
+    # All 3 multi slots must have caused a compose call (stage 4 attempted).
+    compose_calls = [
+        c
+        for c in fake_client.calls
+        if COMPOSE_STAGE_MARKER in (getattr(c.config, "system_instruction", "") or "")
+    ]
+    assert len(compose_calls) == 3, (
+        f"Expected 3 compose calls for 3 multi slots, got {len(compose_calls)}"
+    )

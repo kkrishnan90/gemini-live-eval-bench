@@ -107,10 +107,10 @@ async def execute(
         if os.environ.get("GEN_CONTRACT_GCS", "").startswith("gs://"):
             upload_report(os.environ["GEN_CONTRACT_GCS"], report)
         expected = config.n_single + config.n_multi + config.n_adversarial
-        if len(pool) != expected:
+        if not pool:
             raise RuntimeError(
                 "incomplete scenario pool: "
-                f"expected {expected}, generated {len(pool)}, "
+                f"expected {expected}, generated 0, "
                 f"discarded {report.counts.discarded}"
             )
         inserted = skipped = 0
@@ -124,7 +124,17 @@ async def execute(
                     scenario.scenario_id,
                 )
         status = "done"
-        counts = {**report.counts.model_dump(), "inserted": inserted, "skipped_existing": skipped}
+        counts: dict[str, Any] = {
+            **report.counts.model_dump(),
+            "inserted": inserted,
+            "skipped_existing": skipped,
+            "expected": expected,
+        }
+        if report.discards:
+            counts["discard_reasons"] = [
+                {"scenario_id": d.scenario_id, "reason": d.reason[:500]}
+                for d in report.discards
+            ]
         for d in report.discards:
             logger.warning("discard: %s", d.model_dump())
     except Exception as exc:  # noqa: BLE001 — everything lands on the job row

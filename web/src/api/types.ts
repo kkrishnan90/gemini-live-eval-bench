@@ -293,12 +293,25 @@ export interface GenerationKickoffResponse {
 
 export type GenerationJobState = 'pending' | 'running' | 'done' | 'failed'
 
-/** PoolReport.counts (scenario_gen.models.StageCounts). */
+/** One scenario slot that was discarded during pool generation. */
+export interface DiscardReason {
+  scenario_id: string
+  reason: string
+}
+
+/** PoolReport.counts (scenario_gen.models.StageCounts) plus job-level extras. */
 export interface GenerationCounts {
   generated: number
   passed_consistency: number
   discarded: number
   stress_passed: number
+  /** Number of scenarios that were inserted into the DB. */
+  inserted?: number
+  skipped_existing?: number
+  /** Total expected (n_single + n_multi + n_adversarial). */
+  expected?: number
+  /** Present when the pool is non-empty but smaller than expected. */
+  discard_reasons?: DiscardReason[]
 }
 
 export interface GenerationJobStatus {

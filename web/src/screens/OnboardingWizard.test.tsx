@@ -397,6 +397,46 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
     expect(screen.getByRole('button', { name: 'Generate scenarios' })).toBeEnabled()
   })
 
+  it('shows partial-pool summary with expandable discard reasons when done but incomplete', async () => {
+    const partialCounts = {
+      generated: 4,
+      passed_consistency: 1,
+      discarded: 3,
+      stress_passed: 1,
+      inserted: 1,
+      expected: 4,
+      discard_reasons: [
+        { scenario_id: 'multi-0', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+        { scenario_id: 'multi-1', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+        { scenario_id: 'multi-2', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+      ],
+    }
+    server.use(
+      ...jobHandlers('job-partial', [
+        { status: 'running' },
+        { status: 'done', counts: partialCounts },
+      ]),
+    )
+    await kickOff()
+
+    const status = screen.getByRole('status', { name: 'Generation job status' })
+    await waitFor(() => expect(status).toHaveTextContent('done'))
+
+    // Shows "N of M scenarios generated — K discarded" headline
+    expect(status).toHaveTextContent('1 of 4 scenarios generated — 3 discarded')
+
+    // Normal counts line is NOT shown (replaced by partial summary)
+    expect(status).not.toHaveTextContent('Generated 4')
+
+    // Details element with expandable reasons is present
+    const details = status.querySelector('details')
+    expect(details).not.toBeNull()
+    expect(details).toHaveTextContent('3 slots discarded')
+
+    // CTA still links to studio
+    expect(screen.getByRole('link', { name: 'Review in Scenario studio' })).toBeInTheDocument()
+  })
+
   it('shows the 422 validation errors when the contract is rejected', async () => {
     server.use(
       http.post('/api/scenarios/generate', () =>

@@ -944,13 +944,33 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                 )}
                 {gen.status === 'done' && (
                   <div className="stack" style={{ gap: 8 }}>
-                    {gen.counts && (
-                      <p className="small" style={{ margin: 0 }}>
-                        Generated {gen.counts.generated} · passed checks{' '}
-                        {gen.counts.passed_consistency} · discarded {gen.counts.discarded} ·
-                        verified solvable {gen.counts.stress_passed}
-                      </p>
-                    )}
+                    {gen.counts && (() => {
+                      const { inserted, expected, discarded, discard_reasons } = gen.counts
+                      const isPartial =
+                        discard_reasons && discard_reasons.length > 0
+                      const headline = isPartial
+                        ? `${inserted ?? gen.counts.passed_consistency} of ${expected ?? '?'} scenarios generated — ${discarded} discarded`
+                        : `Generated ${gen.counts.generated} · passed checks ${gen.counts.passed_consistency} · discarded ${discarded} · verified solvable ${gen.counts.stress_passed}`
+                      return (
+                        <>
+                          <p className="small" style={{ margin: 0 }}>{headline}</p>
+                          {isPartial && discard_reasons && (
+                            <details>
+                              <summary className="small muted" style={{ cursor: 'pointer' }}>
+                                {discarded} slot{discarded === 1 ? '' : 's'} discarded — see reasons
+                              </summary>
+                              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 16 }}>
+                                {discard_reasons.map((d) => (
+                                  <li key={d.scenario_id} className="muted">
+                                    <strong>{d.scenario_id}</strong>: {d.reason}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </>
+                      )
+                    })()}
                     <div>
                       <a className="btn primary" href="/scenarios">
                         Review in Scenario studio

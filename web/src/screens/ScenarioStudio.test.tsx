@@ -276,4 +276,51 @@ describe('<ScenarioStudio /> — generation-job status strip', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
   })
+
+  it('shows a partial-completion note for a done job with discard_reasons within 24 h', async () => {
+    const user = userEvent.setup()
+    const partialJob: GenerationJobStatus = {
+      ...runningJob,
+      status: 'done',
+      counts: {
+        generated: 4,
+        passed_consistency: 1,
+        discarded: 3,
+        stress_passed: 1,
+        inserted: 1,
+        expected: 4,
+        discard_reasons: [
+          { scenario_id: 'multi-0', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+          { scenario_id: 'multi-1', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+          { scenario_id: 'multi-2', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+        ],
+      },
+      created_at: new Date(Date.now() - 5 * 60_000).toISOString(), // 5 min ago
+    }
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([partialJob])))
+    renderStudio(50)
+
+    const strip = await screen.findByRole('status', { name: 'Generation jobs' })
+    expect(strip).toHaveTextContent('1 of 4 scenarios generated — 3 discarded')
+    expect(strip).toHaveTextContent('abcdef12') // job_id prefix
+
+    // Dismiss hides the partial note
+    const dismissBtn = screen.getByRole('button', { name: /Dismiss partial result for job abcdef12/ })
+    await user.click(dismissBtn)
+    expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
+  })
+
+  it('does NOT show partial note for a done job without discard_reasons', async () => {
+    const fullJob: GenerationJobStatus = {
+      ...runningJob,
+      status: 'done',
+      counts: { generated: 3, passed_consistency: 3, discarded: 0, stress_passed: 3 },
+      created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    }
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([fullJob])))
+    renderStudio(50)
+    await screen.findByRole('button', { name: 'All (4)' }) // scenarios loaded
+    // Full done job → strip is absent (no partial note needed)
+    expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
+  })
 })

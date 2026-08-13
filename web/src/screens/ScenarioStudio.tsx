@@ -263,8 +263,18 @@ function GenerationJobsStrip({
       Date.now() - new Date(j.created_at).getTime() < TWENTY_FOUR_H_MS &&
       !dismissedIds.has(j.job_id),
   )
+  // Done but with discards — surface the partial-pool summary so users can see which
+  // slots were lost and why, without leaving the studio to revisit the wizard.
+  const partial = jobs.filter(
+    (j) =>
+      j.status === 'done' &&
+      j.counts?.discard_reasons &&
+      j.counts.discard_reasons.length > 0 &&
+      Date.now() - new Date(j.created_at).getTime() < TWENTY_FOUR_H_MS &&
+      !dismissedIds.has(j.job_id),
+  )
 
-  if (active.length === 0 && failed.length === 0) return null
+  if (active.length === 0 && failed.length === 0 && partial.length === 0) return null
 
   return (
     <div role="status" aria-label="Generation jobs" className="stack" style={{ gap: 6 }}>
@@ -293,6 +303,46 @@ function GenerationJobsStrip({
           </span>
         </div>
       ))}
+      {partial.map((j) => {
+        const { inserted, expected, discarded, discard_reasons } = j.counts!
+        return (
+          <div
+            key={j.job_id}
+            className="card"
+            style={{ padding: '8px 12px', borderColor: 'var(--warning)' }}
+          >
+            <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+              <span className="small" style={{ flex: 1 }}>
+                {inserted ?? '?'} of {expected ?? '?'} scenarios generated — {discarded} discarded
+                {' '}(job <code className="mono">{j.job_id.slice(0, 8)}</code>)
+              </span>
+              <button
+                type="button"
+                className="btn"
+                aria-label={`Dismiss partial result for job ${j.job_id.slice(0, 8)}`}
+                style={{ padding: '2px 8px' }}
+                onClick={() => onDismiss(j.job_id)}
+              >
+                ×
+              </button>
+            </div>
+            {discard_reasons && discard_reasons.length > 0 && (
+              <details style={{ marginTop: 4 }}>
+                <summary className="small muted" style={{ cursor: 'pointer' }}>
+                  See discard reasons
+                </summary>
+                <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 16 }}>
+                  {discard_reasons.map((d) => (
+                    <li key={d.scenario_id} className="muted">
+                      <strong>{d.scenario_id}</strong>: {d.reason}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )
+      })}
       {failed.map((j) => (
         <div
           key={j.job_id}
