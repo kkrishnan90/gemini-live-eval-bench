@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, apiSend } from './client'
+import { apiGet, apiSend, listGenerationJobs } from './client'
 import type {
   ArtifactLinksResponse,
   AgentConfig,
   AgentConfigEnvelope,
   DeltasResponse,
+  GenerationJobStatus,
   HealthResponse,
   ResultsResponse,
   ReviewRequest,
@@ -102,6 +103,30 @@ export function useTrial(trialId: string | undefined) {
     queryKey: ['trials', trialId],
     queryFn: () => apiGet(`/trials/${trialId}`),
     enabled: !!trialId,
+  })
+}
+
+/**
+ * List recent generation jobs, newest first.
+ *
+ * Poll rate:
+ *   - 3 s while any job is pending or running (work in flight)
+ *   - 15 s otherwise (background keep-alive)
+ *   - refetchOnWindowFocus so tab-switching back updates immediately
+ *
+ * Pass `pollMs` (test-only) to override the dynamic interval.
+ */
+export function useGenerationJobs(limit = 20, pollMs?: number) {
+  return useQuery<GenerationJobStatus[]>({
+    queryKey: ['generation-jobs'],
+    queryFn: () => listGenerationJobs(limit),
+    refetchInterval: (query) => {
+      if (pollMs !== undefined) return pollMs
+      const data = query.state.data
+      if (!data) return 15_000
+      return data.some((j) => j.status === 'pending' || j.status === 'running') ? 3_000 : 15_000
+    },
+    refetchOnWindowFocus: true,
   })
 }
 

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -12,6 +13,16 @@ import {
   validateStep,
   type WizardState,
 } from './OnboardingWizard'
+
+/** Wraps the wizard in a QueryClientProvider (required by useGenerationJobs). */
+function renderWizard(props: { pollIntervalMs?: number } = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <OnboardingWizard {...props} />
+    </QueryClientProvider>,
+  )
+}
 
 const base: WizardState = {
   name: 'Zomato rider support',
@@ -123,14 +134,14 @@ describe('buildContract — §4.3 input contract output', () => {
 describe('<OnboardingWizard /> — step gating, lint panel, contract preview', () => {
   it('blocks Continue with validation errors', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Use case name is required.')
   })
 
   it('lints tool names as you type, advisory-labelled', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.click(screen.getByRole('button', { name: /3 · Tools/ }))
     await user.type(screen.getByPlaceholderText('request_helper_rider'), 'take_photo')
     const panel = screen.getByLabelText('Tool-name lint')
@@ -142,7 +153,7 @@ describe('<OnboardingWizard /> — step gating, lint panel, contract preview', (
 
   it('renders the contract JSON on the final step', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.type(screen.getByPlaceholderText('Zomato rider support'), 'Telco support line')
     await user.click(screen.getByRole('button', { name: /6 · Contract/ }))
     const pre = screen.getByLabelText('Input contract JSON')
@@ -183,7 +194,7 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
   it('loads without confirmation on a pristine wizard and fills every step', async () => {
     const confirm = vi.spyOn(window, 'confirm')
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
 
     await user.click(screen.getByRole('button', { name: /Load sample: Zomato rider support/ }))
     expect(confirm).not.toHaveBeenCalled()
@@ -227,7 +238,7 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
   it('asks before overwriting user input, and respects cancel', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     const nameInput = screen.getByPlaceholderText('Zomato rider support')
     await user.type(nameInput, 'My own use case')
 
@@ -245,7 +256,7 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
 
   it('renders the lint panel as advisory-only for the sample tool names', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.click(screen.getByRole('button', { name: /Load sample: Zomato rider support/ }))
     await user.click(screen.getByRole('button', { name: /3 · Tools/ }))
 
@@ -262,7 +273,7 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
 describe('<OnboardingWizard /> — live-model toggle (Task 9)', () => {
   it('renders a model selector with exactly three options for each config', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
     const selector = screen.getByLabelText('Live model for config 1')
     const options = Array.from(selector.querySelectorAll('option'))
@@ -274,7 +285,7 @@ describe('<OnboardingWizard /> — live-model toggle (Task 9)', () => {
 
   it('selected model lands in the contract payload', async () => {
     const user = userEvent.setup()
-    render(<OnboardingWizard />)
+    renderWizard()
     await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
     const selector = screen.getByLabelText('Live model for config 1')
     await user.selectOptions(selector, 'gemini-3.5-flash-live-preview')
@@ -327,7 +338,10 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
   }
 
   let lastKickoffBody: Record<string, unknown> | null = null
-  const server = setupServer()
+  // Default list handler returns empty so recovery doesn't fire in kickoff tests.
+  const server = setupServer(
+    http.get('/api/scenarios/generate', () => HttpResponse.json([])),
+  )
 
   beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }))
   afterEach(() => {
@@ -338,7 +352,7 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
 
   async function kickOff() {
     const user = userEvent.setup()
-    render(<OnboardingWizard pollIntervalMs={20} />)
+    renderWizard({ pollIntervalMs: 20 })
     await user.click(screen.getByRole('button', { name: /6 · Contract/ }))
     await user.click(screen.getByRole('button', { name: 'Generate scenarios' }))
     return user
@@ -406,5 +420,42 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
     const status = screen.getByRole('status', { name: 'Generation job status' })
     expect(status).toHaveTextContent('pending')
     expect(status).toHaveTextContent(/Dev mode/i)
+  })
+})
+
+describe('<OnboardingWizard /> — remount recovery from server list', () => {
+  const recoveryJob: GenerationJobStatus = {
+    job_id: 'recovered-00-1234-5678',
+    status: 'running',
+    counts: null,
+    error: null,
+    created_at: '2026-08-13T10:00:00Z',
+  }
+
+  const server = setupServer(
+    http.get('/api/scenarios/generate', () => HttpResponse.json([recoveryJob])),
+    http.get('/api/scenarios/generate/recovered-00-1234-5678', () =>
+      HttpResponse.json(recoveryJob),
+    ),
+  )
+
+  beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }))
+  afterEach(() => server.resetHandlers())
+  afterAll(() => server.close())
+
+  it('shows the tracking card on the contract step after remount without any kickoff', async () => {
+    const user = userEvent.setup()
+    renderWizard({ pollIntervalMs: 50 })
+
+    // Navigate directly to the contract step (wizard allows clicking step buttons freely).
+    await user.click(await screen.findByRole('button', { name: /6 · Contract/ }))
+
+    // Recovery fires once serverJobs.data loads — tracking card appears without any kickoff.
+    const status = await screen.findByRole('status', { name: 'Generation job status' })
+    expect(status).toHaveTextContent('recovered-00-1234-5678')
+    expect(status).toHaveTextContent('running')
+
+    // Generate button is disabled while a job is in flight.
+    expect(screen.getByRole('button', { name: 'Generate scenarios' })).toBeDisabled()
   })
 })

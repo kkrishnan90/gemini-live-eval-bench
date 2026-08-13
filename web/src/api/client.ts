@@ -68,3 +68,8 @@ export function generateScenarios(
 export function getGenerationJob(jobId: string): Promise<GenerationJobStatus> {
   return apiGet<GenerationJobStatus>(`/scenarios/generate/${encodeURIComponent(jobId)}`)
 }
+
+/** List recent generation jobs, newest first (GET /scenarios/generate?limit=…). */
+export function listGenerationJobs(limit = 20): Promise<GenerationJobStatus[]> {
+  return apiGet<GenerationJobStatus[]>(`/scenarios/generate?limit=${limit}`)
+}

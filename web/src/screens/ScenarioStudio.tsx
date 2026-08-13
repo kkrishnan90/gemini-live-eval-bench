@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
-import { useReviewScenario, useScenarios } from '../api/hooks'
-import type { DecisionNode, IntentType, ScenarioEnvelope } from '../api/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useGenerationJobs, useReviewScenario, useScenarios } from '../api/hooks'
+import type { DecisionNode, GenerationJobStatus, IntentType, ScenarioEnvelope } from '../api/types'
 
 function DecisionTree({ nodes }: { nodes: DecisionNode[] }) {
   if (!nodes.length) return <p className="small muted">No decision tree.</p>
@@ -229,15 +230,126 @@ function ScenarioCard({ env }: { env: ScenarioEnvelope }) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Generation-job status strip
+
+const TEN_MIN_MS = 10 * 60_000
+
+function relativeTime(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime()
+  const s = Math.round(ms / 1000)
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  return m === 1 ? '1 min ago' : `${m} mins ago`
+}
+
+function GenerationJobsStrip({
+  jobs,
+  dismissedIds,
+  onDismiss,
+}: {
+  jobs: GenerationJobStatus[]
+  dismissedIds: Set<string>
+  onDismiss: (id: string) => void
+}) {
+  const active = jobs.filter((j) => j.status === 'pending' || j.status === 'running')
+  const failed = jobs.filter(
+    (j) =>
+      j.status === 'failed' &&
+      Date.now() - new Date(j.created_at).getTime() < TEN_MIN_MS &&
+      !dismissedIds.has(j.job_id),
+  )
+
+  if (active.length === 0 && failed.length === 0) return null
+
+  return (
+    <div role="status" aria-label="Generation jobs" className="stack" style={{ gap: 6 }}>
+      {active.map((j) => (
+        <div
+          key={j.job_id}
+          className="card row"
+          style={{ gap: 8, padding: '8px 12px', alignItems: 'center' }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              background: 'var(--baseline)',
+              flexShrink: 0,
+              animation: 'pulse 1.4s ease-in-out infinite',
+            }}
+          />
+          <span className="small">
+            Generating scenarios — job{' '}
+            <code className="mono">{j.job_id.slice(0, 8)}</code>
+            {'… '}
+            (started {relativeTime(j.created_at)})
+          </span>
+        </div>
+      ))}
+      {failed.map((j) => (
+        <div
+          key={j.job_id}
+          role="alert"
+          className="card row"
+          style={{ gap: 8, padding: '8px 12px', alignItems: 'center', borderColor: 'var(--critical)' }}
+        >
+          <span className="small field-error" style={{ flex: 1 }}>
+            Generation failed — job <code className="mono">{j.job_id.slice(0, 8)}</code>:{' '}
+            {j.error ?? 'unknown error'}
+          </span>
+          <button
+            type="button"
+            className="btn"
+            aria-label={`Dismiss error for job ${j.job_id.slice(0, 8)}`}
+            style={{ padding: '2px 8px' }}
+            onClick={() => onDismiss(j.job_id)}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+
 const STATUS_FILTERS = ['all', 'pending', 'approved', 'rejected', 'needs_edit'] as const
 const INTENT_FILTERS = ['all', 'single', 'multi', 'adversarial'] as const
 
-export function ScenarioStudio() {
+export function ScenarioStudio({ _pollMs }: { _pollMs?: number } = {}) {
   // null = automatic: start on "Needs review", fall back to "All" when empty.
   const [statusChoice, setStatusChoice] = useState<(typeof STATUS_FILTERS)[number] | null>(null)
   const [intent, setIntent] = useState<(typeof INTENT_FILTERS)[number]>('all')
   // One unfiltered fetch; all filtering happens client-side.
   const scenarios = useScenarios()
+
+  // Generation-job observability ------------------------------------------------
+  const qc = useQueryClient()
+  const jobs = useGenerationJobs(20, _pollMs)
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set())
+  const prevJobsRef = useRef<GenerationJobStatus[]>([])
+
+  useEffect(() => {
+    const prev = prevJobsRef.current
+    const curr = jobs.data ?? []
+    // When any job transitions from pending/running → done, invalidate the
+    // scenarios list so newly generated cards appear without a manual reload.
+    const justSucceeded = curr.some(
+      (j) =>
+        j.status === 'done' &&
+        prev.some(
+          (p) => p.job_id === j.job_id && (p.status === 'pending' || p.status === 'running'),
+        ),
+    )
+    if (justSucceeded) {
+      void qc.invalidateQueries({ queryKey: ['scenarios'] })
+    }
+    prevJobsRef.current = curr
+  }, [jobs.data, qc])
 
   const all = scenarios.data ?? []
   const countFor = (f: (typeof STATUS_FILTERS)[number]) =>
@@ -252,6 +364,14 @@ export function ScenarioStudio() {
 
   return (
     <div className="stack">
+      {jobs.data && (
+        <GenerationJobsStrip
+          jobs={jobs.data}
+          dismissedIds={dismissedIds}
+          onDismiss={(id) => setDismissedIds((s) => new Set([...s, id]))}
+        />
+      )}
+
       <header>
         <p className="eyebrow">Step 2 · Generated scenarios, human-reviewed</p>
         <h1 className="page-title">Scenario studio</h1>

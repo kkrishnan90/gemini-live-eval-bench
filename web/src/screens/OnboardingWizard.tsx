@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, generateScenarios, getGenerationJob } from '../api/client'
+import { useGenerationJobs } from '../api/hooks'
 import type {
   AgentConfig,
   EntityTypeDef,
@@ -377,6 +378,30 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
       setGen({ phase: 'error', message })
     }
   }
+
+  // Recovery: on mount, if the server list has a pending/running job and no
+  // local kickoff has happened, restore the tracking card so the user isn't
+  // left staring at nothing after navigating away and back.
+  const serverJobs = useGenerationJobs()
+  const recoveredRef = useRef(false)
+  useEffect(() => {
+    if (recoveredRef.current || !serverJobs.data || gen.phase !== 'idle') return
+    const active = serverJobs.data.find(
+      (j) => j.status === 'pending' || j.status === 'running',
+    )
+    // Once we've decided (with or without an active job), don't attempt again.
+    recoveredRef.current = true
+    if (active) {
+      setGen({
+        phase: 'tracking',
+        jobId: active.job_id,
+        triggered: active.status === 'running',
+        status: active.status,
+        counts: active.counts,
+        error: active.error,
+      })
+    }
+  }, [serverJobs.data, gen.phase])
 
   const trackingJobId = gen.phase === 'tracking' ? gen.jobId : null
   const trackingStatus = gen.phase === 'tracking' ? gen.status : null

@@ -23,7 +23,7 @@ import inspect
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from scenario_gen.intake import InputContractError, validate_input_contract
 
 from ..models import GenerateScenariosRequest, GenerationJobStatus, GenerationKickoffResponse
@@ -37,6 +37,25 @@ async def _call(fn: Any, /, *args: Any) -> Any:
     if inspect.iscoroutinefunction(fn):
         return await fn(*args)
     return await asyncio.to_thread(fn, *args)
+
+
+@router.get("/generate", response_model=list[GenerationJobStatus])
+async def list_generation_jobs(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> list[GenerationJobStatus]:
+    """Return recent generation jobs, newest first."""
+    rows = await request.app.state.api_store.list_generation_jobs(limit)
+    return [
+        GenerationJobStatus(
+            job_id=row["job_id"],
+            status=row["status"],
+            counts=row["counts"],
+            error=row["error"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
 
 
 @router.post("/generate", response_model=GenerationKickoffResponse, status_code=202)

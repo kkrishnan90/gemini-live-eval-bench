@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { Scenario, ScenarioEnvelope } from '../api/types'
+import type { GenerationJobStatus, Scenario, ScenarioEnvelope } from '../api/types'
 import { ScenarioStudio } from './ScenarioStudio'
 
 function makeScenario(overrides: Partial<Scenario>): Scenario {
@@ -76,6 +76,8 @@ let lastReview: { scenarioId: string; body: Record<string, unknown> } | null = n
 
 const server = setupServer(
   http.get('/api/scenarios', () => HttpResponse.json(envelopes)),
+  // Default: no in-flight generation jobs (overridden by specific tests below).
+  http.get('/api/scenarios/generate', () => HttpResponse.json([])),
   http.post('/api/scenarios/:scenarioId/review', async ({ params, request }) => {
     lastReview = {
       scenarioId: String(params.scenarioId),
@@ -92,13 +94,16 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
-function renderStudio() {
+function renderStudio(pollMs?: number) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={qc}>
-      <ScenarioStudio />
-    </QueryClientProvider>,
-  )
+  return {
+    qc,
+    ...render(
+      <QueryClientProvider client={qc}>
+        <ScenarioStudio _pollMs={pollMs} />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 describe('<ScenarioStudio /> — unified list with plain-language filter chips', () => {
@@ -183,5 +188,71 @@ describe('<ScenarioStudio /> — unified list with plain-language filter chips',
       scenarioId: 'scn-001',
       body: { action: 'approve', reviewer: 'web-ui' },
     })
+  })
+})
+
+describe('<ScenarioStudio /> — generation-job status strip', () => {
+  const runningJob: GenerationJobStatus = {
+    job_id: 'abcdef12-dead-beef-0000-000000000000',
+    status: 'running',
+    counts: null,
+    error: null,
+    created_at: new Date(Date.now() - 90_000).toISOString(), // 1.5 min ago
+  }
+
+  it('shows a pulse strip for each pending/running job', async () => {
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([runningJob])))
+    renderStudio(50)
+
+    const strip = await screen.findByRole('status', { name: 'Generation jobs' })
+    expect(strip).toHaveTextContent('Generating scenarios')
+    expect(strip).toHaveTextContent('abcdef12') // first 8 chars of job_id
+    expect(strip).toHaveTextContent('ago') // relative time shown
+  })
+
+  it('strip disappears and scenarios are re-fetched when job transitions to done', async () => {
+    let listCall = 0
+    const doneJob: GenerationJobStatus = { ...runningJob, status: 'done', counts: { generated: 3, passed_consistency: 3, discarded: 0, stress_passed: 3 } }
+
+    let scenarioFetchCount = 0
+    server.use(
+      http.get('/api/scenarios', () => {
+        scenarioFetchCount++
+        return HttpResponse.json(envelopes)
+      }),
+      http.get('/api/scenarios/generate', () =>
+        HttpResponse.json(listCall++ === 0 ? [runningJob] : [doneJob]),
+      ),
+    )
+
+    renderStudio(30)
+
+    // First fetch: running → strip visible
+    await screen.findByRole('status', { name: 'Generation jobs' })
+    const countBefore = scenarioFetchCount
+
+    // Second poll (30 ms) flips the job to done → invalidation triggers a scenarios refetch
+    await waitFor(() => {
+      expect(screen.queryByRole('status', { name: 'Generation jobs' })).toBeNull()
+    })
+    expect(scenarioFetchCount).toBeGreaterThan(countBefore)
+  })
+
+  it('shows a dismissible error for a recently-failed job', async () => {
+    const user = userEvent.setup()
+    const failedJob: GenerationJobStatus = {
+      ...runningJob,
+      status: 'failed',
+      error: 'pipeline exploded',
+    }
+    server.use(http.get('/api/scenarios/generate', () => HttpResponse.json([failedJob])))
+    renderStudio(50)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Generation failed')
+    expect(alert).toHaveTextContent('pipeline exploded')
+
+    await user.click(screen.getByRole('button', { name: /Dismiss error for job abcdef12/ }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

@@ -177,3 +177,90 @@ async def test_status_unknown_job_404(wired_app):
     async with make_client(wired_app) as client:
         resp = await client.get("/scenarios/generate/no-such-job")
     assert resp.status_code == 404
+
+
+# ------------------------------------------------------------------ list endpoint
+
+async def test_list_generation_jobs_empty(wired_app):
+    """Before any jobs are created the list returns an empty array."""
+    async with make_client(wired_app) as client:
+        resp = await client.get("/scenarios/generate")
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+async def test_list_generation_jobs_after_kickoff(store, wired_app):
+    """After a POST kickoff the list contains the job with the documented fields."""
+    async with make_client(wired_app) as client:
+        kick = await client.post("/scenarios/generate", json={"contract": VALID_CONTRACT})
+        assert kick.status_code == 202
+        job_id = kick.json()["job_id"]
+
+        resp = await client.get("/scenarios/generate")
+    assert resp.status_code == 200
+    jobs = resp.json()
+    assert len(jobs) == 1
+    assert jobs[0]["job_id"] == job_id
+    assert jobs[0]["status"] in ("pending", "running")
+    assert jobs[0]["counts"] is None
+    assert jobs[0]["error"] is None
+    assert "created_at" in jobs[0]
+
+
+async def test_list_generation_jobs_ordering_newest_first(store, wired_app, monkeypatch):
+    """Jobs are returned newest-first (created_at DESC)."""
+    from datetime import UTC, datetime, timedelta
+
+    import api.db_ext as db_ext
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    tick: list[int] = [0]
+
+    def mock_now() -> datetime:
+        tick[0] += 1
+        return t0 + timedelta(seconds=tick[0])
+
+    monkeypatch.setattr(db_ext, "_now", mock_now)
+
+    api_store = ApiStore(store.engine)
+    for jid in ("job-alpha", "job-beta", "job-gamma"):
+        await api_store.create_generation_job(jid, {})
+
+    async with make_client(wired_app) as client:
+        resp = await client.get("/scenarios/generate")
+    assert resp.status_code == 200
+    ids = [j["job_id"] for j in resp.json()]
+    assert ids == ["job-gamma", "job-beta", "job-alpha"]
+
+
+async def test_list_generation_jobs_limit(store, wired_app, monkeypatch):
+    """The limit query param caps results; default is 20, max is 100."""
+    from datetime import UTC, datetime, timedelta
+
+    import api.db_ext as db_ext
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    tick: list[int] = [0]
+
+    def mock_now() -> datetime:
+        tick[0] += 1
+        return t0 + timedelta(seconds=tick[0])
+
+    monkeypatch.setattr(db_ext, "_now", mock_now)
+
+    api_store = ApiStore(store.engine)
+    for i in range(5):
+        await api_store.create_generation_job(f"job-{i}", {})
+
+    async with make_client(wired_app) as client:
+        # limit=2 returns only the 2 most-recent jobs
+        resp = await client.get("/scenarios/generate?limit=2")
+        assert resp.status_code == 200
+        jobs = resp.json()
+        assert len(jobs) == 2
+        assert jobs[0]["job_id"] == "job-4"
+        assert jobs[1]["job_id"] == "job-3"
+
+        # limit out of range → 422
+        too_big = await client.get("/scenarios/generate?limit=200")
+        assert too_big.status_code == 422
