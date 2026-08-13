@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 from eval_schemas import (
+    DEFAULT_LIVE_MODEL,
     DEFAULT_THRESHOLDS,
     AgentConfig,
+    LiveModelId,
     Run,
     Scenario,
     Trial,
@@ -71,6 +73,46 @@ def test_strict_models_forbid_extra_fields():
     data["surprise"] = 1
     with pytest.raises(ValidationError, match="surprise"):
         AgentConfig.model_validate(data)
+
+
+def test_agent_config_model_defaults_to_native_audio():
+    """Old payloads without 'model' get the default; explicit value is preserved."""
+    # No model specified → default
+    cfg_default = AgentConfig(config_id="x", system_instruction="Hi.")
+    assert cfg_default.model == DEFAULT_LIVE_MODEL
+    assert cfg_default.model == "gemini-live-2.5-flash-native-audio"
+
+    # Explicit preview model accepted
+    cfg_preview = AgentConfig(
+        config_id="y",
+        system_instruction="Hi.",
+        model="gemini-3.5-flash-live-preview",
+    )
+    assert cfg_preview.model == "gemini-3.5-flash-live-preview"
+
+    # Fixture without model field still round-trips (default fills in)
+    data = _load("agent_config.json")
+    assert "model" not in data
+    parsed = AgentConfig.model_validate(data)
+    assert parsed.model == DEFAULT_LIVE_MODEL
+
+
+def test_agent_config_unknown_model_rejected():
+    """A model id that is not in LiveModelId must be rejected at parse time."""
+    with pytest.raises(ValidationError, match="model"):
+        AgentConfig.model_validate(
+            {"config_id": "z", "system_instruction": "Hi.", "model": "gemini-2-pro-turbo-max"}
+        )
+
+
+@pytest.mark.parametrize("model_id", [
+    "gemini-live-2.5-flash-native-audio",
+    "gemini-3.5-flash-live-preview",
+    "gemini-3.5-flash-lite-live-preview",
+])
+def test_agent_config_all_live_model_ids_accepted(model_id: str):
+    cfg = AgentConfig(config_id="x", system_instruction="Hi.", model=model_id)  # type: ignore[arg-type]
+    assert cfg.model == model_id
 
 
 def test_run_threshold_defaults():

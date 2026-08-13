@@ -8,6 +8,18 @@ from ._base import StrictModel
 
 VadSensitivity = Literal["LOW", "MEDIUM", "HIGH"]
 
+#: Exact model IDs the bench supports (Task 9 — live-model toggle).
+#: Adding IDs here is the only change needed to unlock a new model;
+#: the three are the only ones currently validated end-to-end.
+LiveModelId = Literal[
+    "gemini-live-2.5-flash-native-audio",
+    "gemini-3.5-flash-live-preview",
+    "gemini-3.5-flash-lite-live-preview",
+]
+
+#: The default model used when no model is specified (backward-compatible).
+DEFAULT_LIVE_MODEL: LiveModelId = "gemini-live-2.5-flash-native-audio"
+
 
 class VadSettings(StrictModel):
     """Voice-activity-detection settings passed to Live connect."""
@@ -33,6 +45,7 @@ class AgentConfig(StrictModel):
     system_instruction: str
     voice: str = "Kore"
     language: str = "en-US"
+    model: LiveModelId = DEFAULT_LIVE_MODEL
     vad: VadSettings = Field(default_factory=VadSettings)
     affective: bool = False
     proactivity: bool = False

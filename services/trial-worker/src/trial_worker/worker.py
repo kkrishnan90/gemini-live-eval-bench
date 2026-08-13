@@ -65,7 +65,7 @@ from eval_mocks import MockTool, MockToolExecutor, ScenarioDB, completion_report
 from eval_schemas import AgentConfig, BargeInSpec, Persona, PerturbationSpec, Scenario
 
 from .audit import AuditLog
-from .config_builder import MODEL_ID, build_live_config
+from .config_builder import build_live_config
 from .session import AgentLeg, LegCallbacks
 from .simulator import DEFAULT_BRAIN_MODEL, SimulatorBrain, TurnPolicy, TurnTrigger
 from .simulator.policy import AGENT_SILENCE_TIMEOUT_MS_DEFAULT
@@ -359,7 +359,7 @@ class TrialWorker:
             on_tool_call_cancellation=executor.cancel,
             on_output_transcription=lambda text, _finished: transcript_parts.append(text),
         )
-        leg = AgentLeg(MODEL_ID, build_live_config(spec.agent_config), clock, audit, tap, callbacks)
+        leg = AgentLeg(spec.agent_config.model, build_live_config(spec.agent_config), clock, audit, tap, callbacks)
 
         # 5. Simulator: brain + voice + mic + turn policy.
         brain = SimulatorBrain(genai_client, spec.scenario, persona, model_id=spec.brain_model_id)

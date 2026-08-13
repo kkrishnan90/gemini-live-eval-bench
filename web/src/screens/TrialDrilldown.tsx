@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
-import { useTrial, useTrialArtifacts } from '../api/hooks'
+import { useAgentConfigs, useTrial, useTrialArtifacts } from '../api/hooks'
 import {
   type UserAlignmentTier,
   type WavSlice,
@@ -200,6 +200,15 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
   // API mode: trial row + artifact links; fixture mode: static /artifacts paths.
   const trial = useTrial(fixtureMode ? undefined : trialId)
   const artifactLinks = useTrialArtifacts(fixtureMode ? undefined : trialId)
+  const agentConfigs = useAgentConfigs()
+
+  /** Resolved model for the trial's agent config (shown as a badge in the header). */
+  const trialModel = useMemo(() => {
+    const configId = trial.data?.agent_config_id
+    if (!configId || !agentConfigs.data) return null
+    const envelope = agentConfigs.data.find((e) => e.config.config_id === configId)
+    return envelope?.config.model ?? null
+  }, [trial.data, agentConfigs.data])
 
   const bundle: ResolvedBundle | null = useMemo(() => {
     if (fixtureMode) return fixtureBundle(trialId)
@@ -431,6 +440,15 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
         <p className="eyebrow">Step 6 · Why it broke {fixtureMode && '· fixture demo mode'}</p>
         <h1 className="page-title">
           Trial drill-down <span className="mono muted">{trialId}</span>
+          {trialModel && (
+            <span
+              className="badge mono"
+              style={{ marginLeft: 12, fontSize: '0.65em', verticalAlign: 'middle' }}
+              aria-label={`model: ${trialModel}`}
+            >
+              {trialModel}
+            </span>
+          )}
         </h1>
         <p className="page-lede">
           Both channels of the call on one clock: what the caller said (top) and what they actually

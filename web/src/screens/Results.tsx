@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { apiGet, apiSend } from '../api/client'
-import { useDeltas, useResults, useTrial } from '../api/hooks'
+import { useAgentConfigs, useDeltas, useResults, useTrial } from '../api/hooks'
 import type { CellResult, PassRatesOut, TrialDetail } from '../api/types'
 import { DeltaHeatmap } from '../components/DeltaHeatmap'
 import { PassRateTable } from '../components/PassRateTable'
@@ -389,7 +389,17 @@ export function ResultsScreen() {
   const { runId } = useParams()
   const results = useResults(runId)
   const deltas = useDeltas(runId)
+  const agentConfigs = useAgentConfigs()
   const dark = useIsDark()
+
+  /** Map from config_id → model for the model badge. */
+  const configModelMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const envelope of agentConfigs.data ?? []) {
+      if (envelope.config.model) map.set(envelope.config.config_id, envelope.config.model)
+    }
+    return map
+  }, [agentConfigs.data])
   const [dim, setDim] = useState<'eva_a' | 'eva_x' | 'eva_s'>('eva_a')
   const [drillCell, setDrillCell] = useState<{ config: string; condition: string } | null>(null)
   const drillHeadingRef = useRef<HTMLParagraphElement | null>(null)
@@ -511,6 +521,15 @@ export function ResultsScreen() {
                 >
                   Trial report — {drillCell.config}, {drillCell.condition} ({drillRecords.length}{' '}
                   trial{drillRecords.length === 1 ? '' : 's'})
+                  {configModelMap.has(drillCell.config) && (
+                    <span
+                      className="badge mono"
+                      style={{ marginLeft: 8, fontSize: '0.75em' }}
+                      aria-label={`model: ${configModelMap.get(drillCell.config)}`}
+                    >
+                      {configModelMap.get(drillCell.config)}
+                    </span>
+                  )}
                 </p>
                 <button type="button" className="btn" onClick={() => setDrillCell(null)}>
                   Close

@@ -18,7 +18,18 @@ from __future__ import annotations
 from eval_schemas import AgentConfig, ToolDef
 from google.genai import types
 
-MODEL_ID = "gemini-live-2.5-flash-native-audio"
+#: Default model ID (gemini-live-2.5-flash-native-audio); exported for
+#: backward-compatible imports.  New code should read agent_config.model.
+DEFAULT_MODEL_ID = "gemini-live-2.5-flash-native-audio"
+
+#: Deprecated alias kept for any callers that imported MODEL_ID directly.
+#: Will be removed in a future cleanup; use DEFAULT_MODEL_ID instead.
+MODEL_ID = DEFAULT_MODEL_ID
+
+#: The only model for which we hard-assert that thinking/translation are absent.
+#: Preview models are passed through unvalidated; the first live trial validates
+#: them — the Live API will reject the config if they are unsupported.
+_STRICT_GUARDRAIL_MODEL = DEFAULT_MODEL_ID
 
 _FORBIDDEN_FIELDS = ("thinking_config", "translation_config")
 
@@ -108,11 +119,16 @@ def build_live_config(agent_config: AgentConfig) -> types.LiveConnectConfig:
 
     # Defensive: no construction path above sets these today, but a future
     # field smuggled through (e.g. a passthrough kwargs dict) must fail loudly.
-    for field in _FORBIDDEN_FIELDS:
-        if getattr(config, field, None) is not None:
-            msg = (
-                f"{field} must never be set: thinking is unsupported by {MODEL_ID} "
-                "and translation_config is rejected on Vertex"
-            )
-            raise ValueError(msg)
+    # Only hard-assert for the 2.5 native-audio model; preview models are passed
+    # through unvalidated — the Live API rejects them on first connect if they
+    # turn out to be unsupported (no bench-side false positives for new models).
+    model_id = agent_config.model
+    if model_id == _STRICT_GUARDRAIL_MODEL:
+        for field in _FORBIDDEN_FIELDS:
+            if getattr(config, field, None) is not None:
+                msg = (
+                    f"{field} must never be set: thinking is unsupported by {model_id} "
+                    "and translation_config is rejected on Vertex"
+                )
+                raise ValueError(msg)
     return config

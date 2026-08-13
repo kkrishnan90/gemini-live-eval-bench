@@ -786,3 +786,56 @@ async def test_bytes_path_barge_in_unchanged(tmp_path: Path) -> None:
     if interrupts:
         # Onset must come before interrupted even on the fast path.
         assert starts[0]["timestamp_ms"] <= interrupts[0]["timestamp_ms"]
+
+
+# ------------------------------------------------------------------- model toggle (Task 9)
+
+
+@pytest.mark.parametrize("model_id", [
+    "gemini-live-2.5-flash-native-audio",
+    "gemini-3.5-flash-live-preview",
+    "gemini-3.5-flash-lite-live-preview",
+])
+async def test_agent_leg_receives_configured_model(tmp_path: Path, model_id: str) -> None:
+    """The Live connect must be called with spec.agent_config.model, not a
+    hardcoded constant (Task 9).  FakeLiveClient.connects records the model
+    passed to each connect() call so we can assert it without a live session."""
+    clock = VirtualClock()
+    brain = FakeBrainClient([brain_response(end_call_reason="goal_resolved")])
+    # Single-turn session: setup complete + end call
+    turn1 = [
+        FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-m")),
+        audio_msg(sine_pcm(200.0, SAMPLE_RATE_AGENT)),
+        output_transcription_msg("Hello!", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    live_client = FakeLiveClient(sessions=[FakeLiveSession(turns=[turn1])])
+    spec = make_spec(
+        tmp_path,
+        trial_id=f"trial-model-{model_id[:8]}",
+        agent_config=AgentConfig(
+            config_id="cfg-model-test",
+            system_instruction="You are a helpful agent.",
+            model=model_id,  # type: ignore[arg-type]
+        ),
+    )
+    spec.artifacts_dir = tmp_path / spec.trial_id
+    await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    # The first (and only) connect() must carry the configured model id.
+    assert live_client.connects, "expected at least one Live connect() call"
+    assert live_client.connects[0]["model"] == model_id, (
+        f"expected model {model_id!r}, got {live_client.connects[0]['model']!r}"
+    )

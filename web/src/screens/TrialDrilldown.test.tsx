@@ -906,3 +906,99 @@ describe('TrialDrilldown — v2 bundle originMs wired through to Transport (Task
     expect(originSource, 'mix source must start at t0+5s (originMs delay) with wav offset 0').toBeDefined()
   })
 })
+
+// ---------------------------------------------------------------------------
+// TrialDrilldown — model badge (Task 9)
+// ---------------------------------------------------------------------------
+
+describe('TrialDrilldown — model badge (Task 9)', () => {
+  it('shows the config model as a badge in the page header when agent-configs endpoint provides it', async () => {
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        state: 'running',
+        currentTime: 0,
+        createBufferSource: vi.fn(() => ({
+          buffer: null,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        createConstantSource: vi.fn(() => ({
+          offset: { value: 0 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        destination: {},
+        resume: vi.fn().mockResolvedValue(undefined),
+        decodeAudioData: vi.fn().mockRejectedValue(new Error('no audio')),
+        close: vi.fn().mockResolvedValue(undefined),
+      })),
+    )
+
+    const TRIAL_ID = 'trial-model-badge'
+    const CONFIG_ID = 'cfg-badge'
+    const MODEL_ID = 'gemini-3.5-flash-lite-live-preview'
+
+    legacyServer.use(
+      http.get(`/api/trials/${TRIAL_ID}`, () =>
+        HttpResponse.json({
+          trial_id: TRIAL_ID,
+          run_id: 'r-badge',
+          scenario_id: 's-badge',
+          agent_config_id: CONFIG_ID,
+          perturbation_id: null,
+          condition: 'clean',
+          trial_index: 0,
+          state: 'scored',
+          rerun_count: 0,
+          end_reason: 'goal_resolved',
+          resumed: false,
+          artifacts: null,
+          usage: null,
+          gate: null,
+          scores: null,
+          updated_at: '2026-08-13T00:00:00Z',
+        }),
+      ),
+      http.get('/api/agent-configs', () =>
+        HttpResponse.json([
+          {
+            config: {
+              config_id: CONFIG_ID,
+              system_instruction: 'Hi.',
+              voice: 'Kore',
+              language: 'en-US',
+              model: MODEL_ID,
+              tools: [],
+            },
+            updated_at: '2026-08-13T00:00:00Z',
+          },
+        ]),
+      ),
+      http.get(`/api/trials/${TRIAL_ID}/artifacts`, () =>
+        HttpResponse.json({ trial_id: TRIAL_ID, signing: 'none-local', links: {} }),
+      ),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/trials/${TRIAL_ID}`]}>
+          <Routes>
+            <Route path="/trials/:trialId" element={<TrialDrilldown />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // The badge appears in the page title with an aria-label.
+    expect(await screen.findByLabelText(`model: ${MODEL_ID}`)).toBeInTheDocument()
+    expect(screen.getByLabelText(`model: ${MODEL_ID}`)).toHaveTextContent(MODEL_ID)
+
+    vi.unstubAllGlobals()
+  })
+})

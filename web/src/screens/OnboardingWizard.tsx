@@ -6,8 +6,10 @@ import type {
   GenerationCounts,
   GenerationJobState,
   InputContract,
+  LiveModelId,
   ToolDef,
 } from '../api/types'
+import { DEFAULT_LIVE_MODEL, LIVE_MODEL_IDS } from '../api/types'
 import { lintToolNames, type LintFinding } from '../lib/lint'
 import {
   ZOMATO_RECOMMENDED_COUNTS,
@@ -42,7 +44,7 @@ export interface WizardState {
   overview: string
   resolutionDefinition: string
   policies: string
-  configs: { config_id: string; system_instruction: string; voice: string; language: string }[]
+  configs: { config_id: string; system_instruction: string; voice: string; language: string; model: LiveModelId }[]
   tools: { name: string; description: string; parametersJson: string }[]
   entityTypes: EntityTypeDef[]
   thresholds: Record<string, number>
@@ -72,7 +74,7 @@ const initialState: WizardState = {
   overview: '',
   resolutionDefinition: '',
   policies: '',
-  configs: [{ config_id: 'baseline-v1', system_instruction: '', voice: 'Kore', language: 'en-US' }],
+  configs: [{ config_id: 'baseline-v1', system_instruction: '', voice: 'Kore', language: 'en-US', model: DEFAULT_LIVE_MODEL }],
   tools: [
     { name: '', description: '', parametersJson: '{\n  "type": "object",\n  "properties": {}\n}' },
   ],
@@ -95,6 +97,7 @@ export function sampleWizardState(): WizardState {
       system_instruction: c.system_instruction,
       voice: c.voice,
       language: c.language,
+      model: c.model ?? DEFAULT_LIVE_MODEL,
     })),
     tools: (agent_configs[0]?.tools ?? []).map((t) => ({
       name: t.name,
@@ -118,6 +121,7 @@ export function sampleInsuranceWizardState(): WizardState {
       system_instruction: c.system_instruction,
       voice: c.voice,
       language: c.language,
+      model: c.model ?? DEFAULT_LIVE_MODEL,
     })),
     tools: (agent_configs[0]?.tools ?? []).map((t) => ({
       name: t.name,
@@ -217,6 +221,7 @@ export function buildContract(s: WizardState): InputContract {
     system_instruction: c.system_instruction,
     voice: c.voice,
     language: c.language,
+    model: c.model,
     tools,
   }))
   return {
@@ -543,6 +548,25 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                       }}
                     />
                   </label>
+                  <label className="field">
+                    <span>Live model</span>
+                    <select
+                      aria-label={`Live model for config ${i + 1}`}
+                      value={c.model}
+                      onChange={(e) => {
+                        const configs = state.configs.map((x, j) =>
+                          j === i ? { ...x, model: e.target.value as LiveModelId } : x,
+                        )
+                        patch({ configs })
+                      }}
+                    >
+                      {LIVE_MODEL_IDS.map((id) => (
+                        <option key={id} value={id}>
+                          {id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   {state.configs.length > 1 && (
                     <button
                       type="button"
@@ -582,6 +606,7 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                         system_instruction: '',
                         voice: 'Kore',
                         language: 'en-US',
+                        model: DEFAULT_LIVE_MODEL,
                       },
                     ],
                   })

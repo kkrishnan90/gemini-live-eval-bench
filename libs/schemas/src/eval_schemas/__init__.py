@@ -2,7 +2,9 @@
 
 from .agent_config import (
     AgentConfig,
+    DEFAULT_LIVE_MODEL,
     EntityTypeDef,
+    LiveModelId,
     ToolDef,
     UseCase,
     UseCaseSpec,
@@ -39,9 +41,11 @@ from .trial import (
 )
 
 __all__ = [
+    "DEFAULT_LIVE_MODEL",
     "DEFAULT_THRESHOLDS",
     "Aggregate",
     "AgentConfig",
+    "LiveModelId",
     "AuditEvent",
     "AuditEventType",
     "BargeInSpec",

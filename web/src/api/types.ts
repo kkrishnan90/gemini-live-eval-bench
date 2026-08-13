@@ -227,11 +227,28 @@ export interface VadSettings {
   end_sensitivity: 'LOW' | 'MEDIUM' | 'HIGH'
 }
 
+/** Exact model IDs the bench supports (Task 9 — live-model toggle).
+ *  Must stay in sync with eval_schemas.agent_config.LiveModelId. */
+export type LiveModelId =
+  | 'gemini-live-2.5-flash-native-audio'
+  | 'gemini-3.5-flash-live-preview'
+  | 'gemini-3.5-flash-lite-live-preview'
+
+export const DEFAULT_LIVE_MODEL: LiveModelId = 'gemini-live-2.5-flash-native-audio'
+
+export const LIVE_MODEL_IDS: LiveModelId[] = [
+  'gemini-live-2.5-flash-native-audio',
+  'gemini-3.5-flash-live-preview',
+  'gemini-3.5-flash-lite-live-preview',
+]
+
 export interface AgentConfig {
   config_id: string
   system_instruction: string
   voice: string
   language: string
+  /** Live model to use for this config arm. Default: gemini-live-2.5-flash-native-audio. */
+  model?: LiveModelId
   tools: ToolDef[]
 }
 

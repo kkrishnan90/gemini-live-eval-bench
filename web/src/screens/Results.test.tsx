@@ -260,3 +260,32 @@ describe('trialInCell — trial ids link numbers to their trials (10.8)', () => 
     expect(trialInCell(id, 'abstracted-v2', 'clean')).toBe(false)
   })
 })
+
+describe('<ResultsScreen /> — model badge (Task 9)', () => {
+  it('shows a model badge in the drill panel when agent-configs endpoint returns a model', async () => {
+    const user = userEvent.setup()
+    // Serve the agent-configs listing with an explicit model for baseline-v1
+    server.use(
+      http.get('/api/agent-configs', () =>
+        HttpResponse.json([
+          {
+            config: {
+              config_id: 'baseline-v1',
+              system_instruction: 'Hi.',
+              voice: 'Kore',
+              language: 'en-US',
+              model: 'gemini-3.5-flash-live-preview',
+              tools: [],
+            },
+            updated_at: '2026-07-14T00:00:00Z',
+          },
+        ]),
+      ),
+    )
+    renderResults()
+    await user.click(await screen.findByRole('button', { name: 'View trial report →' }))
+    const panel = await screen.findByLabelText('Trial report')
+    // The badge should appear with aria-label so assistive tech reads it
+    expect(within(panel).getByLabelText('model: gemini-3.5-flash-live-preview')).toBeInTheDocument()
+  })
+})

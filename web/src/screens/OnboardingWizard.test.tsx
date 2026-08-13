@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { GenerationJobStatus } from '../api/types'
+import { LIVE_MODEL_IDS, DEFAULT_LIVE_MODEL } from '../api/types'
 import {
   buildContract,
   OnboardingWizard,
@@ -23,6 +24,7 @@ const base: WizardState = {
       system_instruction: 'You are a Zomato rider-support agent.',
       voice: 'Kore',
       language: 'en-US',
+      model: DEFAULT_LIVE_MODEL,
     },
   ],
   tools: [
@@ -254,6 +256,45 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
     // §4 names were chosen to satisfy the lint mirror: nothing blocks, no warnings
     expect(panel).not.toHaveTextContent('WARN')
     expect(panel).toHaveTextContent('No findings')
+  })
+})
+
+describe('<OnboardingWizard /> — live-model toggle (Task 9)', () => {
+  it('renders a model selector with exactly three options for each config', async () => {
+    const user = userEvent.setup()
+    render(<OnboardingWizard />)
+    await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
+    const selector = screen.getByLabelText('Live model for config 1')
+    const options = Array.from(selector.querySelectorAll('option'))
+    expect(options).toHaveLength(3)
+    expect(options.map((o) => o.value)).toEqual(LIVE_MODEL_IDS)
+    // Default is the native-audio model
+    expect(selector).toHaveValue(DEFAULT_LIVE_MODEL)
+  })
+
+  it('selected model lands in the contract payload', async () => {
+    const user = userEvent.setup()
+    render(<OnboardingWizard />)
+    await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
+    const selector = screen.getByLabelText('Live model for config 1')
+    await user.selectOptions(selector, 'gemini-3.5-flash-live-preview')
+    // Navigate to contract step to read the JSON
+    await user.click(screen.getByRole('button', { name: /6 · Contract/ }))
+    const contract = JSON.parse(
+      screen.getByLabelText('Input contract JSON').textContent ?? '{}',
+    ) as { agent_configs: { model?: string }[] }
+    expect(contract.agent_configs[0]?.model).toBe('gemini-3.5-flash-live-preview')
+  })
+
+  it('buildContract includes model for every config', () => {
+    const contract = buildContract(base)
+    expect(contract.agent_configs[0]?.model).toBe(DEFAULT_LIVE_MODEL)
+
+    const preview = buildContract({
+      ...base,
+      configs: [{ ...base.configs[0]!, model: 'gemini-3.5-flash-lite-live-preview' }],
+    })
+    expect(preview.agent_configs[0]?.model).toBe('gemini-3.5-flash-lite-live-preview')
   })
 })
 

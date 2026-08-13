@@ -90,6 +90,45 @@ async def test_create_run_with_inline_configs_upserts_and_launches(client, launc
     assert [e["config"]["config_id"] for e in listing] == ["cfgA", "cfgB"]
 
 
+async def test_agent_config_model_field_roundtrip(client):
+    """AgentConfig.model survives PUT → GET round-trip for all three Live model IDs."""
+    for model_id in (
+        "gemini-live-2.5-flash-native-audio",
+        "gemini-3.5-flash-live-preview",
+        "gemini-3.5-flash-lite-live-preview",
+    ):
+        config_id = f"cfg-model-{model_id[:8]}"
+        cfg = AgentConfig(
+            config_id=config_id,
+            system_instruction="You are a helpful voice agent.",
+            voice="Kore",
+            language="en-US",
+            model=model_id,  # type: ignore[arg-type]
+        )
+        resp = await client.put(f"/agent-configs/{config_id}", json=cfg.model_dump(mode="json"))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["config"]["model"] == model_id
+
+        got = await client.get(f"/agent-configs/{config_id}")
+        assert got.status_code == 200
+        assert got.json()["config"]["model"] == model_id
+
+
+async def test_agent_config_model_defaults_on_roundtrip(client):
+    """A config stored without explicit model reads back the default."""
+    # Omit 'model' from the JSON payload — server default fills it in.
+    payload = {
+        "config_id": "cfg-no-model",
+        "system_instruction": "Hi.",
+        "voice": "Kore",
+        "language": "en-US",
+        "tools": [],
+    }
+    resp = await client.put("/agent-configs/cfg-no-model", json=payload)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["config"]["model"] == "gemini-live-2.5-flash-native-audio"
+
+
 async def test_create_run_wrapper_without_configs_or_launch(client, launched_msgs, stored_configs):
     run = sample_api_run().model_copy(update={"run_id": "run-wrapper-plain"})
     resp = await client.post("/runs", json={"run": run.model_dump(mode="json")})
