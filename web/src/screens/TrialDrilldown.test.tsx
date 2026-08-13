@@ -760,6 +760,42 @@ describe('Transport — originMs offset correction (Task 6)', () => {
     expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 4.0)
     transport.dispose()
   })
+
+  it('whole-buffer dual-lane: play(7000) with originMs=5000 → both sources start(t0, 2.0)', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    // No mixBuffer, no slices → both lanes use the whole-buffer fallback path.
+    const userBuffer = fakeBuffer(10)
+    const agentBuffer = fakeBuffer(10)
+    const transport = new Transport(userBuffer, agentBuffer, 15_000, { originMs: 5000 })
+    transport.play(7000)
+
+    // Both user and agent sources created (no mix, no slices).
+    expect(createdSources).toHaveLength(2)
+    const t0 = 0 + 0.05
+    // wavOffset = (7000 - 5000) / 1000 = 2.0 s; startDelay = 0
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0, 2.0)
+    expect(createdSources[1]!.start).toHaveBeenCalledWith(t0, 2.0)
+    transport.dispose()
+  })
+
+  it('whole-buffer dual-lane: play(3000) with originMs=5000 → both sources start(t0+2.0, 0)', () => {
+    const { ctx, createdSources } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const userBuffer = fakeBuffer(10)
+    const agentBuffer = fakeBuffer(10)
+    const transport = new Transport(userBuffer, agentBuffer, 15_000, { originMs: 5000 })
+    transport.play(3000)
+
+    // Bus time 3000 < originMs 5000 → audio not yet started; delay by 2 s, offset 0.
+    expect(createdSources).toHaveLength(2)
+    const t0 = 0 + 0.05
+    expect(createdSources[0]!.start).toHaveBeenCalledWith(t0 + 2.0, 0)
+    expect(createdSources[1]!.start).toHaveBeenCalledWith(t0 + 2.0, 0)
+    transport.dispose()
+  })
 })
 
 // ---------------------------------------------------------------------------

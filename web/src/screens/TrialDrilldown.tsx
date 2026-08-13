@@ -284,7 +284,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
       const origin = model.timelineOriginMs ?? 0
       return {
         userSlices: buffers.user
-          ? [{ busStartMs: origin, wavStartMs: 0, durationMs: model.durationMs - origin }]
+          ? [{ busStartMs: origin, wavStartMs: 0, durationMs: Math.max(0, model.durationMs - origin) }]
           : [],
         userTier: undefined,
       }
