@@ -31,6 +31,7 @@ export interface ResolvedBundle {
   auditLog: string | null
   manifest: string | null
   completion: string | null
+  trialResult: string | null
   finalDb: string | null
 }
 
@@ -42,6 +43,7 @@ const KEYS: Record<keyof ResolvedBundle, string[]> = {
   auditLog: ['audit_log'],
   manifest: ['manifest'],
   completion: ['completion'],
+  trialResult: ['trial_result'],
   finalDb: ['final_db'],
 }
 
@@ -65,6 +67,7 @@ export function fixtureBundle(name: string): ResolvedBundle {
     auditLog: `${base}/audit_log.jsonl`,
     manifest: `${base}/manifest.json`,
     completion: `${base}/completion.json`,
+    trialResult: `${base}/trial_result.json`,
     finalDb: `${base}/final_db.json`,
   }
 }

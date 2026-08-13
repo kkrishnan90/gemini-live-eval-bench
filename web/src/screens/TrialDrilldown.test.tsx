@@ -229,3 +229,119 @@ describe('TrialDrilldown — legacy recording badge (Task 7)', () => {
     expect(await screen.findByText(/legacy recording/i)).toBeInTheDocument()
   })
 })
+
+// ---------------------------------------------------------------------------
+// TrialDrilldown — end-reason chip via direct trial_result link (regression)
+// ---------------------------------------------------------------------------
+
+/** Pins the bug where completion.json's ?alt=media URL broke the $-anchored
+ *  regex in loadTrialBundle, causing trial_result to be silently parsed as
+ *  CompletionReport and end_reason to appear undefined in the chip. */
+describe('TrialDrilldown — end-reason chip via direct trial_result link (regression)', () => {
+  it('renders "end: goal_resolved" when completion URL carries ?alt=media query string', async () => {
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        state: 'running',
+        currentTime: 0,
+        createBufferSource: vi.fn(() => ({
+          buffer: null,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        createConstantSource: vi.fn(() => ({
+          offset: { value: 0 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        destination: {},
+        resume: vi.fn().mockResolvedValue(undefined),
+        decodeAudioData: vi.fn().mockRejectedValue(new Error('no audio in test env')),
+        close: vi.fn().mockResolvedValue(undefined),
+      })),
+    )
+
+    const TRIAL_ID = 'test-end-reason'
+    const GCS = 'http://fake-gcs/bucket'
+
+    const v2Manifest = {
+      format_version: 2,
+      channels: {
+        user: { filename: 'user.wav', sample_rate: 16000, duration_ms: 2000, markers: [] },
+        agent: { filename: 'agent.wav', sample_rate: 24000, duration_ms: 2000, markers: [] },
+      },
+      events: { filename: 'bus_events.jsonl', count: 0 },
+      bus_time_ms_at_close: 2000,
+    }
+
+    // Inject handlers for this test only; afterEach resets them.
+    legacyServer.use(
+      // API trial row
+      http.get(`/api/trials/${TRIAL_ID}`, () =>
+        HttpResponse.json({
+          trial_id: TRIAL_ID,
+          run_id: 'r1',
+          scenario_id: 's1',
+          agent_config_id: 'a1',
+          perturbation_id: null,
+          condition: 'clean',
+          trial_index: 0,
+          state: 'done',
+          rerun_count: 0,
+          end_reason: 'goal_resolved',
+          resumed: false,
+          artifacts: null,
+          usage: null,
+          gate: null,
+          scores: null,
+          updated_at: '2026-08-13T00:00:00Z',
+        }),
+      ),
+      // Artifact links: completion carries ?alt=media (fake-gcs style);
+      // trial_result is its own separate link — the fix under test.
+      http.get(`/api/trials/${TRIAL_ID}/artifacts`, () =>
+        HttpResponse.json({
+          trial_id: TRIAL_ID,
+          signing: 'fake-gcs',
+          links: {
+            manifest: `${GCS}/manifest.json`,
+            completion: `${GCS}/completion.json?alt=media`,
+            trial_result: `${GCS}/trial_result.json`,
+          },
+        }),
+      ),
+      // Artifact data
+      http.get(`${GCS}/manifest.json`, () => HttpResponse.json(v2Manifest)),
+      // MSW matches path; query string (?alt=media) is not part of the pattern.
+      http.get(`${GCS}/completion.json`, () =>
+        HttpResponse.json({ score: 1, hash_actual: 'a', hash_expected: 'a', diffs: [] }),
+      ),
+      http.get(`${GCS}/trial_result.json`, () =>
+        HttpResponse.json({
+          trial_id: TRIAL_ID,
+          end_reason: 'goal_resolved',
+          task_completion: 1,
+        }),
+      ),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/trials/${TRIAL_ID}`]}>
+          <Routes>
+            <Route path="/trials/:trialId" element={<TrialDrilldown />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // The chip text "end: goal_resolved" spans two DOM nodes; findByText on the
+    // inner mono span pins that end_reason is populated (not undefined).
+    expect(await screen.findByText('goal_resolved')).toBeInTheDocument()
+  })
+})

@@ -45,16 +45,28 @@ describe('artifact link resolution (10.8)', () => {
     expect(bundle.completion).toBe('/artifacts/live-trial-5/completion.json')
   })
 
+  it('resolves a trial_result link from the API into bundle.trialResult', () => {
+    const bundle = resolveBundle({
+      manifest: 'artifacts/t5/manifest.json',
+      completion: 'http://fake-gcs/bucket/completion.json?alt=media',
+      trial_result: 'http://fake-gcs/bucket/trial_result.json',
+    })
+    expect(bundle.completion).toBe('http://fake-gcs/bucket/completion.json?alt=media')
+    expect(bundle.trialResult).toBe('http://fake-gcs/bucket/trial_result.json')
+  })
+
   it('missing links resolve to null, not broken URLs', () => {
     const bundle = resolveBundle({ user_wav: 'artifacts/t/user.wav' })
     expect(bundle.userWav).toBe('/artifacts/t/user.wav')
     expect(bundle.agentWav).toBeNull()
     expect(bundle.manifest).toBeNull()
+    expect(bundle.trialResult).toBeNull()
   })
 
   it('fixture mode builds the whole bundle from a name', () => {
     const bundle = fixtureBundle('live-pert-combined')
     expect(bundle.userWav).toBe('/artifacts/live-pert-combined/user.wav')
     expect(bundle.busEvents).toBe('/artifacts/live-pert-combined/bus_events.jsonl')
+    expect(bundle.trialResult).toBe('/artifacts/live-pert-combined/trial_result.json')
   })
 })

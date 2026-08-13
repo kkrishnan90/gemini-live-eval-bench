@@ -53,17 +53,21 @@ async function fetchJsonl(url: string | null): Promise<BusEvent[]> {
 }
 
 export async function loadTrialBundle(bundle: ResolvedBundle): Promise<TrialBundleData> {
+  // Prefer the direct trial_result link from the artifact resolver; fall back to
+  // the URL-derivation only for fixture bundles built before the trialResult key
+  // was added (API-mode URLs carry query strings that break the $-anchored regex).
+  const trialResultUrl: string | null =
+    bundle.trialResult ??
+    (bundle.completion
+      ? bundle.completion.replace(/completion\.json$/, 'trial_result.json')
+      : null)
+
   const [manifest, busEvents, auditEvents, completion, trialResult] = await Promise.all([
     fetchJson<TrialManifest>(bundle.manifest),
     fetchJsonl(bundle.busEvents),
     fetchJsonl(bundle.auditLog),
     fetchJson<CompletionReport>(bundle.completion),
-    // trial_result.json sits next to completion.json in every bundle
-    fetchJson<TrialResultFile>(
-      bundle.completion
-        ? bundle.completion.replace(/completion\.json$/, 'trial_result.json')
-        : null,
-    ),
+    fetchJson<TrialResultFile>(trialResultUrl),
   ])
   return { manifest, busEvents, auditEvents, completion, trialResult }
 }
