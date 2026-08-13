@@ -553,7 +553,7 @@ describe('buildTimeline — formatVersion and timelineOriginMs', () => {
     expect(m.timelineOriginMs).toBe(5000)
   })
 
-  it('sets formatVersion=null and timelineOriginMs=0 for a legacy manifest without format_version', () => {
+  it('sets formatVersion=null and timelineOriginMs=null for a legacy manifest without format_version', () => {
     const m = buildTimeline(
       {
         channels: baseChannels,
@@ -564,20 +564,21 @@ describe('buildTimeline — formatVersion and timelineOriginMs', () => {
       [],
     )
     expect(m.formatVersion).toBeNull()
-    expect(m.timelineOriginMs).toBe(0)
+    expect(m.timelineOriginMs).toBeNull()
   })
 
-  it('sets formatVersion=null and timelineOriginMs=0 when manifest is null', () => {
+  it('sets formatVersion=null and timelineOriginMs=null when manifest is null', () => {
     const m = buildTimeline(null, [], [])
     expect(m.formatVersion).toBeNull()
-    expect(m.timelineOriginMs).toBe(0)
+    expect(m.timelineOriginMs).toBeNull()
   })
 
   it('does not affect any field on the live-trial-5 fixture (format_version absent)', () => {
     // Existing fixture has no format_version — legacy semantics must hold.
     const m = buildTimeline(manifest, busEvents, auditToolEvents)
     expect(m.formatVersion).toBeNull()
-    expect(m.timelineOriginMs).toBe(0)
+    // No timeline_origin_ms in the fixture manifest → null (not 0).
+    expect(m.timelineOriginMs).toBeNull()
     // userAlignment is undefined until Task 5 populates it.
     expect(m.userAlignment).toBeUndefined()
   })

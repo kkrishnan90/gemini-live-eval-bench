@@ -8,8 +8,9 @@ const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
 
 /** Suffix label for the user lane — version-aware, extensible by Task 5.
- *  Reads `formatVersion` first; `userAlignment` overrides for re-anchored
- *  legacy bundles once Task 5 populates the field. */
+ *  Returns immediately for formatVersion===2; falls through to userAlignment
+ *  when formatVersion is not 2 (legacy bundles where Task 5 may have
+ *  re-anchored the user-WAV from the event log). */
 function userLaneSuffix(model: TimelineModel): string {
   if (model.formatVersion === 2) return 'aligned to bus time'
   if (
