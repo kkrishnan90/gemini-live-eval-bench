@@ -411,8 +411,14 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
                 </span>
               )}
               {trial.data?.resumed && <span className="badge">resumed session</span>}
-              {data.data?.manifest && data.data.manifest.format_version !== 2 && (
-                <span className="legacy-note">Legacy recording — replay timing may be approximate</span>
+              {model.formatVersion !== 2 && (
+                <span className="legacy-note">
+                  {model.userAlignment === 'origin' ||
+                  model.userAlignment === 'concat' ||
+                  model.userAlignment === 'anchored'
+                    ? 'Legacy recording — timing reconstructed from event log'
+                    : 'Legacy recording — replay timing may be approximate'}
+                </span>
               )}
             </div>
             <WaveformTimeline

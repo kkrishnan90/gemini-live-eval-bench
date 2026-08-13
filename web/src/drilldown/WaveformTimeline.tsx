@@ -7,6 +7,29 @@ const LANE_H = 96
 const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
 
+/** Suffix label for the user lane — version-aware, extensible by Task 5.
+ *  Reads `formatVersion` first; `userAlignment` overrides for re-anchored
+ *  legacy bundles once Task 5 populates the field. */
+function userLaneSuffix(model: TimelineModel): string {
+  if (model.formatVersion === 2) return 'aligned to bus time'
+  if (
+    model.userAlignment === 'origin' ||
+    model.userAlignment === 'concat' ||
+    model.userAlignment === 'anchored'
+  )
+    return 're-anchored from event log'
+  return 'unaligned (legacy)'
+}
+
+/** Full text label for the agent lane — version-aware. */
+function agentLaneLabel(model: TimelineModel): string {
+  const suffix =
+    model.formatVersion === 2
+      ? 'as-played (hatched = generated but never heard)'
+      : 're-scheduled from event log (hatched = generated but never heard)'
+  return `▼ agent · 24 kHz · ${suffix}`
+}
+
 interface Props {
   model: TimelineModel
   userBuffer: AudioBuffer | null
@@ -224,7 +247,7 @@ export function WaveformTimeline({
     <div className="timeline-wrap" ref={wrapRef}>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
         <span className="lane-label" style={{ color: colors.user }}>
-          ▲ user · 16 kHz · aligned to bus time
+          ▲ user · 16 kHz · {userLaneSuffix(model)}
         </span>
         <span className="mono small muted">
           {hoverMs !== null ? fmtMs(hoverMs) : fmtMs(playheadMs)}
@@ -348,7 +371,7 @@ export function WaveformTimeline({
       </div>
       <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
         <span className="lane-label" style={{ color: colors.agent }}>
-          ▼ agent · 24 kHz · as-played (hatched = generated but never heard)
+          {agentLaneLabel(model)}
         </span>
         <span className="legend small">
           <span>

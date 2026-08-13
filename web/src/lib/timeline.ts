@@ -131,6 +131,15 @@ export interface TimelineModel {
   toolMarkers: ToolMarker[]
   simBrain: SimBrainSpan[]
   transcript: TranscriptEntry[]
+  /** Manifest schema version: 2 = center-weighted master + gap-filled user.wav.
+   *  null when the manifest is absent or pre-v2 (legacy bundle). */
+  formatVersion: number | null
+  /** Bus time of the first recorded user chunk (gap-filling recorders only).
+   *  0 when the manifest is absent or the channel does not carry the field. */
+  timelineOriginMs: number
+  /** How the user-wav audio is placed on the timeline (populated by Task 5).
+   *  undefined until a re-anchor pass runs. */
+  userAlignment?: 'origin' | 'concat' | 'anchored' | 'unaligned'
 }
 
 export function parseJsonl(text: string): BusEvent[] {
@@ -562,6 +571,8 @@ export function buildTimeline(
     toolMarkers: toolMarkers(audit),
     simBrain: simBrainSpans(bus),
     transcript: transcript(bus, audit, users, agents),
+    formatVersion: manifest?.format_version ?? null,
+    timelineOriginMs: manifest?.channels?.user?.timeline_origin_ms ?? 0,
   }
 }
 

@@ -187,33 +187,35 @@ afterEach(() => {
 })
 afterAll(() => legacyServer.close())
 
+/** Shared AudioContext stub (no audio decode, state=running). */
+function mockAudioContext() {
+  return vi.fn(() => ({
+    state: 'running',
+    currentTime: 0,
+    createBufferSource: vi.fn(() => ({
+      buffer: null,
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      onended: null,
+    })),
+    createConstantSource: vi.fn(() => ({
+      offset: { value: 0 },
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      onended: null,
+    })),
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    decodeAudioData: vi.fn().mockRejectedValue(new Error('no audio in test env')),
+    close: vi.fn().mockResolvedValue(undefined),
+  }))
+}
+
 describe('TrialDrilldown — legacy recording badge (Task 7)', () => {
   it('shows "Legacy recording" note when manifest.format_version is absent', async () => {
-    vi.stubGlobal(
-      'AudioContext',
-      vi.fn(() => ({
-        state: 'running',
-        currentTime: 0,
-        createBufferSource: vi.fn(() => ({
-          buffer: null,
-          connect: vi.fn(),
-          start: vi.fn(),
-          stop: vi.fn(),
-          onended: null,
-        })),
-        createConstantSource: vi.fn(() => ({
-          offset: { value: 0 },
-          connect: vi.fn(),
-          start: vi.fn(),
-          stop: vi.fn(),
-          onended: null,
-        })),
-        destination: {},
-        resume: vi.fn().mockResolvedValue(undefined),
-        decodeAudioData: vi.fn().mockRejectedValue(new Error('no audio in test env')),
-        close: vi.fn().mockResolvedValue(undefined),
-      })),
-    )
+    vi.stubGlobal('AudioContext', mockAudioContext())
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -227,6 +229,80 @@ describe('TrialDrilldown — legacy recording badge (Task 7)', () => {
     )
 
     expect(await screen.findByText(/legacy recording/i)).toBeInTheDocument()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TrialDrilldown — version-aware lane captions (Task 3)
+// ---------------------------------------------------------------------------
+
+const v2FixtureManifest = {
+  format_version: 2,
+  channels: {
+    user: {
+      filename: 'user.wav',
+      sample_rate: 16000,
+      duration_ms: 1000,
+      markers: [],
+      timeline_origin_ms: 0,
+    },
+    agent: { filename: 'agent.wav', sample_rate: 24000, duration_ms: 1000, markers: [] },
+  },
+  events: { filename: 'bus_events.jsonl', count: 0 },
+  bus_time_ms_at_close: 1000,
+}
+
+describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
+  it('shows "unaligned (legacy)" user-lane caption and the approximate-badge for legacy manifest', async () => {
+    vi.stubGlobal('AudioContext', mockAudioContext())
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-legacy']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // User lane shows unaligned (legacy) since formatVersion is null.
+    expect(await screen.findByText(/unaligned \(legacy\)/)).toBeInTheDocument()
+    // Badge text uses the "approximate" wording (userAlignment is undefined).
+    expect(screen.getByText(/replay timing may be approximate/i)).toBeInTheDocument()
+  })
+
+  it('shows "aligned to bus time" user-lane caption and no badge for v2 manifest', async () => {
+    vi.stubGlobal('AudioContext', mockAudioContext())
+
+    // Inject v2 fixture handlers.
+    legacyServer.use(
+      http.get('/artifacts/test-v2/manifest.json', () => HttpResponse.json(v2FixtureManifest)),
+      http.get('/artifacts/test-v2/bus_events.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v2/audit_log.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v2/completion.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2/trial_result.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2/user.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2/agent.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2/conversation.wav', () => new HttpResponse(null, { status: 404 })),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-v2']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // User lane shows the v2 caption.
+    expect(await screen.findByText(/aligned to bus time/)).toBeInTheDocument()
+    // No legacy badge for v2 bundles.
+    expect(screen.queryByText(/legacy recording/i)).toBeNull()
   })
 })
 

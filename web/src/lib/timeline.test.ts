@@ -524,3 +524,61 @@ describe('parseJsonl', () => {
     expect(events.map((e) => e.type)).toEqual(['a', 'b'])
   })
 })
+
+// ---------------------------------------------------------------------------
+// Task 3: formatVersion + timelineOriginMs on TimelineModel
+// ---------------------------------------------------------------------------
+
+describe('buildTimeline — formatVersion and timelineOriginMs', () => {
+  const baseChannels = {
+    user: { filename: 'u.wav', sample_rate: 16000, duration_ms: 0, markers: [] },
+    agent: { filename: 'a.wav', sample_rate: 24000, duration_ms: 0, markers: [] },
+  }
+
+  it('reads format_version=2 and timeline_origin_ms from a v2 manifest', () => {
+    const m = buildTimeline(
+      {
+        format_version: 2,
+        channels: {
+          user: { ...baseChannels.user, timeline_origin_ms: 5000 },
+          agent: baseChannels.agent,
+        },
+        events: { filename: 'bus_events.jsonl', count: 0 },
+        bus_time_ms_at_close: 10000,
+      },
+      [],
+      [],
+    )
+    expect(m.formatVersion).toBe(2)
+    expect(m.timelineOriginMs).toBe(5000)
+  })
+
+  it('sets formatVersion=null and timelineOriginMs=0 for a legacy manifest without format_version', () => {
+    const m = buildTimeline(
+      {
+        channels: baseChannels,
+        events: { filename: 'bus_events.jsonl', count: 0 },
+        bus_time_ms_at_close: 10000,
+      },
+      [],
+      [],
+    )
+    expect(m.formatVersion).toBeNull()
+    expect(m.timelineOriginMs).toBe(0)
+  })
+
+  it('sets formatVersion=null and timelineOriginMs=0 when manifest is null', () => {
+    const m = buildTimeline(null, [], [])
+    expect(m.formatVersion).toBeNull()
+    expect(m.timelineOriginMs).toBe(0)
+  })
+
+  it('does not affect any field on the live-trial-5 fixture (format_version absent)', () => {
+    // Existing fixture has no format_version — legacy semantics must hold.
+    const m = buildTimeline(manifest, busEvents, auditToolEvents)
+    expect(m.formatVersion).toBeNull()
+    expect(m.timelineOriginMs).toBe(0)
+    // userAlignment is undefined until Task 5 populates it.
+    expect(m.userAlignment).toBeUndefined()
+  })
+})
