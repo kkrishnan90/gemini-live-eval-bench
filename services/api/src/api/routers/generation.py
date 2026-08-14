@@ -63,7 +63,7 @@ async def generate_scenarios(
     request: Request, body: GenerateScenariosRequest
 ) -> GenerationKickoffResponse:
     try:
-        validate_input_contract(body.contract)
+        use_case = validate_input_contract(body.contract)
     except InputContractError as exc:
         raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
 
@@ -79,6 +79,14 @@ async def generate_scenarios(
         )
 
     api_store = request.app.state.api_store
+
+    # Persist the contract's agent configs so the run designer can list
+    # them — onboarding is the only place most users ever define configs,
+    # and generation must not leave the config store empty (upsert:
+    # re-kickoffs update in place, existing config_ids win no duplicates).
+    for cfg in use_case.agent_configs:
+        await api_store.upsert_agent_config(cfg)
+
     job_id = str(uuid.uuid4())
     await api_store.create_generation_job(job_id, body.contract)
 

@@ -293,3 +293,27 @@ async def test_list_generation_jobs_limit(store, wired_app, monkeypatch):
         # limit out of range → 422
         too_big = await client.get("/scenarios/generate?limit=200")
         assert too_big.status_code == 422
+
+
+async def test_kickoff_persists_contract_agent_configs(wired_app, fake_trigger):
+    """Generation kickoff upserts the contract's agent_configs so the run
+    designer can list them without a manual PUT (regression: onboarding
+    produced scenarios but left the config store empty)."""
+    async with make_client(wired_app) as client:
+        resp = await client.post(
+            "/scenarios/generate",
+            json={"contract": VALID_CONTRACT, "n_single": 2, "n_multi": 0},
+        )
+        assert resp.status_code == 202
+        listed = await client.get("/agent-configs")
+        assert listed.status_code == 200
+        ids = [e["config"]["config_id"] for e in listed.json()]
+        assert "baseline-v1" in ids
+        # re-kickoff is idempotent (upsert, not duplicate insert)
+        resp2 = await client.post(
+            "/scenarios/generate",
+            json={"contract": VALID_CONTRACT, "n_single": 2, "n_multi": 0},
+        )
+        assert resp2.status_code == 202
+        listed2 = await client.get("/agent-configs")
+        assert [e["config"]["config_id"] for e in listed2.json()].count("baseline-v1") == 1
