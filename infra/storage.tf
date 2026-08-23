@@ -21,7 +21,9 @@ resource "google_storage_bucket" "artifacts" {
   }
 
   versioning {
-    enabled = false
+    # Release pointers and evidence bundles must retain object generations so
+    # an overwrite is detectable and historical bytes remain addressable.
+    enabled = true
   }
 
   lifecycle_rule {

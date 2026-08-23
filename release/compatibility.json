@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "artifact_manifest": {
+    "emits": 3,
+    "supported_read_versions": [2, 3],
+    "legacy_unversioned_mode": "playback_only"
+  },
+  "simulator_config_snapshot": {
+    "required_for_new_runs": true,
+    "identity": "sha256_of_canonical_resolved_config"
+  },
+  "database_schema": {
+    "contract": "legacy_unversioned",
+    "startup_migration_enforcement": false
+  },
+  "gate_inputs": {
+    "versioned": false,
+    "cross_version_aggregation": "not_yet_blocked"
+  }
+}

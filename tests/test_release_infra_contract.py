@@ -2,6 +2,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOUDRUN = (ROOT / "infra" / "cloudrun.tf").read_text(encoding="utf-8")
+WORKFLOW = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+STORAGE = (ROOT / "infra" / "storage.tf").read_text(encoding="utf-8")
 
 
 def test_runtime_images_are_digest_bound_not_tag_bound():
@@ -21,3 +23,22 @@ def test_live_quota_scales_explicitly_with_orchestrator_instances():
     assert "max_instance_count = var.orchestrator_max_instances" in CLOUDRUN
     assert 'name  = "GOVERNOR_LIVE_CAP"' in CLOUDRUN
     assert 'value = "3"' in CLOUDRUN
+
+
+def test_repository_has_one_digest_bound_release_pipeline():
+    assert not (ROOT / "cloudbuild.yaml").exists()
+    assert not (ROOT / "cloudbuild-orchestrator.yaml").exists()
+    assert "steps.identity.outputs.image_tag" in WORKFLOW
+    assert ":latest" not in WORKFLOW
+    assert "-var image_tag" not in WORKFLOW
+    assert WORKFLOW.count("outputs.digest") == 4
+
+
+def test_release_pipeline_verifies_before_publishing_record():
+    verify = WORKFLOW.index("verify_deployed_release.py")
+    finalize = WORKFLOW.index("release_record.py finalize")
+    publish = WORKFLOW.index("Publish immutable release record")
+    assert verify < finalize < publish
+    assert "--if-generation-match=0" in WORKFLOW
+    assert "versioning {" in STORAGE
+    assert "enabled = true" in STORAGE

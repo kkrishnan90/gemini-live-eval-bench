@@ -1,115 +1,251 @@
-# Live Eval Bench — build, push, deploy on tag push (v*).
-#
-# Auth: Workload Identity Federation (no SA keys). ONE-TIME SETUP (manual,
-# documented in docs/runbook.md#cicd-setup):
-#   1. gcloud iam workload-identity-pools create github --location=global
-#   2. gcloud iam workload-identity-pools providers create-oidc github \
-#        --location=global --workload-identity-pool=github \
-#        --issuer-uri="https://token.actions.githubusercontent.com" \
-#        --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
-#        --attribute-condition="assertion.repository=='<ORG>/<REPO>'"
-#   3. Create a deployer SA (e.g. gemini-live-eval-deployer@account-pocs) with
-#      roles/artifactregistry.writer + the Terraform-apply roles, and bind
-#      roles/iam.workloadIdentityUser to
-#      principalSet://iam.googleapis.com/<POOL>/attribute.repository/<ORG>/<REPO>
-#   4. Fill the two placeholders below (repo variables work too) and create a
-#      GitHub environment named "production" with required reviewers — the
-#      terraform-apply job blocks on that approval.
+# Canonical release pipeline. Every deployable is built from one remotely
+# fetchable commit, deployed by OCI digest, and verified against Cloud Run
+# before an immutable release record is published.
 
-name: deploy
+name: release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      bootstrap_without_previous_record:
+        description: "LOUD bootstrap only: permit no previous release record"
+        required: true
+        default: false
+        type: boolean
 
 env:
   PROJECT_ID: account-pocs
   REGION: us-central1
+  RESOURCE_PREFIX: gemini-live-eval
   AR_REPO: us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images
-  # PLACEHOLDERS — set after the one-time WIF setup above:
-  WIF_PROVIDER: "projects/000000000000/locations/global/workloadIdentityPools/github/providers/github"
-  WIF_SERVICE_ACCOUNT: "gemini-live-eval-deployer@account-pocs.iam.gserviceaccount.com"
+  RELEASE_BUCKET: gs://gemini-live-eval-artifacts-account-pocs/releases
+  WIF_PROVIDER: ${{ vars.WIF_PROVIDER }}
+  WIF_SERVICE_ACCOUNT: ${{ vars.WIF_SERVICE_ACCOUNT }}
 
 permissions:
   contents: read
-  id-token: write # OIDC token for WIF
+  id-token: write
 
 jobs:
-  build-push:
+  verify-release-ready:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: api
-            dockerfile: services/api/Dockerfile
-            context: .
-          - name: orchestrator
-            dockerfile: services/orchestrator/Dockerfile
-            context: .
-          - name: scenario-gen
-            dockerfile: services/scenario-gen/Dockerfile
-            context: .
-          - name: web
-            dockerfile: web/Dockerfile
-            context: web
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Install web dependencies
+        run: npm ci --prefix web
+      - name: Verify release source and quality gates
+        run: make verify-release-ready
 
+  build-push:
+    needs: verify-release-ready
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.identity.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
       - id: auth
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
-
       - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
-
+      - name: Configure Docker authentication
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build and push
+      - id: identity
+        name: Fix immutable build identity
+        run: |
+          echo "release_id=github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - id: api
+        name: Build and push API
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          context: .
+          file: services/api/Dockerfile
           push: true
-          tags: |
-            ${{ env.AR_REPO }}/${{ matrix.name }}:${{ github.ref_name }}
-            ${{ env.AR_REPO }}/${{ matrix.name }}:latest
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+          tags: ${{ env.AR_REPO }}/api:${{ steps.identity.outputs.image_tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
 
-  terraform-apply:
+      - id: orchestrator
+        name: Build and push orchestrator
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/orchestrator/Dockerfile
+          push: true
+          tags: ${{ env.AR_REPO }}/orchestrator:${{ steps.identity.outputs.image_tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=orchestrator
+          cache-to: type=gha,scope=orchestrator,mode=max
+
+      - id: scenario_gen
+        name: Build and push scenario generator
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/scenario-gen/Dockerfile
+          push: true
+          tags: ${{ env.AR_REPO }}/scenario-gen:${{ steps.identity.outputs.image_tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=scenario-gen
+          cache-to: type=gha,scope=scenario-gen,mode=max
+
+      - id: web
+        name: Build and push web
+        uses: docker/build-push-action@v6
+        with:
+          context: web
+          file: web/Dockerfile
+          push: true
+          tags: ${{ env.AR_REPO }}/web:${{ steps.identity.outputs.image_tag }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Assemble candidate record and Terraform inputs
+        run: |
+          uv run python scripts/release_record.py candidate \
+            --release-id "${{ steps.identity.outputs.release_id }}" \
+            --source-commit "$GITHUB_SHA" \
+            --source-ref "$GITHUB_REF" \
+            --repository "$GITHUB_REPOSITORY" \
+            --build-id "$GITHUB_RUN_ID" \
+            --build-attempt "$GITHUB_RUN_ATTEMPT" \
+            --build-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --compatibility release/compatibility.json \
+            --component "api=${AR_REPO}/api@${{ steps.api.outputs.digest }}" \
+            --component "orchestrator=${AR_REPO}/orchestrator@${{ steps.orchestrator.outputs.digest }}" \
+            --component "scenario_gen=${AR_REPO}/scenario-gen@${{ steps.scenario_gen.outputs.digest }}" \
+            --component "web=${AR_REPO}/web@${{ steps.web.outputs.digest }}" \
+            --output release-candidate.json \
+            --terraform-output release.tfvars.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-${{ steps.identity.outputs.release_id }}
+          path: |
+            release-candidate.json
+            release.tfvars.json
+          if-no-files-found: error
+          retention-days: 90
+
+  deploy-verify-record:
     needs: build-push
     runs-on: ubuntu-latest
-    # Human gate: this environment must be configured with required reviewers.
     environment: production
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-candidate-${{ needs.build-push.outputs.release_id }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
       - id: auth
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
-
+      - uses: google-github-actions/setup-gcloud@v2
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.9.8"
 
-      # NOTE: infra/ currently uses local state. Before first CI apply,
-      # migrate to a GCS backend (see docs/runbook.md#terraform-state).
-      - name: Terraform init
-        run: terraform -chdir=infra init -input=false
+      - name: Load previous verified deployment record
+        env:
+          ALLOW_BOOTSTRAP: ${{ inputs.bootstrap_without_previous_record || 'false' }}
+        run: |
+          set +e
+          gcloud storage cp "$RELEASE_BUCKET/latest.json" previous-release.json
+          copy_status=$?
+          set -e
+          if [ "$copy_status" -ne 0 ]; then
+            if [ "$ALLOW_BOOTSTRAP" != "true" ]; then
+              echo "No previous release record. Use the explicit bootstrap input only for the first recorded deployment." >&2
+              exit 1
+            fi
+            echo "::warning::BOOTSTRAP WITHOUT PREVIOUS RELEASE RECORD; deployment remains unqualified"
+            printf '%s\n' '{"bootstrap_without_previous_record":true}' > bootstrap-warning.json
+          fi
 
-      - name: Terraform plan
-        run: >-
-          terraform -chdir=infra plan -input=false
-          -var image_tag=${{ github.ref_name }}
-          -var enable_services=true
-          -out=tfplan
+      - name: Terraform init, plan, and apply exact digests
+        env:
+          ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED || 'false' }}
+        run: |
+          terraform -chdir=infra init -input=false
+          terraform -chdir=infra plan -input=false \
+            -var-file=../release.tfvars.json \
+            -var="allow_unauthenticated=${ALLOW_UNAUTHENTICATED}" \
+            -out=tfplan
+          terraform -chdir=infra apply -input=false tfplan
 
-      - name: Terraform apply
-        run: terraform -chdir=infra apply -input=false tfplan
+      - name: Verify authoritative Cloud Run image digests
+        run: |
+          uv run python scripts/verify_deployed_release.py \
+            --record release-candidate.json \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --prefix "$RESOURCE_PREFIX" > deployment-verification.json
+
+      - name: Finalize immutable release record
+        run: |
+          finalize=(
+            uv run python scripts/release_record.py finalize
+            --candidate release-candidate.json
+            --verification deployment-verification.json
+            --output release-record.json
+          )
+          if [ -f previous-release.json ]; then
+            finalize+=(--previous previous-release.json)
+          fi
+          "${finalize[@]}"
+
+      - name: Publish immutable release record and current pointer
+        env:
+          RELEASE_ID: ${{ needs.build-push.outputs.release_id }}
+        run: |
+          gcloud storage cp release-record.json \
+            "$RELEASE_BUCKET/$RELEASE_ID/index.json" --if-generation-match=0
+          gcloud storage cp release-record.json "$RELEASE_BUCKET/latest.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-record-${{ needs.build-push.outputs.release_id }}
+          path: |
+            release-candidate.json
+            release.tfvars.json
+            deployment-verification.json
+            release-record.json
+            bootstrap-warning.json
+          if-no-files-found: warn
+          retention-days: 365
