@@ -87,9 +87,7 @@ async def test_kickoff_invalid_contract_422_with_error_list(wired_app, fake_trig
     assert fake_trigger.envs == []  # nothing was triggered
 
 
-async def test_kickoff_doomed_config_422_when_multi_needs_more_singles(
-    wired_app, fake_trigger
-):
+async def test_kickoff_doomed_config_422_when_multi_needs_more_singles(wired_app, fake_trigger):
     """n_multi > 0 with n_single < 2 is rejected with a clear 422 before any DB work."""
     async with make_client(wired_app) as client:
         # n_single=1, n_multi=3 → 422 (doomed: only 1 single, can't compose multi)
@@ -211,6 +209,7 @@ async def test_status_unknown_job_404(wired_app):
 
 
 # ------------------------------------------------------------------ list endpoint
+
 
 async def test_list_generation_jobs_empty(wired_app):
     """Before any jobs are created the list returns an empty array."""

@@ -1,4 +1,5 @@
 """MicStream: one fixed grid for silence + utterances (no keeper/pacer split)."""
+
 import asyncio
 
 import numpy as np

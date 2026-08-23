@@ -18,9 +18,7 @@ from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, PerturbationStag
 
 def sine_pcm(sample_rate: int, freq_hz: float, duration_ms: int, amp: float = 12000.0) -> bytes:
     n = sample_rate * duration_ms // 1000
-    samples = (
-        int(amp * math.sin(2 * math.pi * freq_hz * i / sample_rate)) for i in range(n)
-    )
+    samples = (int(amp * math.sin(2 * math.pi * freq_hz * i / sample_rate)) for i in range(n))
     return struct.pack(f"<{n}h", *samples)
 
 

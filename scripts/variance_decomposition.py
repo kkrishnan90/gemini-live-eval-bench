@@ -94,9 +94,7 @@ def decompose(rows: list[dict[str, object]]) -> dict[str, object]:
     N, mu = int(x.size), float(x.mean())
 
     # Residual: pooled within-cell variance = mean square error (σ̂²_e = MS_E).
-    ss_within = sum(
-        sum((v - np.mean(vals)) ** 2 for v in vals) for vals in cells.values()
-    )
+    ss_within = sum(sum((v - np.mean(vals)) ** 2 for v in vals) for vals in cells.values())
     df_e = N - len(cells)
     ms_e = float(ss_within / df_e) if df_e > 0 else 0.0
 
@@ -124,8 +122,7 @@ def decompose(rows: list[dict[str, object]]) -> dict[str, object]:
     )
     ms_int = (
         sum(
-            len(vals)
-            * (float(np.mean(vals)) - float(cfg_mean[c]) - float(scn_mean[s]) + mu) ** 2
+            len(vals) * (float(np.mean(vals)) - float(cfg_mean[c]) - float(scn_mean[s]) + mu) ** 2
             for (c, s), vals in cells.items()
         )
         / ((n_cfg - 1) * (n_scn - 1))
@@ -155,12 +152,15 @@ def decompose(rows: list[dict[str, object]]) -> dict[str, object]:
             "residual": ms_e,
         },
         "shares": (
-            {k: (v / total if total > 0 else 0.0) for k, v in {
-                "scenario": s2_scn,
-                "model_x_scenario": s2_int,
-                "config": s2_cfg,
-                "residual": ms_e,
-            }.items()}
+            {
+                k: (v / total if total > 0 else 0.0)
+                for k, v in {
+                    "scenario": s2_scn,
+                    "model_x_scenario": s2_int,
+                    "config": s2_cfg,
+                    "residual": ms_e,
+                }.items()
+            }
         ),
     }
 
@@ -195,8 +195,10 @@ def main(argv: list[str] | None = None) -> int:
 
     result = decompose(load_scores(args.scores))
     shares = result.pop("shares")  # type: ignore[union-attr]
-    print(f"trials={result['n_trials']} configs={result['configs']} "
-          f"scenarios={result['scenarios']} cells={result['cells']}")
+    print(
+        f"trials={result['n_trials']} configs={result['configs']} "
+        f"scenarios={result['scenarios']} cells={result['cells']}"
+    )
     print(f"grand mean score: {result['grand_mean']:.4f}\n")
     print(f"{'component':<22}{'sigma^2':>12}{'share':>10}")
     labels = [
@@ -211,12 +213,15 @@ def main(argv: list[str] | None = None) -> int:
     k, j_floor = recommended_k(result, args.target_ci_width, args.confidence)
     print(f"\ntarget CI ±{args.target_ci_width} at {args.confidence:.0%}:")
     if k is None:
-        print(f"  INFEASIBLE with {result['scenarios']} scenarios — need ≥{j_floor} "
-              f"scenarios (any k)")
+        print(
+            f"  INFEASIBLE with {result['scenarios']} scenarios — need ≥{j_floor} scenarios (any k)"
+        )
     else:
-        print(f"  recommended trials-per-cell k = {k} "
-              f"(≈{k * result['configs']} trials per config over "
-              f"{result['scenarios']} scenarios)")
+        print(
+            f"  recommended trials-per-cell k = {k} "
+            f"(≈{k * result['configs']} trials per config over "
+            f"{result['scenarios']} scenarios)"
+        )
     return 0
 
 

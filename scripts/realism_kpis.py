@@ -235,8 +235,10 @@ def render_table(rows: list[dict]) -> str:
     """Fixed-width KPI table; missing evidence prints as '-'."""
     cells = [[_fmt(row.get(key), fmt) for _, key, fmt in _COLUMNS] for row in rows]
     header = [title for title, _, _ in _COLUMNS]
-    widths = [max(len(header[c]), *(len(r[c]) for r in cells)) if cells else len(header[c])
-              for c in range(len(_COLUMNS))]
+    widths = [
+        max(len(header[c]), *(len(r[c]) for r in cells)) if cells else len(header[c])
+        for c in range(len(_COLUMNS))
+    ]
     line = "  ".join(h.ljust(w) for h, w in zip(header, widths, strict=True))
     body = "\n".join(
         "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)) for row in cells
@@ -260,8 +262,13 @@ def main(argv: list[str] | None = None) -> int:
             failures += 1
 
     if args.json:
-        clean = [{k: (None if v is None else round(v, 6) if isinstance(v, float) else v)
-                  for k, v in row.items()} for row in rows]
+        clean = [
+            {
+                k: (None if v is None else round(v, 6) if isinstance(v, float) else v)
+                for k, v in row.items()
+            }
+            for row in rows
+        ]
         print(json.dumps(clean, indent=2))
     else:
         print(render_table(rows))

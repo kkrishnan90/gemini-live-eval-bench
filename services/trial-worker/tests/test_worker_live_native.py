@@ -130,9 +130,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
         turns=[
             [
                 audio_msg(agent_audio),
-                output_transcription_msg(
-                    "Please tell me your booking details.", finished=True
-                ),
+                output_transcription_msg("Please tell me your booking details.", finished=True),
                 generation_complete_msg(),
                 turn_complete_msg(),
                 usage(100),
@@ -141,9 +139,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     )
     agent_client = FakeLiveClient([agent_session])
     clock = VirtualClock()
-    scenario = scenario_simple_rebook().model_copy(
-        update={"expected_tool_calls": []}, deep=True
-    )
+    scenario = scenario_simple_rebook().model_copy(update={"expected_tool_calls": []}, deep=True)
     spec = TrialSpec(
         trial_id="dual-live",
         scenario=scenario,
@@ -192,9 +188,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     assert result.usage["legs"]["agent_under_test"]["total_tokens"] == 100
     assert result.usage["legs"]["user_simulator"]["total_tokens"] == 160
     assert result.usage["simulator_config_hash"] == "sha256:test-native"
-    assert sum(
-        item.get("audio_stream_end") is True for item in agent_session.realtime_inputs
-    ) == 2
+    assert sum(item.get("audio_stream_end") is True for item in agent_session.realtime_inputs) == 2
 
     events = [
         json.loads(line)
@@ -210,9 +204,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
         if event["type"] == "user_speech_start" and event.get("turn_index") == 2
     )
     trigger = next(
-        event["timestamp_ms"]
-        for event in events
-        if event["type"] == "simulator_barge_in_trigger"
+        event["timestamp_ms"] for event in events if event["type"] == "simulator_barge_in_trigger"
     )
     # The policy may arm on an agent prefix, but the actual interruption is
     # causal only after caller audio begins. The old native path flushed at
@@ -231,11 +223,10 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     # agent turn because its downlink activity closes at the policy's causal
     # prefix. Agent playout itself continues until caller audio is on wire.
     sim_audio = b"".join(
-        item["audio"].data
-        for item in sim_session.realtime_inputs
-        if "audio" in item
+        item["audio"].data for item in sim_session.realtime_inputs if "audio" in item
     )
     assert 0 < len(sim_audio) < 16_000 * 2 * 4.0
-    assert b"".join(
-        item["audio"].data for item in sim_session.realtime_inputs if "audio" in item
-    ) == sim_audio
+    assert (
+        b"".join(item["audio"].data for item in sim_session.realtime_inputs if "audio" in item)
+        == sim_audio
+    )

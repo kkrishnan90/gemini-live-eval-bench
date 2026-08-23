@@ -27,8 +27,10 @@ def out_text(ts: float, text: str) -> AuditEvent:
 
 class TestAgentSelfCutoff:
     def test_flush_without_barger(self):
-        events = [bus(0, "agent_speech_start"), bus(500, "interrupted",
-                                                     played_ms=500, unplayed_ms=1500)]
+        events = [
+            bus(0, "agent_speech_start"),
+            bus(500, "interrupted", played_ms=500, unplayed_ms=1500),
+        ]
         audit_events = [out_text(10, "Sure thing, let me just look that up for you.")]
         trace = build_trace(events, audit_events)
         assert "[likely cut off by user]" not in trace.to_text()

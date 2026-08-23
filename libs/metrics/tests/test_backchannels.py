@@ -34,8 +34,7 @@ def murmur_events(*, with_marker: bool = True) -> list[BusEvent]:
     ]
     if with_marker:
         # Worker emits the marker near the murmur (speaker + token + hint).
-        events.insert(1, bus(1050, "user_backchannel", speaker="user", text="mm-hm",
-                             turn_hint=0))
+        events.insert(1, bus(1050, "user_backchannel", speaker="user", text="mm-hm", turn_hint=0))
     return events
 
 

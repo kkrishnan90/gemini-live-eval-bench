@@ -524,9 +524,7 @@ def default_trial_runner(
                 "on",
             }
         if backend == "gemini_live_native" and not live_enabled:
-            raise LookupError(
-                "Gemini Live caller requested but SIMULATOR_LIVE_ENABLED is disabled"
-            )
+            raise LookupError("Gemini Live caller requested but SIMULATOR_LIVE_ENABLED is disabled")
         live, brain = _clients()
         scenario = await _resolve(scenario_resolver, msg["scenario_id"])
         perturbation = None

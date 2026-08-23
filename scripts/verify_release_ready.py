@@ -30,6 +30,7 @@ class Runner(Protocol):
 
 QUALITY_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("uvx", "ruff", "check", "."),
+    ("uvx", "ruff", "format", "--check", "libs", "services", "scripts", "tests"),
     ("uv", "run", "pytest", "-m", "not integration", "-q"),
     ("npm", "--prefix", "web", "run", "test", "--", "--run"),
     ("npm", "--prefix", "web", "run", "lint"),

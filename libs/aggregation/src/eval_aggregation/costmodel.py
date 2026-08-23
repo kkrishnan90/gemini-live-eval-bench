@@ -132,9 +132,7 @@ def per_simulator_live_tokens(avg_minutes: float, rates: RateCard) -> tuple[floa
     n_turns = max(1, round(avg_minutes * rates.turns_per_minute))
     triangular = (n_turns + 1) / 2.0
     fresh_input = full_audio * rates.simulator_input_audio_fraction
-    billed_input = (
-        fresh_input * triangular + rates.simulator_system_instruction_tokens * n_turns
-    )
+    billed_input = fresh_input * triangular + rates.simulator_system_instruction_tokens * n_turns
     output = full_audio * rates.simulator_speaking_fraction
     return billed_input, output
 
@@ -170,9 +168,7 @@ def estimate_run(
     if simulator_backend == "gemini_tts":
         sim_usd = expected * avg_minutes * rates.sim_usd_per_minute
     elif simulator_backend == "gemini_live_native":
-        simulator_billed_input, simulator_output = per_simulator_live_tokens(
-            avg_minutes, rates
-        )
+        simulator_billed_input, simulator_output = per_simulator_live_tokens(avg_minutes, rates)
         simulator_live_per_trial = (
             simulator_billed_input / 1e6 * rates.live_input_usd_per_1m_tokens
             + simulator_output / 1e6 * rates.live_output_usd_per_1m_tokens
@@ -263,10 +259,7 @@ def reconcile(
             simulator_out += row_simulator_out
             in_tokens += row_agent_in + row_simulator_in
             out_tokens += row_agent_out + row_simulator_out
-            leg_cost = sum(
-                float(leg.get("cost_usd", 0.0) or 0.0)
-                for leg in (agent, simulator)
-            )
+            leg_cost = sum(float(leg.get("cost_usd", 0.0) or 0.0) for leg in (agent, simulator))
             actual_usd += leg_cost or float(row.get("cost_usd", 0.0) or 0.0)
         else:
             row_input = int(row.get("input_tokens", 0) or 0)

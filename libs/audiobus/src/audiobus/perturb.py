@@ -513,9 +513,7 @@ def _extract_event_bursts(bed: np.ndarray, sample_rate: int) -> list[np.ndarray]
         if len(picked) >= NoiseStage.EVENT_TOP_N:
             break
         span = max(e - s, 1)
-        if any(
-            max(0, min(e, pe) - max(s, ps)) / max(span, pe - ps, 1) > 0.3 for ps, pe in picked
-        ):
+        if any(max(0, min(e, pe) - max(s, ps)) / max(span, pe - ps, 1) > 0.3 for ps, pe in picked):
             continue
         picked.append((s, e))
     fade = int(round(NoiseStage.EVENT_FADE_S * sample_rate))
@@ -990,9 +988,7 @@ def chain_and_directives(
             room_rng = np.random.default_rng(room_seq)
             wet_mix = float(room_rng.uniform(0.10, 0.30))
             ir_seed = int(room_seq.generate_state(1, dtype=np.uint32)[0])
-            stages.append(
-                RoomStage(environment=environment, ir_wet_mix=wet_mix, ir_seed=ir_seed)
-            )
+            stages.append(RoomStage(environment=environment, ir_wet_mix=wet_mix, ir_seed=ir_seed))
         else:
             stages.append(RoomStage())
     if spec is not None and spec.noise is not None:

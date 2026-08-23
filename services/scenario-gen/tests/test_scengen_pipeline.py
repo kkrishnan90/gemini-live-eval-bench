@@ -262,13 +262,10 @@ async def test_two_passing_singles_are_visible_to_multi_stage(
 
     # Both single slots must have passed consistency.
     singles_passed = sum(
-        1
-        for sid in report.scenario_ids
-        if "multi" not in sid and "adversarial" not in sid
+        1 for sid in report.scenario_ids if "multi" not in sid and "adversarial" not in sid
     )
     assert singles_passed >= 2, (
-        f"Expected >= 2 pooled singles, got {singles_passed}; "
-        f"report.counts={report.counts}"
+        f"Expected >= 2 pooled singles, got {singles_passed}; report.counts={report.counts}"
     )
 
     # No multi slot may have been discarded with the 'fewer than 2 singles' reason —

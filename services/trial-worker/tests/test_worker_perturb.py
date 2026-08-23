@@ -584,8 +584,7 @@ def test_perception_unintelligible_marker_present_at_low_snr() -> None:
 
 RAW_AGENT_T1 = "Sure, I can help with that. Can I get your confirmation code and last name?"
 RAW_AGENT_T2 = (
-    "You're verified and rebooked on flight FL200 at 15:40; "
-    "a confirmation email is on its way."
+    "You're verified and rebooked on flight FL200 at 15:40; a confirmation email is on its way."
 )
 
 
@@ -648,9 +647,9 @@ async def test_caller_mishears_degrades_brain_input_only(
     # opening call carries W3's scene-note context, not an agent transcript
     assert heard[0] not in ("", RAW_AGENT_T1, RAW_AGENT_T2)
     # both real handoffs (~28 words at severity 0.8) almost surely corrupted
-    assert any(
-        h != raw for h, raw in zip(heard[1:], (RAW_AGENT_T1, RAW_AGENT_T2), strict=False)
-    ), heard
+    assert any(h != raw for h, raw in zip(heard[1:], (RAW_AGENT_T1, RAW_AGENT_T2), strict=False)), (
+        heard
+    )
 
     events = read_jsonl(Path(result.artifacts["bus_events"]))
     speech = [e for e in events if e["type"] == "user_speech"]
@@ -790,9 +789,7 @@ def test_merged_hook_takes_earliest_with_stubbed_policy() -> None:
     assert hook() == 0.2  # min(scripted 0.5, spontaneous 0.2)
     assert hook() == 0.2  # spontaneous alone (scripted draw was None)
     # legacy policy (no slot): scripted fraction passes through untouched
-    legacy_hook = worker_mod._merged_barge_in_hook(
-        lambda: 0.6, lambda: LegacyPolicy(), lambda: 0.0
-    )
+    legacy_hook = worker_mod._merged_barge_in_hook(lambda: 0.6, lambda: LegacyPolicy(), lambda: 0.0)
     assert legacy_hook() == 0.6
     # no scripted hook at all: pure spontaneous path
     pure_hook = worker_mod._merged_barge_in_hook(None, lambda: StubPolicy(), lambda: 1.0)
@@ -919,9 +916,7 @@ async def test_variant_rotation_per_turn(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(worker_mod, "VoiceRegistry", RecordingRegistry)
     tts = ProfileRecordingTts()
-    result, _spec, _ = await run_trial(
-        tmp_path, tts=tts, tts_profile_name="en-accent-fr", seed=11
-    )
+    result, _spec, _ = await run_trial(tmp_path, tts=tts, tts_profile_name="en-accent-fr", seed=11)
     assert result.end_reason == "goal_resolved"
     assert len(tts.synthesized) == 3
     # one rotation per prepared utterance: seeds trial*1000 + {0, 1, 2}

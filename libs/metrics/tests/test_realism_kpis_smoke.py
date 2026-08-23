@@ -22,8 +22,15 @@ def _load_script(name: str):
 realism_kpis = _load_script("realism_kpis")
 
 
-def write_wav(path: Path, *, rate: int = 16000, tone_hz: float = 440.0,
-              speech_ms: int = 300, silence_ms: int = 300, amp: int = 9000) -> None:
+def write_wav(
+    path: Path,
+    *,
+    rate: int = 16000,
+    tone_hz: float = 440.0,
+    speech_ms: int = 300,
+    silence_ms: int = 300,
+    amp: int = 9000,
+) -> None:
     """Tiny 16-bit mono WAV: a sine burst followed by silence."""
     n_speech = int(rate * speech_ms / 1000)
     n_silence = int(rate * silence_ms / 1000)

@@ -315,11 +315,7 @@ class ApiStore:
             return dict(row) if row is not None else None
 
     async def list_generation_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
-        stmt = (
-            sa.select(generation_jobs)
-            .order_by(generation_jobs.c.created_at.desc())
-            .limit(limit)
-        )
+        stmt = sa.select(generation_jobs).order_by(generation_jobs.c.created_at.desc()).limit(limit)
         async with self._session() as session:
             return [dict(r) for r in (await session.execute(stmt)).mappings().all()]
 

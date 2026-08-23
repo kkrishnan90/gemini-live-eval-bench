@@ -822,8 +822,7 @@ def test_opening_does_not_require_deferred_thanks_from_full_user_goal(tmp_path: 
     sample = conditional_scenario().model_copy(
         update={
             "user_goal": (
-                "पहले incentive status पूछें। Agent पहचान माँगे तो ID दें। "
-                "Result मिलने के बाद धन्यवाद कहें।"
+                "पहले incentive status पूछें। Agent पहचान माँगे तो ID दें। Result मिलने के बाद धन्यवाद कहें।"
             )
         }
     )

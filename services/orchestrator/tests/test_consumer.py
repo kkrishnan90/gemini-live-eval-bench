@@ -33,9 +33,7 @@ def make_consumer(store, governor, runner, gate, republisher) -> TrialConsumer:
 def test_live_connection_weight_uses_resolved_backend():
     assert live_connection_weight({}) == 1
     assert live_connection_weight({"simulator_config": {"backend": "gemini_tts"}}) == 1
-    assert (
-        live_connection_weight({"simulator_config": {"backend": "gemini_live_native"}}) == 2
-    )
+    assert live_connection_weight({"simulator_config": {"backend": "gemini_live_native"}}) == 2
 
 
 async def test_consumer_separates_trial_and_live_connection_capacity(seeded_store):

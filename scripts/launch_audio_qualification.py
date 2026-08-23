@@ -192,9 +192,7 @@ def main() -> None:
             },
         )
         response.raise_for_status()
-        response = client.put(
-            f"/agent-configs/{config_id}", json=config.model_dump(mode="json")
-        )
+        response = client.put(f"/agent-configs/{config_id}", json=config.model_dump(mode="json"))
         response.raise_for_status()
         response = client.post("/runs?launch=true", json=run.model_dump(mode="json"))
         response.raise_for_status()

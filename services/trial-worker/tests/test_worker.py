@@ -826,9 +826,7 @@ async def test_bytes_path_barge_in_unchanged(tmp_path: Path) -> None:
         "gemini-3.5-flash-lite-live-preview",
     ],
 )
-async def test_agent_leg_uses_fixed_benchmark_model(
-    tmp_path: Path, stored_model_id: str
-) -> None:
+async def test_agent_leg_uses_fixed_benchmark_model(tmp_path: Path, stored_model_id: str) -> None:
     """Historical preview IDs normalize to the immutable benchmark model."""
     clock = VirtualClock()
     brain = FakeBrainClient([brain_response(end_call_reason="goal_resolved")])

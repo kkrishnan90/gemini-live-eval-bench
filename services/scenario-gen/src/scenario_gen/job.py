@@ -132,8 +132,7 @@ async def execute(
         }
         if report.discards:
             counts["discard_reasons"] = [
-                {"scenario_id": d.scenario_id, "reason": d.reason[:500]}
-                for d in report.discards
+                {"scenario_id": d.scenario_id, "reason": d.reason[:500]} for d in report.discards
             ]
         for d in report.discards:
             logger.warning("discard: %s", d.model_dump())

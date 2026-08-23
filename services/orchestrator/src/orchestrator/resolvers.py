@@ -59,9 +59,7 @@ def _builtin_perturbations() -> dict[str, PerturbationSpec]:
         # D-SNR realism-critical conditions (finding C1 — beds near real
         # phone-mic level); alias == full id for these presets.
         PerturbationSpec(id="noise-cafe-6db", noise=NoiseSpec(bed="cafe", snr_db=6.0), seed=42),
-        PerturbationSpec(
-            id="noise-street-4db", noise=NoiseSpec(bed="street", snr_db=4.0), seed=42
-        ),
+        PerturbationSpec(id="noise-street-4db", noise=NoiseSpec(bed="street", snr_db=4.0), seed=42),
         PerturbationSpec(
             id="noise-traffic-in-4db",
             noise=NoiseSpec(bed="traffic-india", snr_db=4.0),
@@ -87,9 +85,7 @@ def _builtin_perturbations() -> dict[str, PerturbationSpec]:
         PerturbationSpec(id="echo-handset-28db", acoustic_echo=True, seed=42),
     ]
     legacy: list[PerturbationSpec] = [
-        PerturbationSpec(
-            id="noise-cafe-10db", noise=NoiseSpec(bed="cafe", snr_db=10.0), seed=42
-        ),
+        PerturbationSpec(id="noise-cafe-10db", noise=NoiseSpec(bed="cafe", snr_db=10.0), seed=42),
         PerturbationSpec(id="telephony-mulaw", degradation=DegradationSpec(mulaw_8k=True), seed=42),
         PerturbationSpec(
             id="combined-cafe10-mulaw",

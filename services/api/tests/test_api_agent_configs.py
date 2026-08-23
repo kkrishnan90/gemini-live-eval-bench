@@ -93,9 +93,7 @@ async def test_create_run_with_inline_configs_upserts_and_launches(client, launc
 async def test_agent_config_model_field_roundtrip(client):
     """The API persists only the fixed evaluated model."""
     cfg = sample_config("cfg-fixed-model")
-    resp = await client.put(
-        "/agent-configs/cfg-fixed-model", json=cfg.model_dump(mode="json")
-    )
+    resp = await client.put("/agent-configs/cfg-fixed-model", json=cfg.model_dump(mode="json"))
     assert resp.status_code == 200, resp.text
     assert resp.json()["config"]["model"] == "gemini-live-2.5-flash-native-audio"
 

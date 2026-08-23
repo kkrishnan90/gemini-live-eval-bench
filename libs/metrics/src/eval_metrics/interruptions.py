@@ -55,9 +55,7 @@ def interruption_counts(events: list[BusEvent]) -> dict[str, int]:
             yields += 1
         elif etype == BACKCHANNEL_EVENT:
             backchannels += 1
-        elif (
-            etype == BusEventType.USER_SPEECH_START and agent_playing and has_turn_index(e)
-        ):
+        elif etype == BusEventType.USER_SPEECH_START and agent_playing and has_turn_index(e):
             barge_ins += 1
     return {
         "yields": yields,

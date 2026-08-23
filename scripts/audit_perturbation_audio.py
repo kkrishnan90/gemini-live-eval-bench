@@ -78,9 +78,7 @@ def _user_energy_coverage(
     """
     with wave.open(str(path), "rb") as wav:
         rate = wav.getframerate()
-        samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(
-            np.float64
-        )
+        samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float64)
     if not len(samples):
         return 1.0
     starts = {
@@ -99,17 +97,11 @@ def _user_energy_coverage(
             continue
         lo = max(
             0,
-            round(
-                (start_ms - timeline_origin_ms - USER_EVENT_PAD_MS) * rate / 1000.0
-            ),
+            round((start_ms - timeline_origin_ms - USER_EVENT_PAD_MS) * rate / 1000.0),
         )
         hi = min(
             len(samples),
-            round(
-                (ends[turn_index] - timeline_origin_ms + USER_EVENT_PAD_MS)
-                * rate
-                / 1000.0
-            ),
+            round((ends[turn_index] - timeline_origin_ms + USER_EVENT_PAD_MS) * rate / 1000.0),
         )
         mask[lo:hi] = True
     energy = samples * samples
@@ -171,8 +163,7 @@ def audit_trial(trial_dir: Path) -> dict[str, Any]:
     duration_spread_ms = max(durations) - min(durations)
     sample_tolerance_ms = 1000.0 / max(stats["sample_rate"] for stats in wavs.values())
     timeline_origin_ms = float(
-        manifest.get("channels", {}).get("user_dry", {}).get("timeline_origin_ms", 0.0)
-        or 0.0
+        manifest.get("channels", {}).get("user_dry", {}).get("timeline_origin_ms", 0.0) or 0.0
     )
     user_energy_coverage = _user_energy_coverage(
         trial_dir / "user_dry.wav",

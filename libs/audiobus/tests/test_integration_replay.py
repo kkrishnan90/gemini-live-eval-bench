@@ -70,9 +70,7 @@ async def drive_until(clock: VirtualClock, task: asyncio.Task, step_ms: float = 
 
 async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     clock = VirtualClock()
-    rec = TrialRecorder(
-        tmp_path / "trial", clock, downlink_transform=make_downlink_renderer(123)
-    )
+    rec = TrialRecorder(tmp_path / "trial", clock, downlink_transform=make_downlink_renderer(123))
 
     # --- user turn: 200 ms @ 48 kHz source, resampled, -6 dB chain, paced ---
     source = sine_pcm(200, 48_000)
@@ -170,15 +168,15 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     src = np.frombuffer(pcm16k, dtype="<i2")
     user_speech_samples = int(200 * SAMPLE_RATE_USER / 1000)
     recorded_speech = recorded[:user_speech_samples]
-    ratio = np.abs(recorded_speech.astype(np.float64)).mean() / np.abs(
-        src.astype(np.float64)
-    ).mean()
+    ratio = (
+        np.abs(recorded_speech.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
+    )
     assert 0.45 < ratio < 0.55  # -6 dB ≈ 0.501
 
     # --- v0.9.0 artifact set: format_version 3, agent_heard + user_dry (W2) ---
     assert manifest["format_version"] == 3
-    assert manifest["channels"]["agent_heard"]["markers"] == (
-        manifest["channels"]["agent"]["markers"]
+    assert (
+        manifest["channels"]["agent_heard"]["markers"] == (manifest["channels"]["agent"]["markers"])
     )
     with wave.open(str(tmp_path / "trial" / "agent_heard.wav")) as w:
         assert w.getframerate() == SAMPLE_RATE_AGENT
@@ -188,9 +186,10 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     played_src = np.frombuffer(agent_pcm[:played_bytes], dtype="<i2")
     heard_played = heard[: played_src.size]
     assert not np.array_equal(heard_played, played_src)  # rendering actually applied
-    heard_ratio = np.abs(heard_played.astype(np.float64)).mean() / np.abs(
-        played_src.astype(np.float64)
-    ).mean()
+    heard_ratio = (
+        np.abs(heard_played.astype(np.float64)).mean()
+        / np.abs(played_src.astype(np.float64)).mean()
+    )
     # earpiece −6 dB (band skirt at 330 Hz included) on an in-band tone
     assert 0.35 < heard_ratio < 0.60
     with wave.open(str(tmp_path / "trial" / "user_dry.wav")) as w:
