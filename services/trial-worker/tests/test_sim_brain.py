@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import random
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 from eval_schemas.scenario import DecisionNode, EntitySpec, Persona, Scenario
 from trial_worker.simulator import SimulatorBrain
-from trial_worker.simulator.brain import END_CALL_DECLARATION
+from trial_worker.simulator.brain import END_CALL_DECLARATION, _tts_safe_entity
+from trial_worker.simulator.disfluency import FILLER_PREFIXES, HESITATIONS, humanize
 
 # ------------------------------------------------------- fake genai client
 
@@ -172,6 +175,38 @@ def test_system_prompt_contents(scenario: Scenario, persona: Persona) -> None:
     )
 
 
+def test_system_prompt_natural_speech_section_after_hard_rules(
+    scenario: Scenario, persona: Persona
+) -> None:
+    """W3/B2: a natural-speech section sits AFTER the hard-rules section and
+    explicitly defers to them."""
+    prompt = make_brain([], scenario, persona)[0].system_prompt()
+
+    assert "## Natural speaking style" in prompt
+    hard_idx = prompt.index("## HARD RULES")
+    natural_idx = prompt.index("## Natural speaking style")
+    ending_idx = prompt.index("## Ending the call")
+    assert hard_idx < natural_idx < ending_idx
+    # Varied phrasing / sentence-length mix / fillers / prosody guidance.
+    assert "Vary your phrasing" in prompt
+    assert "Mix short replies with occasional longer ones" in prompt
+    assert "conversational filler" in prompt
+    assert "prosody" in prompt
+    # Explicit deference to the metric rules.
+    assert "HARD RULES" in prompt[natural_idx:]
+    assert "take precedence" in prompt[natural_idx:]
+
+
+def test_default_temperature_is_0_7(scenario: Scenario, persona: Persona) -> None:
+    """W3/B1: default temperature 0.7 (ctor override still wins)."""
+    brain, client = make_brain([text_response("Hi.")], scenario, persona)
+    assert brain._temperature == 0.7
+    brain2, client2 = make_brain(
+        [text_response("Hi."), text_response("Hi.")], scenario, persona, temperature=0.0
+    )
+    assert brain2._temperature == 0.0
+
+
 async def test_text_response(scenario: Scenario, persona: Persona) -> None:
     brain, client = make_brain(
         [text_response("Hi, I need to change my flight.")], scenario, persona
@@ -186,20 +221,27 @@ async def test_text_response(scenario: Scenario, persona: Persona) -> None:
     assert scenario.user_goal in config.system_instruction
     decls = config.tools[0].function_declarations
     assert [d.name for d in decls] == ["end_call"]
-    assert config.temperature == 0.0
+    assert config.temperature == 0.7
     assert config.thinking_config.thinking_level.value == "LOW"
 
 
 async def test_character_by_character_entity_is_tts_safe(
     scenario: Scenario, persona: Persona
 ) -> None:
+    """D-ENTITY: grouped reading — letters spaced, digit runs paired, comma
+    breath points. Same characters are still spoken."""
     brain, _ = make_brain([text_response("My confirmation code is X-K7 Q2P.")], scenario, persona)
 
     turn = await brain.next_utterance("What is your confirmation code?")
 
-    assert turn.text == "My confirmation code is X K 7 Q 2 P."
+    # XK7Q2P -> letters "X K", digits "7", letters "Q", digits "2", letter "P".
+    expected = _tts_safe_entity("XK7Q2P")  # default-seeded rng: no NATO hint fires
+    assert turn.text == f"My confirmation code is {expected}."
+    assert sorted(re.findall(r"[A-Z0-9]", (turn.text or "").rstrip(".").rsplit("is ", 1)[1])) == (
+        sorted("XK7Q2P")
+    )
     assert brain.history[-1]["parts"][0]["text"] == turn.text
-    assert "output exactly as: X K 7 Q 2 P" in brain.system_prompt()
+    assert f"output exactly as: {expected}" in brain.system_prompt()
 
 
 async def test_function_call_end(scenario: Scenario, persona: Persona) -> None:
@@ -257,3 +299,207 @@ async def test_opening_utterance(scenario: Scenario, persona: Persona) -> None:
     # The silent-agent placeholder is recorded as the user-role turn.
     assert brain.history[0]["role"] == "user"
     assert "you speak first" in brain.history[0]["parts"][0]["text"]
+
+
+# ------------------------------------------------- D-ENTITY grouped reading
+
+
+def test_entity_grouping_letters_spaced_digits_paired() -> None:
+    """Letters individually spaced; digit runs paired/tripled with commas."""
+    assert _tts_safe_entity("AB12CD34") == "A B, 12, C D, 34"
+    assert _tts_safe_entity("AB1234") == "A B, 12, 34"
+    assert _tts_safe_entity("A1234B") == "A, 12, 34, B"
+    assert _tts_safe_entity("12345") == "12, 345"
+    assert _tts_safe_entity("123456") == "12, 34, 56"
+    assert _tts_safe_entity("1234567") == "12, 34, 567"
+    assert _tts_safe_entity("XK7Q2P") == "X K, 7, Q, 2, P"
+
+
+@pytest.mark.parametrize("value", ["AB12CD34", "a1b2", "9988776655", "Q2P"])
+def test_entity_grouping_preserves_same_characters(value: str) -> None:
+    """Judge-visible correctness: exactly the same alphanumerics are spoken."""
+    rendered = _tts_safe_entity(value)
+    assert re.sub(r"[^A-Z0-9]", "", rendered.upper()) == value.upper()
+
+
+def test_entity_nato_hint_is_seeded_deterministic() -> None:
+    """NATO hint fires ~15% of mentions, deterministically given the rng."""
+    # Find seeds on each side of the p=0.15 coin.
+    quiet_seed = next(s for s in range(1000) if random.Random(s).random() >= 0.15)
+    hint_seed = next(s for s in range(1000) if random.Random(s).random() < 0.15)
+
+    quiet = _tts_safe_entity("AB1234", random.Random(quiet_seed))
+    hinted = _tts_safe_entity("AB1234", random.Random(hint_seed))
+
+    assert quiet == "A B, 12, 34"
+    assert hinted == ("A B, 12, 34, that's A as in Alfa, B as in Bravo")
+    # Determinism: same seed => same rendering, again and again.
+    assert _tts_safe_entity("AB1234", random.Random(hint_seed)) == hinted
+    # Same characters spoken either way.
+    assert re.sub(r"[^A-Z0-9]", "", hinted.upper()).startswith("AB1234")
+
+
+async def test_entity_nato_hint_via_brain_seed(scenario: Scenario, persona: Persona) -> None:
+    """The brain threads its seeded entity rng into normalization."""
+    hint_seed = next(s for s in range(1000) if random.Random(s).random() < 0.15)
+    expected = _tts_safe_entity("XK7Q2P", random.Random(hint_seed))
+    brain, _ = make_brain(
+        [text_response("It's XK7Q2P.")],
+        scenario,
+        persona,
+        entity_rng_seed=hint_seed,
+    )
+    turn = await brain.next_utterance("Read that back to me.")
+    assert turn.text == f"It's {expected}."
+
+
+# --------------------------------------------------- D-DISFLUENCY humanize
+
+
+def test_humanize_empty_and_short_text_untouched() -> None:
+    rng = random.Random(1)
+    assert humanize("", rng) == ""
+    assert humanize("   ", rng) == "   "  # whitespace-only passes through
+    for seed in range(50):
+        out = humanize("Sure thing.", random.Random(seed))
+        assert out == "Sure thing."  # < 5 words passes through
+
+
+def test_humanize_zero_intensity_noop() -> None:
+    text = "I really need to change my flight today please"
+    for seed in range(50):
+        assert humanize(text, random.Random(seed), intensity=0.0) == text
+
+
+def test_humanize_deterministic_given_rng_state() -> None:
+    text = "So I want to move my booking to Friday morning please"
+    a = humanize(text, random.Random(11))
+    b = humanize(text, random.Random(11))
+    assert a == b
+    outs = {humanize(text, random.Random(s)) for s in range(60)}
+    assert len(outs) > 1  # different seeds actually vary the text
+
+
+def test_humanize_filler_prefix_rate_and_form() -> None:
+    text = "I need to check when my flight departs tomorrow"
+    n = 600
+    starts = [humanize(text, random.Random(s)).split()[0] for s in range(n)]
+    fillers = {f.rstrip(",") for f in FILLER_PREFIXES}
+    hits = sum(w.lower().rstrip(",") in fillers for w in starts)
+    rate = hits / n
+    assert 0.03 <= rate <= 0.16  # ~8% at intensity 1.0
+    # Fired prefixes are capitalized versions of the canonical fillers.
+    assert all(
+        w in {f[0].upper() + f[1:] for f in FILLER_PREFIXES}
+        for w in starts
+        if w.lower().rstrip(",") in fillers
+    )
+
+
+def test_humanize_false_start_repeats_word() -> None:
+    text = "I need to update the address on my account right now"
+    outs = [humanize(text, random.Random(s)) for s in range(400)]
+    doubled = [out for out in outs if re.search(r"\b(\w+) \1\b", out)]
+    assert doubled  # ~5% of turns repeat one word
+    match = re.search(r"\b(\w+) \1\b", doubled[0])
+    assert match is not None
+
+
+def test_humanize_hesitation_at_clause_boundary() -> None:
+    text = "Yes sure, here is the reference number for you okay thanks"
+    hes = "|".join(h.rstrip(",") for h in HESITATIONS)
+    pattern = rf", ({hes}), "
+
+    def has_hesitation(seed: int) -> bool:
+        return re.search(pattern, humanize(text, random.Random(seed))) is not None
+
+    assert any(has_hesitation(s) for s in range(500))  # ~6% insert one
+    rate = sum(has_hesitation(s) for s in range(2000)) / 2000
+    assert 0.01 <= rate <= 0.13
+
+
+def test_humanize_never_corrupts_protected_tokens() -> None:
+    """Digit runs, entity-like codes and yes/no words survive verbatim."""
+    text = "yes my code AB12CD34 is tied to order 55021 so please confirm it now"
+    for seed in range(300):
+        out = humanize(text, random.Random(seed), intensity=3.0)
+        assert "AB12CD34" in out  # entity-like code intact
+        assert "55021" in out  # digit run intact
+        assert re.search(r"\byes\b", out)  # decision word intact
+        assert re.search(r"\bconfirm\b", out)
+
+
+def test_humanize_intensity_scales_rates() -> None:
+    text = "please move my appointment from morning to evening thanks"
+    n = 800
+
+    def changed(i: float) -> int:
+        return sum(humanize(text, random.Random(s), intensity=i) != text for s in range(n))
+
+    low, high = changed(0.25), changed(4.0)
+    assert high > low * 2  # intensity scales how often text is touched
+
+
+# ---------------------------------------------- F4/D2 struggle mode prompt
+
+
+def test_system_prompt_without_noise_has_no_struggle_section(
+    scenario: Scenario, persona: Persona
+) -> None:
+    """Default (severity None) and explicit 0 keep the legacy prompt."""
+    for kw in ({}, {"noise_severity": None}, {"noise_severity": 0.0}):
+        prompt = make_brain([], scenario, persona, **kw)[0].system_prompt()
+        assert "Struggling" not in prompt
+
+
+def test_system_prompt_struggle_section_gating_and_order(
+    scenario: Scenario, persona: Persona
+) -> None:
+    """>0 appends struggle mode AFTER natural speech and BEFORE the call-end
+    section; the HARD RULES stay supreme."""
+    prompt = make_brain([], scenario, persona, noise_severity=0.3)[0].system_prompt()
+
+    hard_idx = prompt.index("## HARD RULES")
+    natural_idx = prompt.index("## Natural speaking style")
+    struggle_idx = prompt.index("## Struggling through a bad line")
+    ending_idx = prompt.index("## Ending the call")
+    assert hard_idx < natural_idx < struggle_idx < ending_idx
+    # The struggle section itself defers to the hard rules.
+    assert "HARD RULES" in prompt[struggle_idx:ending_idx]
+    assert "take precedence" in prompt[struggle_idx:ending_idx]
+
+
+def test_system_prompt_unintelligible_reaction_rules(scenario: Scenario, persona: Persona) -> None:
+    """D2: one short repeat-request for garbled/[unintelligible] input, in
+    conversation language; never fabricate data over a mishearing."""
+    prompt = make_brain([], scenario, persona, noise_severity=0.4)[0].system_prompt()
+    struggle = prompt[prompt.index("## Struggling through a bad line") :]
+
+    assert "[unintelligible]" in struggle
+    assert "nahi suna" in struggle  # Hindi repeat-request example
+    assert "ONCE" in struggle  # exactly one short repeat-request
+    assert "same language" in struggle
+    assert "NEVER invent, guess, or fill in data" in struggle
+    assert "ask" in struggle  # ask rather than cover the mishearing
+    assert "push through impatiently" in struggle  # occasional push-through
+
+
+def test_system_prompt_overlap_talker_note_threshold(scenario: Scenario, persona: Persona) -> None:
+    """Overlap phrasing allowed only at severity >= 0.66 — and bracketed
+    markers like '[talks over]' are explicitly forbidden (never spoken)."""
+    mid = make_brain([], scenario, persona, noise_severity=0.65)[0].system_prompt()
+    assert "overlap" not in mid.lower()
+
+    severe = make_brain([], scenario, persona, noise_severity=0.66)[0].system_prompt()
+    struggle = severe[severe.index("## Struggling through a bad line") :]
+    assert "overlapping" in struggle or "overlap" in struggle
+    assert "[talks over]" in struggle  # named as forbidden
+    assert "produced by the runtime" in struggle
+
+
+def test_end_call_discipline_untouched_by_noise(scenario: Scenario, persona: Persona) -> None:
+    """The ending-the-call section is byte-identical with and without noise."""
+    clean = make_brain([], scenario, persona)[0].system_prompt()
+    noisy = make_brain([], scenario, persona, noise_severity=1.0)[0].system_prompt()
+    tail = "## Ending the call"
+    assert clean[clean.index(tail) :] == noisy[noisy.index(tail) :]

@@ -20,6 +20,7 @@ The brain never touches the network in unit tests: any client exposing
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -28,7 +29,7 @@ from eval_schemas.scenario import DecisionNode, EntitySpec, Persona, Scenario
 from google.genai import types
 
 DEFAULT_BRAIN_MODEL = "gemini-3.5-flash"
-DEFAULT_TEMPERATURE = 0.0
+DEFAULT_TEMPERATURE = 0.7
 
 END_CALL_REASONS = (
     "goal_resolved",
@@ -93,14 +94,165 @@ _OPENING_PLACEHOLDER = (
 
 _ENTITY_SEPARATOR = r"[\s._/\-]*"
 
+#: Fallback RNG for the NATO-hint coin flip when no rng is passed in
+#: (fixed seed keeps existing call sites deterministic).
+_DEFAULT_ENTITY_RNG = random.Random(0)
 
-def _tts_safe_entity(value: str) -> str:
-    """Space alphanumeric identifiers so TTS does not merge or drop characters."""
-    return " ".join(char.upper() for char in value if char.isalnum())
+#: NATO phonetic alphabet, used for occasional letter-by-letter hints.
+_NATO_ALPHABET: dict[str, str] = {
+    "A": "Alfa",
+    "B": "Bravo",
+    "C": "Charlie",
+    "D": "Delta",
+    "E": "Echo",
+    "F": "Foxtrot",
+    "G": "Golf",
+    "H": "Hotel",
+    "I": "India",
+    "J": "Juliett",
+    "K": "Kilo",
+    "L": "Lima",
+    "M": "Mike",
+    "N": "November",
+    "O": "Oscar",
+    "P": "Papa",
+    "Q": "Quebec",
+    "R": "Romeo",
+    "S": "Sierra",
+    "T": "Tango",
+    "U": "Uniform",
+    "V": "Victor",
+    "W": "Whiskey",
+    "X": "X-ray",
+    "Y": "Yankee",
+    "Z": "Zulu",
+}
+
+#: Seed used for the entity-hint RNG when the caller provides none.
+DEFAULT_ENTITY_RNG_SEED = 0
+
+_PROB_NATO_HINT = 0.15
+
+_NATURAL_SPEECH_SECTION = (
+    "## Natural speaking style\n"
+    "You are a real person on a phone call, not a form being read aloud. Vary your "
+    "phrasing from turn to turn — never repeat the same sentence structure twice in a "
+    "row. Mix short replies with occasional longer ones; real speech is uneven. It is "
+    "fine to use an occasional conversational filler ('um', 'well', 'you know'), a "
+    "false start you immediately correct, or a brief aside. Write text that is easy to "
+    "speak aloud naturally: contractions, everyday words, and a rhythm that carries "
+    "natural prosody rather than formal written prose. If any of this conflicts with "
+    "the HARD RULES above, follow the HARD RULES — they always take precedence."
+)
+
+#: Severity at or above which overlap-talker phrasing is also allowed (F4).
+_OVERLAP_SEVERITY_THRESHOLD = 0.66
+
+_STRUGGLE_MODE_SECTION = (
+    "## Struggling through a bad line\n"
+    "The connection right now is noisy: parts of what the agent says may reach you "
+    "garbled, clipped, or as [unintelligible]. React like a real caller would:\n"
+    "- When you could not properly hear the agent, ask ONCE, briefly and naturally, "
+    "for a repeat — in the same language the conversation is in (e.g. 'Sorry, nahi "
+    "suna — phir se?' or 'Sorry, you broke up — can you say that again?') — then move "
+    "on with your goal. Do not keep asking about the same thing.\n"
+    "- NEVER invent, guess, or fill in data to cover something you misheard. If you "
+    "are not sure what was said, say so and ask. A wrong guess is worse than asking "
+    "again.\n"
+    "- You may occasionally push through impatiently despite the noise ('hello? "
+    "hello? sun rahe ho?', 'are you there?') — but your actual requests and answers "
+    "still follow the decision rules exactly.\n"
+    "- If any of this conflicts with the HARD RULES above, follow the HARD RULES — "
+    "they always take precedence."
+)
+
+#: Appended to the struggle section when noise severity >= 0.66 (F4): the
+#: caller may phrase lines as if talking over the agent. Overlap itself is
+#: produced by the runtime audio layer — bracketed markers must never appear
+#: in spoken text.
+_OVERLAP_TALKER_NOTE = (
+    "- Talkers often overlap on a line this bad. You may phrase short replies so they "
+    "would start while the agent is still finishing — insistent, cutting in. Do NOT "
+    "write stage directions or bracketed markers such as '[talks over]': they would "
+    "be read aloud. Any overlapping speech is produced by the runtime, never by text."
+)
 
 
-def _normalize_entity_mentions(text: str, entities: list[EntitySpec]) -> str:
+def _struggle_mode_section(noise_severity: float) -> str:
+    """Struggle-mode prompt block for the given noise severity (F4/D2)."""
+    if noise_severity >= _OVERLAP_SEVERITY_THRESHOLD:
+        return f"{_STRUGGLE_MODE_SECTION}\n{_OVERLAP_TALKER_NOTE}"
+    return _STRUGGLE_MODE_SECTION
+
+
+def _group_digits(digits: str) -> list[str]:
+    """Chunk a digit run into pairs/triples (never a trailing single).
+
+    3 -> [3], 4 -> 2+2, 5 -> 2+3, 6 -> 2+2+2, 7 -> 2+2+3.
+    """
+    n = len(digits)
+    if n <= 3:
+        return [digits]
+    chunks: list[str] = []
+    pos = 0
+    while pos < n:
+        remaining = n - pos
+        if remaining == 1:
+            chunks[-1] += digits[pos]
+            break
+        if remaining == 3:
+            chunks.append(digits[pos:])
+            break
+        chunks.append(digits[pos : pos + 2])
+        pos += 2
+    return chunks
+
+
+def _tts_safe_entity(value: str, rng: random.Random | None = None) -> str:
+    """Render ``value`` so TTS reads every character, grouped like a real caller.
+
+    Letters are spoken individually (space-separated); digit runs are grouped
+    into pairs/triples with comma breath points ("A B, 12, 34"). With ~15%
+    probability per mention (drawn from ``rng`` when given), a NATO-alphabet
+    hint for the letters is appended — the same characters are still spoken
+    either way, so judge-visible correctness is preserved.
+    """
+    chars = [char.upper() for char in value if char.isalnum()]
+    if not chars:
+        return value
+
+    # Maximal runs of letters / digits.
+    runs: list[tuple[str, bool]] = []  # (run_text, is_digit_run)
+    for char in chars:
+        is_digit = char.isdigit()
+        if runs and runs[-1][1] == is_digit:
+            runs[-1] = (runs[-1][0] + char, is_digit)
+        else:
+            runs.append((char, is_digit))
+
+    parts: list[str] = []
+    for run, is_digit in runs:
+        if is_digit:
+            parts.extend(_group_digits(run))
+        else:
+            parts.append(" ".join(run))
+    rendered = ", ".join(parts)
+
+    if rng is not None and rng.random() < _PROB_NATO_HINT:
+        letters = [char for char in chars if char.isalpha() and char in _NATO_ALPHABET]
+        if letters:
+            hint = ", ".join(f"{letter} as in {_NATO_ALPHABET[letter]}" for letter in letters)
+            rendered = f"{rendered}, that's {hint}"
+    return rendered
+
+
+def _normalize_entity_mentions(
+    text: str,
+    entities: list[EntitySpec],
+    rng: random.Random | None = None,
+) -> str:
     """Canonicalize known character-by-character entities in simulator output."""
+    rng = rng if rng is not None else _DEFAULT_ENTITY_RNG
     normalized = text
     for entity in entities:
         if entity.spoken_style != "character-by-character":
@@ -111,7 +263,7 @@ def _normalize_entity_mentions(text: str, entities: list[EntitySpec]) -> str:
         pattern = rf"(?<![A-Za-z0-9]){_ENTITY_SEPARATOR.join(chars)}(?![A-Za-z0-9])"
         normalized = re.sub(
             pattern,
-            _tts_safe_entity(entity.value),
+            lambda _m, v=entity.value, r=rng: _tts_safe_entity(v, r),
             normalized,
             flags=re.IGNORECASE,
         )
@@ -173,6 +325,9 @@ class SimulatorBrain:
         persona: Persona,
         model_id: str = DEFAULT_BRAIN_MODEL,
         temperature: float = DEFAULT_TEMPERATURE,
+        *,
+        entity_rng_seed: int | None = None,
+        noise_severity: float | None = None,
     ) -> None:
         """
         Args:
@@ -186,12 +341,27 @@ class SimulatorBrain:
                 sandbox cannot verify live model IDs; production config
                 pins the real one.
             temperature: sampling temperature for the brain.
+            entity_rng_seed: optional seed for the entity-NATO-hint RNG
+                (D-ENTITY); when omitted, a fixed default seed is used so
+                behavior stays deterministic (and a module-level seeded
+                fallback keeps bare helper call sites working).
+            noise_severity: 0..1 SNR-derived noise level (F4/D2); ``None`` or
+                0 keeps the prompt unchanged. When > 0 a struggle-mode section
+                is appended after the natural-speech section: react to
+                garbled/[unintelligible] input with one short repeat-request,
+                never fabricate data over a mishearing. At >= 0.66 overlap-
+                talker phrasing is also allowed (without any bracketed stage
+                directions — those would be read aloud).
         """
         self._client = client
         self.model_id = model_id
         self._scenario = scenario
         self._persona = persona
         self._temperature = temperature
+        self.noise_severity = noise_severity if noise_severity is not None else 0.0
+        self._entity_rng = random.Random(
+            DEFAULT_ENTITY_RNG_SEED if entity_rng_seed is None else entity_rng_seed
+        )
         self._history: list[dict[str, Any]] = []
         self._pending_end_reason: str | None = None
 
@@ -229,6 +399,12 @@ class SimulatorBrain:
             "## HARD RULES\n"
             + "\n".join(f"{i}. {rule}" for i, rule in enumerate(_HARD_RULES, start=1))
         )
+        # Appended AFTER the hard rules so metric rules keep precedence (B2).
+        sections.append(_NATURAL_SPEECH_SECTION)
+        # Struggle mode sits after natural speech, still below the HARD RULES
+        # (F4/D2); the ending-the-call section stays untouched and last.
+        if self.noise_severity > 0:
+            sections.append(_struggle_mode_section(self.noise_severity))
         sections.append(
             "## Ending the call\n"
             "Use the end_call tool to hang up, and ONLY under one of its six listed "
@@ -306,7 +482,7 @@ class SimulatorBrain:
 
         text = " ".join(texts).strip() or None
         if text:
-            text = _normalize_entity_mentions(text, self._scenario.entities)
+            text = _normalize_entity_mentions(text, self._scenario.entities, self._entity_rng)
 
         if saw_end_call and text:
             # Rule 2, enforced mechanically: deliver the goodbye text now,
