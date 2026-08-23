@@ -70,6 +70,7 @@ version = "0.0.1"
 source = { editable = "services/api" }
 dependencies = [
     { name = "eval-aggregation" },
+    { name = "eval-evidence" },
     { name = "eval-gate" },
     { name = "eval-schemas" },
     { name = "fastapi" },
@@ -92,6 +93,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "eval-aggregation", editable = "libs/aggregation" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-gate", editable = "libs/gate" },
     { name = "eval-schemas", editable = "libs/schemas" },
     { name = "fastapi", specifier = ">=0.115" },

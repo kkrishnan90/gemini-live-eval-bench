@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from eval_aggregation import ThresholdSet, estimate_run, recompute
-from eval_schemas import Run
+from eval_schemas import Run, Scenario
 from fastapi import APIRouter, HTTPException, Request
 from orchestrator import plan_trials, resolve_perturbation
 from sqlalchemy.exc import IntegrityError
 
 from ..aggregate import build_results
+from ..evidence_gate import (
+    snapshot_evidence_instrument,
+    validate_run_scenarios,
+    validation_detail,
+)
 from ..models import (
     CostEstimateModel,
     RecomputeRequest,
@@ -77,6 +82,23 @@ async def create_run(
             detail=f"unknown or unapproved scenario ids: {invalid_scenarios}",
         )
 
+    resolved_scenarios = [
+        Scenario.model_validate(row["payload"]) for row in scenario_rows if row is not None
+    ]
+    invalid_evidence = validate_run_scenarios(
+        resolved_scenarios,
+        run.simulator_config,
+    )
+    if invalid_evidence:
+        raise HTTPException(
+            status_code=422,
+            detail=validation_detail(
+                invalid_evidence,
+                mode=run.simulator_config.condition_evidence_mode,
+                message="run scenarios violate the selected condition-evidence contract",
+            ),
+        )
+
     inline_ids = {config.config_id for config in extra_configs}
     missing_configs = [
         config_id
@@ -94,6 +116,8 @@ async def create_run(
                 "or include full agent_configs in the run request"
             ),
         )
+
+    snapshot_evidence_instrument(run)
 
     estimate = estimate_run(
         n_scenarios=len(run.scenario_set),

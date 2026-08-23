@@ -46,6 +46,27 @@ def _walk_tree(nodes: list[DecisionNode]) -> Iterable[DecisionNode]:
         yield from _walk_tree(node.children)
 
 
+def is_typed_evidence_candidate(scenario: Scenario) -> bool:
+    """Return whether a scenario contains any v1 typed-evidence authoring.
+
+    Historical scenarios may contain legacy text or name-level tool-result
+    predicates.  Those remain reviewable for control/experimental series.
+    Any explicit node kind, structured speech/attempt predicate, or
+    expectation binding opts the *whole* scenario into the harness contract;
+    partial migrations therefore fail validation instead of being mistaken
+    for wholly legacy content.
+    """
+
+    nodes = tuple(_walk_tree(scenario.decision_tree))
+    return any(
+        node.evidence_kind != "legacy_unclassified"
+        or node.required_agent_speech
+        or node.required_tool_attempts
+        or any(predicate.expectation_id for predicate in node.required_tool_results)
+        for node in nodes
+    ) or any(call.expectation_id for call in scenario.expected_tool_calls)
+
+
 def _synthetic_exemplars(predicate: AgentSpeechPredicate) -> tuple[str, ...]:
     combinations = product(
         *(
@@ -442,6 +463,13 @@ def validate_scenario_evidence(
         return EvidenceValidationReport(tuple(violations))
 
     nodes = list(_walk_tree(scenario.decision_tree))
+    if not is_typed_evidence_candidate(scenario):
+        violations.append(
+            EvidenceViolation(
+                code="legacy_scenario_in_harness",
+                detail="headline harness evidence requires typed scenario evidence",
+            )
+        )
     violations.extend(_validate_node_classes(scenario, nodes))
     violations.extend(_validate_expected_tools(scenario, nodes))
     violations.extend(_validate_ambiguity(nodes))

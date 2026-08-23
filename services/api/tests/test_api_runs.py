@@ -1,7 +1,7 @@
 """/runs: create + estimate + launch stub, list/detail, threshold recompute."""
 
 import pytest
-from api_fixtures import RUN_ID, sample_api_run
+from api_fixtures import RUN_ID, sample_api_run, typed_speech_scenario_payload
 
 pytestmark = pytest.mark.usefixtures("stored_scenarios")
 
@@ -82,6 +82,132 @@ async def test_create_run_rejects_unknown_agent_config_without_persisting(client
     assert resp.status_code == 422
     assert "cfgA" in resp.json()["detail"]
     assert (await client.get("/runs/run-missing-config")).status_code == 404
+
+
+def _run_payload_for_scenarios(run_id: str, scenario_ids: list[str], *, mode: str) -> dict:
+    payload = sample_api_run().model_dump(mode="json")
+    payload["run_id"] = run_id
+    payload["scenario_set"] = scenario_ids
+    payload["simulator_config"]["condition_evidence_mode"] = mode
+    payload["simulator_config"]["evidence_contract_version"] = {
+        "harness_evidence": "harness-evidence-v1",
+        "model_claim_experimental": "model-claim-v1",
+        "legacy_unclassified": "legacy-v1",
+    }[mode]
+    payload.pop("simulator_config_hash", None)
+    return payload
+
+
+async def _create_and_approve_typed_scenario(client, scenario_id: str) -> None:
+    created = await client.post("/scenarios", json=typed_speech_scenario_payload(scenario_id))
+    assert created.status_code == 201, created.text
+    approved = await client.post(
+        f"/scenarios/{scenario_id}/review",
+        json={"action": "approve", "reviewer": "api-test"},
+    )
+    assert approved.status_code == 200, approved.text
+
+
+async def test_harness_run_rejects_legacy_scenario_before_estimate_or_fanout(
+    client, launched_msgs, stored_configs, monkeypatch
+):
+    def unexpected_estimate(**_kwargs):
+        raise AssertionError("cost estimation must not run for invalid evidence")
+
+    monkeypatch.setattr("api.routers.runs.estimate_run", unexpected_estimate)
+    payload = _run_payload_for_scenarios(
+        "run-invalid-legacy-harness", ["s1"], mode="harness_evidence"
+    )
+
+    response = await client.post("/runs?launch=true", json=payload)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["condition_evidence_mode"] == "harness_evidence"
+    assert detail["scenarios"][0]["scenario_id"] == "s1"
+    assert any(
+        violation["code"] == "legacy_scenario_in_harness"
+        for violation in detail["scenarios"][0]["violations"]
+    )
+    assert launched_msgs == []
+    assert (await client.get("/runs/run-invalid-legacy-harness")).status_code == 404
+
+
+async def test_harness_run_batch_validation_is_atomic(
+    client, launched_msgs, stored_configs, monkeypatch
+):
+    await _create_and_approve_typed_scenario(client, "typed-batch-valid")
+
+    def unexpected_estimate(**_kwargs):
+        raise AssertionError("cost estimation must not run for an invalid batch")
+
+    monkeypatch.setattr("api.routers.runs.estimate_run", unexpected_estimate)
+    payload = _run_payload_for_scenarios(
+        "run-invalid-batch",
+        ["typed-batch-valid", "s1"],
+        mode="harness_evidence",
+    )
+
+    response = await client.post("/runs?launch=true", json=payload)
+
+    assert response.status_code == 422
+    assert [row["scenario_id"] for row in response.json()["detail"]["scenarios"]] == ["s1"]
+    assert launched_msgs == []
+    assert (await client.get("/runs/run-invalid-batch")).status_code == 404
+
+
+async def test_valid_harness_run_persists_instrument_snapshot(client, stored_configs):
+    await _create_and_approve_typed_scenario(client, "typed-run-valid")
+    payload = _run_payload_for_scenarios(
+        "run-valid-harness", ["typed-run-valid"], mode="harness_evidence"
+    )
+    payload["metadata"] = {"condition_evidence_instrument": {"matcher_version": "spoofed"}}
+
+    response = await client.post("/runs", json=payload)
+
+    assert response.status_code == 201, response.text
+    stored = (await client.get("/runs/run-valid-harness")).json()["payload"]
+    identity = stored["metadata"]["condition_evidence_instrument"]
+    assert identity == {
+        "mode": "harness_evidence",
+        "contract_version": "harness-evidence-v1",
+        "matcher_applied": True,
+        "matcher_version": "deterministic-speech-v1",
+        "equivalence_table_version": "hi-en-core-v1",
+    }
+
+
+async def test_typed_scenario_remains_available_to_experimental_series(client, stored_configs):
+    await _create_and_approve_typed_scenario(client, "typed-experimental")
+    payload = _run_payload_for_scenarios(
+        "run-typed-experimental",
+        ["typed-experimental"],
+        mode="model_claim_experimental",
+    )
+
+    response = await client.post("/runs", json=payload)
+
+    assert response.status_code == 201, response.text
+    stored = (await client.get("/runs/run-typed-experimental")).json()["payload"]
+    identity = stored["metadata"]["condition_evidence_instrument"]
+    assert identity["mode"] == "model_claim_experimental"
+    assert identity["contract_version"] == "model-claim-v1"
+    assert identity["matcher_applied"] is False
+
+
+async def test_run_rejects_condition_evidence_version_mismatch(client, stored_configs):
+    await _create_and_approve_typed_scenario(client, "typed-version")
+    payload = _run_payload_for_scenarios(
+        "run-version-mismatch", ["typed-version"], mode="harness_evidence"
+    )
+    payload["simulator_config"]["evidence_contract_version"] = "legacy-v1"
+
+    response = await client.post("/runs", json=payload)
+
+    assert response.status_code == 422
+    violations = response.json()["detail"]["scenarios"][0]["violations"]
+    assert any(v["code"] == "evidence_contract_version_mismatch" for v in violations)
+    assert (await client.get("/runs/run-version-mismatch")).status_code == 404
 
 
 async def test_list_runs_with_counters(client, seeded):

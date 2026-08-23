@@ -339,3 +339,24 @@ class ApiStore:
             scenario.review.comments = comments
         await self.upsert_scenario(scenario)
         return await self.get_scenario(scenario_id)
+
+    async def mark_scenario_needs_edit(
+        self,
+        scenario_id: str,
+        *,
+        reviewer: str,
+        comments: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist a failed approval attempt without granting approval."""
+
+        row = await self.get_scenario(scenario_id)
+        if row is None:
+            return None
+        scenario = Scenario.model_validate(row["payload"])
+        scenario.review.status = "needs_edit"
+        scenario.review.reviewer = reviewer
+        scenario.review.reviewed_at = _now().isoformat()
+        if comments is not None:
+            scenario.review.comments = comments
+        await self.upsert_scenario(scenario)
+        return await self.get_scenario(scenario_id)

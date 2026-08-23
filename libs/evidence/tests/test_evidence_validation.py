@@ -114,6 +114,18 @@ def test_harness_rejects_legacy_version_and_legacy_node():
     assert "legacy_node_in_harness" in codes
 
 
+def test_harness_rejects_wholly_legacy_scenario_without_nodes():
+    scenario = Scenario(
+        scenario_id="legacy-empty",
+        domain="zomato",
+        intent_type="single",
+        user_goal="Get delivery help",
+        persona_id="patient",
+    )
+
+    assert "legacy_scenario_in_harness" in violation_codes(scenario)
+
+
 def test_harness_rejects_malformed_version_token():
     codes = violation_codes(
         speech_scenario(),
