@@ -226,9 +226,10 @@ run so regressions are attributable.
    sweep scored release evidence by age alone.
 4. Remove the same targeted run prefix from GCS when its artifacts are test
    debris: `gs://gemini-live-eval-artifacts-account-pocs/trials/<run-id>/`.
-5. Restore the real orchestrator with Terraform using the deployed image tag
-   and `allow_unauthenticated=true`. Confirm database counts and seek both
-   subscriptions once more before launching new work.
+5. Restore the real orchestrator by re-applying the existing Terraform
+   configuration; image digests come from the current release tfvars. Preserve
+   the reviewed `allow_unauthenticated` setting. Confirm database counts and
+   seek both subscriptions once more before launching new work.
 
 ### 5.1 DLQ drain {#incident-dlq-drain}
 
