@@ -13,6 +13,7 @@ and acoustic variation (voice profile) stay independently controlled.
 
 from __future__ import annotations
 
+import random
 from dataclasses import replace
 from typing import Any
 
@@ -23,6 +24,36 @@ from trial_worker.tts.chirp3 import Chirp3Adapter
 from trial_worker.tts.gemini_tts import GeminiTtsAdapter
 
 DEFAULT_PROFILE_NAME = "en-neutral-f"
+
+#: Coupled persona-behavior presets (G2): one persona id each, coupling brain
+#: prompt style + voice profile + turn-policy params. ``gap_range_ms`` feeds
+#: :func:`trial_worker.simulator.policy.gap_range_for_persona` (preset ids
+#: take precedence over the patience mapping); ``think_bias`` and
+#: ``disfluency_intensity`` are consumed by the worker wiring. Keys are
+#: matched as substrings of ``persona.persona_id``.
+PERSONA_BEHAVIOR_PRESETS: dict[str, dict[str, Any]] = {
+    "aggressive-impatient": {"gap_range_ms": (80, 200)},
+    "elderly-slow": {"gap_range_ms": (900, 2200), "think_bias": True},
+    "forgetful-disorganized": {"disfluency_intensity": 2.0},
+}
+
+#: Per-trial style-wording paraphrases (B5): same intent, different wording so
+#: repeated synthesis does not reset into one identical style prefix.
+_STYLE_PARAPHRASES: tuple[Any, ...] = (
+    lambda s: s,
+    lambda s: f"{s}. Keep it natural and conversational",
+    lambda s: f"In a relaxed, conversational tone: {s}",
+)
+
+#: Pace hints embedded into the style prompt (chosen by seed; None = no hint).
+_PACE_HINTS: tuple[str | None, ...] = (
+    "speak slightly faster",
+    "speak slightly slower",
+    None,
+)
+
+#: Chirp3 speaking-rate jitter amplitude (D-BARGEIN companion: B5).
+_CHIRP_RATE_JITTER = 0.08
 
 #: Built-in starter set. Gemini prebuilt voice names (Kore/Charon/Aoede/...)
 #: are the documented Gemini-TTS voices; the Chirp entry uses a Cloud TTS
@@ -62,6 +93,60 @@ _BUILTINS: tuple[VoiceProfile, ...] = (
         provider="gemini_tts",
         voice_name="Charon",
         style_prompt="Speak like a calm, patient elderly caller, slowly and deliberately",
+    ),
+    # G2 coupled preset voices — one per PERSONA_BEHAVIOR_PRESETS id so the
+    # persona id couples prompt behavior + policy params + TTS delivery.
+    # aggressive-impatient: fast gaps, interrupts; audibly frustrated clipping.
+    VoiceProfile(
+        name="aggressive-impatient",
+        provider="gemini_tts",
+        voice_name="Fenrir",
+        style_prompt=(
+            "Speak like a fast, clipped, frustrated caller in a hurry: curt "
+            "impatient bursts, audible irritation, no patience for hold-ups"
+        ),
+    ),
+    # elderly-slow: long think pauses, asks for repeats; slow and deliberate.
+    VoiceProfile(
+        name="elderly-slow",
+        provider="gemini_tts",
+        voice_name="Charon",
+        style_prompt=(
+            "Speak like an elderly caller, slowly and deliberately: unhurried "
+            "measured pace with gentle pauses between phrases"
+        ),
+    ),
+    # forgetful-disorganized: false starts, self-corrections; scattered, unsure.
+    VoiceProfile(
+        name="forgetful-disorganized",
+        provider="gemini_tts",
+        voice_name="Puck",
+        style_prompt=(
+            "Speak like a scattered, unsure caller who keeps losing their "
+            "train of thought: hesitant starts, trailing off, self-correcting"
+        ),
+    ),
+    # Warm conversational Indian-English female caller (v0.9.0): natural
+    # everyday-conversation delivery rather than scripted narration.
+    VoiceProfile(
+        name="en-in-f-conversational",
+        provider="gemini_tts",
+        voice_name="Puck",
+        style_prompt=(
+            "Speak English like a warm, friendly Indian-English caller in an "
+            "everyday conversation: natural relaxed pace, expressive but "
+            "casual — never like reading a script or a news bulletin"
+        ),
+    ),
+    # Calm elderly male caller (v0.9.0): unhurried and gentle.
+    VoiceProfile(
+        name="en-elderly-m",
+        provider="gemini_tts",
+        voice_name="Charon",
+        style_prompt=(
+            "Speak like a calm elderly man on a phone call: gentle, measured "
+            "pace with natural pauses"
+        ),
     ),
     # Chirp 3: HD realtime fallback voice (§3 decision rule) — no style
     # prompt support; use for tight-latency / barge-in runs.
@@ -125,8 +210,11 @@ class VoiceRegistry:
         Precedence:
         1. ``persona.tts_style_prompt`` — the scenario supplied an explicit
            style: derive a profile from the default voice with that prompt.
-        2. ``persona.patience == "impatient"`` — the built-in impatient style.
-        3. The neutral default (``en-neutral-f``).
+        2. ``PERSONA_BEHAVIOR_PRESETS`` id substring match (G2) — a persona
+           whose ``persona_id`` contains e.g. ``aggressive-impatient`` gets
+           that preset's coupled voice + delivery style.
+        3. ``persona.patience == "impatient"`` — the built-in impatient style.
+        4. The neutral default (``en-neutral-f``).
         """
         if persona.tts_style_prompt:
             base = self.get(DEFAULT_PROFILE_NAME)
@@ -135,9 +223,36 @@ class VoiceRegistry:
                 name=f"persona-{persona.persona_id}",
                 style_prompt=persona.tts_style_prompt,
             )
+        for preset_id in PERSONA_BEHAVIOR_PRESETS:
+            if preset_id in persona.persona_id and preset_id in self._profiles:
+                return self.get(preset_id)
         if persona.patience == "impatient" and "impatient" in self._profiles:
             return self.get("impatient")
         return self.get(DEFAULT_PROFILE_NAME)
+
+    def variant_for_trial(self, profile: VoiceProfile, seed: int) -> VoiceProfile:
+        """Deterministically jitter a profile for one trial (plan B5).
+
+        Same (profile, seed) => same variant; different seeds vary among three
+        style-wording paraphrases and embed a pace hint ("speak slightly
+        faster"/"slower"/none) into gemini_tts profiles so per-turn re-synthesis
+        does not reset into an identical delivery. chirp3_hd profiles have no
+        style control — they get ±8% speaking-rate jitter on the existing
+        ``speaking_rate`` field instead (nominal 1.0 when unset). The base
+        profile and ``for_persona`` precedence are never modified.
+        """
+        rng = random.Random(seed)
+        if profile.provider == "chirp3_hd":
+            nominal = profile.speaking_rate if profile.speaking_rate else 1.0
+            rate = nominal * (1.0 + rng.uniform(-_CHIRP_RATE_JITTER, _CHIRP_RATE_JITTER))
+            return replace(profile, speaking_rate=round(rate, 3))
+
+        paraphrase = rng.choice(_STYLE_PARAPHRASES)
+        pace = rng.choice(_PACE_HINTS)
+        pieces = [paraphrase(profile.style_prompt)] if profile.style_prompt else []
+        if pace:
+            pieces.append(pace)
+        return replace(profile, style_prompt="; ".join(pieces) if pieces else None)
 
 
 def make_adapter(

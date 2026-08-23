@@ -10,7 +10,7 @@
  *  - live-pert-combined : heaviest noise bed, ~17.1 s drift over 145 s
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -37,6 +37,11 @@ const ARTIFACTS_DIR = join(
 function fixturePath(bundle: string, file: string): string {
   return join(ARTIFACTS_DIR, bundle, file)
 }
+
+const LEGACY_BUNDLES = ['probe-trial', 'live-trial-5', 'live-pert-combined'] as const
+const legacyFixturesPresent = LEGACY_BUNDLES.every((bundle) =>
+  existsSync(fixturePath(bundle, 'manifest.json')),
+)
 
 function readManifest(bundle: string): TrialManifest {
   return JSON.parse(readFileSync(fixturePath(bundle, 'manifest.json'), 'utf-8')) as TrialManifest
@@ -133,7 +138,13 @@ function strictlyIncreasing(slices: WavSlice[]): boolean {
 // ---------------------------------------------------------------------------
 // Tests
 
-describe('clock-true-replay: real legacy fixture bundles', () => {
+// These are verification fixtures captured from production, not source-tree
+// unit-test assets. A clean checkout (and the clean-slate deployment flow)
+// intentionally has no artifacts/ directory, so skip this fixture suite
+// rather than turning missing external evidence into a product test failure.
+const describeLegacyFixtures = legacyFixturesPresent ? describe : describe.skip
+
+describeLegacyFixtures('clock-true-replay: real legacy fixture bundles', () => {
   // -------------------------------------------------------------------------
   describe('probe-trial — pure-concat vintage', () => {
     it('user tier is "concat"; wavStartMs values are cumulative sent_ms', () => {

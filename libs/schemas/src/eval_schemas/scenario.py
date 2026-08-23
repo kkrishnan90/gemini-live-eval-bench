@@ -32,6 +32,26 @@ class Persona(StrictModel):
     tts_style_prompt: str | None = None
 
 
+class ToolResultPredicate(StrictModel):
+    """Harness-verifiable evidence required before a caller action is released.
+
+    ``result_path`` is a dot-separated path within a successful tool response.
+    When omitted, any response without an ``error`` object satisfies the
+    predicate.  These predicates are evaluated by the harness from the actual
+    model-under-test tool exchange; they are never delegated to the caller LLM.
+    """
+
+    tool_name: str
+    result_path: str | None = None
+    expected_value: Any = True
+
+
+class AgentTextPredicate(StrictModel):
+    """One of these phrases must occur in the latest evaluated-agent turn."""
+
+    any_of: list[str]
+
+
 class DecisionNode(StrictModel):
     """One node of the scenario decision tree.
 
@@ -43,6 +63,8 @@ class DecisionNode(StrictModel):
     node_id: str
     condition: str
     action: str
+    required_tool_results: list[ToolResultPredicate] = Field(default_factory=list)
+    required_agent_text: list[AgentTextPredicate] = Field(default_factory=list)
     children: list["DecisionNode"] = Field(default_factory=list)
 
 

@@ -2,8 +2,9 @@
 
 Stage 1 (free, deterministic): :func:`eval_gate.valid_end.check_valid_end`.
 Stage 2 (LLM): Behavioral Fidelity judge over the §7.5 conversation trace.
-Stage 3 (LALM): User Speech Fidelity judge per user turn, on the user-channel
-WAV sliced by the bus ``user_speech_start``/``user_speech_end`` timestamps.
+Stage 3 (LALM): User Speech Fidelity judge per user turn, on the simulator's
+pre-perturbation ``user_dry.wav`` when present (legacy fallback: ``user.wav``),
+sliced by the bus ``user_speech_start``/``user_speech_end`` timestamps.
 
 Any failure ⇒ ``GateReport(verdict="rerun", stage, detail)`` and later stages
 never run (no judge tokens are spent on invalid samples). All-pass ⇒
@@ -236,8 +237,12 @@ async def run_gate(
             ),
         )
 
-    # Stage 2 — Behavioral Fidelity (LLM judge on the derived trace).
-    trace = build_trace(bus_events, audit_events)
+    # Stage 2 — Behavioral Fidelity judges whether the simulator followed its
+    # authored decision tree. Use its pre-perturbation bus text for caller
+    # turns, not the benchmarked agent's input transcription. The latter is
+    # deliberately degraded by noise/codec perturbations and remains the
+    # correct source for downstream agent scoring.
+    trace = build_trace(bus_events, audit_events, user_text_source="authored")
     bf = await bf_judge.judge(
         goal=scenario.user_goal,
         decision_tree=_render_decision_tree(scenario),
@@ -262,8 +267,12 @@ async def run_gate(
             ),
         )
 
-    # Stage 3 — User Speech Fidelity (LALM judge on per-turn WAV slices).
-    wav = user_wav_reader(artifacts_dir / "user.wav")
+    # Stage 3 — User Speech Fidelity validates the simulator's rendition, not
+    # the deliberately degraded channel presented to the agent under test.
+    # Format-v3 artifacts carry both. Legacy trials have only user.wav.
+    dry_path = artifacts_dir / "user_dry.wav"
+    speech_path = dry_path if dry_path.exists() else artifacts_dir / "user.wav"
+    wav = user_wav_reader(speech_path)
     timeline_origin_ms = 0.0
     manifest_path = artifacts_dir / "manifest.json"
     if manifest_path.exists():
@@ -276,6 +285,7 @@ async def run_gate(
         [(text, [(audio, "audio/wav")]) for _, text, audio, _ in sliced]
     )
     usf_dict = {
+        "audio_source": speech_path.name,
         "min_rating": batch.min_rating,
         "per_turn": [
             {"turn": turn_no, "rating": rating.rating, "entity_issues": rating.entity_issues}

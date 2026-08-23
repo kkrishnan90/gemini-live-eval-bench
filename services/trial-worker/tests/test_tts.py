@@ -296,6 +296,67 @@ def test_for_persona_explicit_style_prompt_overrides():
     assert profile.provider == "gemini_tts"
 
 
+# ------------------------------------------------- v0.9.0 voices + variants
+
+
+def test_new_builtin_voices_resolve():
+    registry = VoiceRegistry()
+    indian = registry.get("en-in-f-conversational")
+    assert indian.provider == "gemini_tts"
+    assert indian.voice_name == "Puck"
+    assert indian.style_prompt and "Indian-English" in indian.style_prompt
+
+    elderly = registry.get("en-elderly-m")
+    assert elderly.provider == "gemini_tts"
+    assert elderly.voice_name == "Charon"
+    assert elderly.style_prompt and "elderly" in elderly.style_prompt
+
+
+def test_variant_for_trial_gemini_deterministic_and_varied():
+    base = VoiceRegistry().get("en-accent-in")
+    variants = [VoiceRegistry().variant_for_trial(base, seed) for seed in range(40)]
+
+    # Deterministic per (profile, seed).
+    assert all(v == VoiceRegistry().variant_for_trial(base, s) for s, v in enumerate(variants))
+    # Identity fields untouched; the base profile is never mutated.
+    assert all(
+        v.name == base.name
+        and v.provider == base.provider
+        and v.voice_name == base.voice_name
+        and v.language_code == base.language_code
+        for v in variants
+    )
+    assert base.style_prompt == "Speak English with a strong Indian accent"
+    # Style wording varies among 3 paraphrases; pace hints vary by seed.
+    styles = {v.style_prompt for v in variants}
+    assert len(styles) >= 3
+    pace_words = {"faster", "slower"}
+    hinted = [v for v in variants if any(w in (v.style_prompt or "") for w in pace_words)]
+    unhinted = [v for v in variants if v.style_prompt and "slightly" not in v.style_prompt]
+    assert hinted and unhinted  # both pace branches occur across seeds
+
+
+def test_variant_for_trial_gemini_without_style_gets_pace_only():
+    base = VoiceRegistry().get("en-neutral-f")
+    seen = {VoiceRegistry().variant_for_trial(base, seed).style_prompt for seed in range(30)}
+    # Either unchanged (pace=None) or a pure pace hint — never garbage.
+    assert None in seen or all(s is None or "slightly" in s for s in seen)
+    assert any(s and "slightly" in s for s in seen)  # some seed picks a hint
+
+
+def test_variant_for_trial_chirp_jitters_speaking_rate():
+    base = CHIRP_PROFILE  # speaking_rate=1.2
+    rates = [VoiceRegistry().variant_for_trial(base, seed).speaking_rate for seed in range(50)]
+    assert all(r is not None for r in rates)
+    assert all(abs(r - 1.2) <= 1.2 * 0.08 + 1e-9 for r in rates)
+    assert len(set(rates)) > 1  # actually jitters
+    assert VoiceRegistry().variant_for_trial(base, 7) == VoiceRegistry().variant_for_trial(base, 7)
+
+    unset = VoiceProfile(name="u", provider="chirp3_hd", voice_name="x")
+    rate = VoiceRegistry().variant_for_trial(unset, 11).speaking_rate
+    assert rate is not None and 0.92 <= rate <= 1.08  # nominal 1.0 ± 8%
+
+
 def test_make_adapter_dispatches_by_provider():
     genai_client = FakeGenaiClient(FakeGenerateResponse())
     tts_client = FakeTextToSpeechClient(FakeSynthesizeResponse())

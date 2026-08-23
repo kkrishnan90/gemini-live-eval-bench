@@ -39,6 +39,8 @@ __all__ = [
     "CostReconciliation",
     "RateCard",
     "estimate_run",
+    "per_trial_tokens",
+    "per_simulator_live_tokens",
     "reconcile",
 ]
 
@@ -59,6 +61,9 @@ class RateCard:
     system_instruction_tokens: int = 2_000
     turns_per_minute: float = 4.0
     agent_speaking_fraction: float = 0.5
+    simulator_system_instruction_tokens: int = 2_000
+    simulator_input_audio_fraction: float = 0.5
+    simulator_speaking_fraction: float = 0.5
 
 
 #: Placeholder card — inject real prices per deployment (see module docstring).
@@ -83,6 +88,9 @@ class CostEstimate:
     sim_usd: float
     judge_usd: float
     total_usd: float
+    simulator_backend: str = "gemini_tts"
+    simulator_billed_input_tokens_per_trial: float = 0.0
+    simulator_output_tokens_per_trial: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +103,11 @@ class CostEstimate:
             "sim_usd": self.sim_usd,
             "judge_usd": self.judge_usd,
             "total_usd": self.total_usd,
+            "simulator_backend": self.simulator_backend,
+            "simulator_billed_input_tokens_per_trial": (
+                self.simulator_billed_input_tokens_per_trial
+            ),
+            "simulator_output_tokens_per_trial": self.simulator_output_tokens_per_trial,
         }
 
 
@@ -108,6 +121,24 @@ def per_trial_tokens(avg_minutes: float, rates: RateCard) -> tuple[float, float]
     return billed_input, output
 
 
+def per_simulator_live_tokens(avg_minutes: float, rates: RateCard) -> tuple[float, float]:
+    """Token curve for the second Live session used by the caller.
+
+    The caller session listens to the evaluated agent and emits caller
+    speech, so its input/output fractions are explicit and independently
+    calibratable from production usage metadata.
+    """
+    full_audio = AUDIO_TOKENS_PER_SECOND * 60.0 * avg_minutes
+    n_turns = max(1, round(avg_minutes * rates.turns_per_minute))
+    triangular = (n_turns + 1) / 2.0
+    fresh_input = full_audio * rates.simulator_input_audio_fraction
+    billed_input = (
+        fresh_input * triangular + rates.simulator_system_instruction_tokens * n_turns
+    )
+    output = full_audio * rates.simulator_speaking_fraction
+    return billed_input, output
+
+
 def estimate_run(
     n_scenarios: int,
     k_clean: int,
@@ -118,6 +149,7 @@ def estimate_run(
     expected_rerun_rate: float = 0.15,
     *,
     n_configs: int = 1,
+    simulator_backend: str = "gemini_tts",
 ) -> CostEstimate:
     """Price a run before launch (per §15; see module docstring for the model).
 
@@ -134,7 +166,20 @@ def estimate_run(
         + output / 1e6 * rates.live_output_usd_per_1m_tokens
     )
     live_usd = expected * live_per_trial
-    sim_usd = expected * avg_minutes * rates.sim_usd_per_minute
+    simulator_billed_input = simulator_output = 0.0
+    if simulator_backend == "gemini_tts":
+        sim_usd = expected * avg_minutes * rates.sim_usd_per_minute
+    elif simulator_backend == "gemini_live_native":
+        simulator_billed_input, simulator_output = per_simulator_live_tokens(
+            avg_minutes, rates
+        )
+        simulator_live_per_trial = (
+            simulator_billed_input / 1e6 * rates.live_input_usd_per_1m_tokens
+            + simulator_output / 1e6 * rates.live_output_usd_per_1m_tokens
+        )
+        sim_usd = expected * simulator_live_per_trial
+    else:
+        raise ValueError(f"unsupported simulator_backend: {simulator_backend!r}")
     # judges only score gate-passing trials: planned trials, not reruns.
     judge_usd = trials * rates.judge_usd_per_trial
 
@@ -148,6 +193,9 @@ def estimate_run(
         sim_usd=sim_usd,
         judge_usd=judge_usd,
         total_usd=live_usd + sim_usd + judge_usd,
+        simulator_backend=simulator_backend,
+        simulator_billed_input_tokens_per_trial=simulator_billed_input,
+        simulator_output_tokens_per_trial=simulator_output,
     )
 
 
@@ -162,6 +210,10 @@ class CostReconciliation:
     actual_trials: int
     actual_input_tokens: int
     actual_output_tokens: int
+    actual_agent_input_tokens: int = 0
+    actual_agent_output_tokens: int = 0
+    actual_simulator_input_tokens: int = 0
+    actual_simulator_output_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -172,6 +224,10 @@ class CostReconciliation:
             "actual_trials": self.actual_trials,
             "actual_input_tokens": self.actual_input_tokens,
             "actual_output_tokens": self.actual_output_tokens,
+            "actual_agent_input_tokens": self.actual_agent_input_tokens,
+            "actual_agent_output_tokens": self.actual_agent_output_tokens,
+            "actual_simulator_input_tokens": self.actual_simulator_input_tokens,
+            "actual_simulator_output_tokens": self.actual_simulator_output_tokens,
         }
 
 
@@ -187,14 +243,39 @@ def reconcile(
     """
     trials = 0
     in_tokens = out_tokens = 0
+    agent_in = agent_out = simulator_in = simulator_out = 0
     actual_usd = 0.0
     for row in actual_usage_rows:
         if row is None:
             continue
         trials += 1
-        in_tokens += int(row.get("input_tokens", 0) or 0)
-        out_tokens += int(row.get("output_tokens", 0) or 0)
-        actual_usd += float(row.get("cost_usd", 0.0) or 0.0)
+        legs = row.get("legs")
+        if isinstance(legs, Mapping):
+            agent = legs.get("agent_under_test") or {}
+            simulator = legs.get("user_simulator") or {}
+            row_agent_in = int(agent.get("input_tokens", 0) or 0)
+            row_agent_out = int(agent.get("output_tokens", 0) or 0)
+            row_simulator_in = int(simulator.get("input_tokens", 0) or 0)
+            row_simulator_out = int(simulator.get("output_tokens", 0) or 0)
+            agent_in += row_agent_in
+            agent_out += row_agent_out
+            simulator_in += row_simulator_in
+            simulator_out += row_simulator_out
+            in_tokens += row_agent_in + row_simulator_in
+            out_tokens += row_agent_out + row_simulator_out
+            leg_cost = sum(
+                float(leg.get("cost_usd", 0.0) or 0.0)
+                for leg in (agent, simulator)
+            )
+            actual_usd += leg_cost or float(row.get("cost_usd", 0.0) or 0.0)
+        else:
+            row_input = int(row.get("input_tokens", 0) or 0)
+            row_output = int(row.get("output_tokens", 0) or 0)
+            in_tokens += row_input
+            out_tokens += row_output
+            agent_in += row_input
+            agent_out += row_output
+            actual_usd += float(row.get("cost_usd", 0.0) or 0.0)
     return CostReconciliation(
         estimated_usd=estimate.total_usd,
         actual_usd=actual_usd,
@@ -203,4 +284,8 @@ def reconcile(
         actual_trials=trials,
         actual_input_tokens=in_tokens,
         actual_output_tokens=out_tokens,
+        actual_agent_input_tokens=agent_in,
+        actual_agent_output_tokens=agent_out,
+        actual_simulator_input_tokens=simulator_in,
+        actual_simulator_output_tokens=simulator_out,
     )

@@ -484,6 +484,38 @@ describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
     // No legacy badge for v2 bundles.
     expect(screen.queryByText(/legacy recording/i)).toBeNull()
   })
+
+  it('keeps format-v3 synchronized bundles on the modern aligned path', async () => {
+    vi.stubGlobal('AudioContext', mockAudioContext())
+    legacyServer.use(
+      http.get('/artifacts/test-v3/manifest.json', () =>
+        HttpResponse.json({ ...v2FixtureManifest, format_version: 3 }),
+      ),
+      http.get('/artifacts/test-v3/bus_events.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v3/audit_log.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v3/completion.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v3/trial_result.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v3/user.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v3/agent.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v3/conversation.wav', () => new HttpResponse(null, { status: 404 })),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-v3']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText(/aligned to bus time/)).toBeInTheDocument()
+    expect(screen.queryByText(/unaligned \(legacy\)/i)).toBeNull()
+    expect(screen.queryByText(/re-scheduled from event log/i)).toBeNull()
+    expect(screen.queryByText(/legacy recording/i)).toBeNull()
+  })
 })
 
 // ---------------------------------------------------------------------------

@@ -20,12 +20,31 @@ class OrchestratorSettings(BaseSettings):
     db_password: str | None = Field(
         default=None, validation_alias=AliasChoices("ORCH_DB_PASSWORD", "DB_PASSWORD")
     )
-    project: str = "account-pocs"
+    project: str = Field(
+        default="account-pocs",
+        validation_alias=AliasChoices("ORCH_PROJECT", "GOOGLE_CLOUD_PROJECT"),
+    )
+    vertex_location: str = Field(
+        default="us-central1",
+        validation_alias=AliasChoices(
+            "ORCH_VERTEX_LOCATION",
+            "LIVE_API_LOCATION",
+            "GOOGLE_CLOUD_LOCATION",
+        ),
+    )
     trials_topic: str = "gemini-live-eval-trials"
     trials_subscription: str = "gemini-live-eval-trials-worker"
     governor_live_cap: int = 3
+    governor_trial_cap: int = 3
     governor_gemini_qpm: int = 60
     governor_tts_qps: int = 10
+    simulator_live_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "ORCH_SIMULATOR_LIVE_ENABLED",
+            "SIMULATOR_LIVE_ENABLED",
+        ),
+    )
 
     @property
     def effective_database_url(self) -> str:

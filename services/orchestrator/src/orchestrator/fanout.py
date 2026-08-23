@@ -11,8 +11,10 @@ short timeout so a missing emulator fails fast instead of hanging.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+from copy import deepcopy
 from typing import Any
 
 from eval_schemas import Run
@@ -36,6 +38,13 @@ def plan_trials(
     """
     scenarios = scenarios if scenarios is not None else run.scenario_set
     configs = configs if configs is not None else run.agent_config_ids
+    simulator = getattr(run, "simulator_config", None)
+    simulator_snapshot = (
+        simulator.model_dump(mode="json")
+        if simulator is not None and hasattr(simulator, "model_dump")
+        else simulator
+    )
+    simulator_hash = getattr(run, "simulator_config_hash", None)
     messages: list[dict[str, Any]] = []
     for config_id in configs:
         for scenario_id in scenarios:
@@ -44,16 +53,27 @@ def plan_trials(
             for perturbation_id, k in conditions:
                 cond = perturbation_id if perturbation_id is not None else "clean"
                 for n in range(k):
-                    messages.append(
-                        {
-                            "trial_id": f"{run.run_id}-{config_id}-{scenario_id}-{cond}-t{n}",
-                            "run_id": run.run_id,
-                            "scenario_id": scenario_id,
-                            "agent_config_id": config_id,
-                            "perturbation_id": perturbation_id,
-                            "trial_index": n,
-                        }
-                    )
+                    trial_id = f"{run.run_id}-{config_id}-{scenario_id}-{cond}-t{n}"
+                    message = {
+                        "trial_id": trial_id,
+                        "run_id": run.run_id,
+                        "scenario_id": scenario_id,
+                        "agent_config_id": config_id,
+                        "perturbation_id": perturbation_id,
+                        "trial_index": n,
+                        # Independent but exactly reproducible caller/acoustic
+                        # realization for every planned trial. Repeated trials
+                        # must not all fall back to TrialSpec.seed == 0.
+                        "seed": int.from_bytes(
+                            hashlib.sha256(trial_id.encode()).digest()[:8], "big"
+                        ),
+                    }
+                    if simulator_snapshot is not None:
+                        # Immutable per-run snapshot: workers never re-resolve
+                        # mutable simulator defaults after launch.
+                        message["simulator_config"] = deepcopy(simulator_snapshot)
+                        message["simulator_config_hash"] = simulator_hash
+                    messages.append(message)
     return messages
 
 

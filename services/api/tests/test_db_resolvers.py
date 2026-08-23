@@ -48,7 +48,7 @@ async def test_missing_rows_raise_lookup_error(resolvers):
 
 def test_perturbation_registry_stable_ids(resolvers):
     for alias, spec_id in [
-        ("noise", "noise-cafe-10db"),
+        ("noise", "noise-cafe-6db"),
         ("telephony", "telephony-mulaw"),
         ("combined", "combined-cafe10-mulaw"),
         ("bargein", "bargein-p1"),

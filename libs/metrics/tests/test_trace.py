@@ -41,6 +41,19 @@ class TestTurnIndexing:
         assert conv_trace.turn(2).agent_text == "It departs at 9 am sharp."
         assert conv_trace.turn(1).agent_text == "Your booking is confirmed for Friday."
 
+    def test_authored_source_isolated_from_corrupted_input_transcription(self):
+        trace = build_trace(
+            load_bus_events(FIXTURES / "conv_bus.jsonl"),
+            load_audit_events(FIXTURES / "conv_audit.jsonl"),
+            user_text_source="authored",
+        )
+        # The authored bus event says "10 am" while the agent-heard
+        # transcription says "ten a m.". Behavioral validation must see the
+        # former; ordinary scoring continues to use the latter by default.
+        assert trace.turn(3).user_text == "Actually make it 10 am."
+        assert trace.turn(3).user_segments[0].transcript_text == "Actually make it ten a m."
+        assert trace.turn(3).agent_text == "Sure, changed to 10 am. Goodbye."
+
     def test_starved_ms_accumulates_on_turn(self, conv_trace):
         assert conv_trace.turn(1).starved_ms == 40
 

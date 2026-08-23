@@ -1,0 +1,16 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'services/orchestrator/Dockerfile'
+      - '-t'
+      - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:${_TAG}'
+      - '.'
+images:
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:${_TAG}'
+substitutions:
+  _TAG: dev
+options:
+  machineType: 'E2_HIGHCPU_8'
+timeout: '1200s'

@@ -11,6 +11,7 @@ prefix     = "gemini-live-eval"
 # enable_services            = true
 # image_tag                  = "v0.1.0"
 # orchestrator_min_instances = 1 # set 0 between runs to save cost
+# simulator_live_enabled      = true # second Vertex Live caller session
 
 # --- LB + IAP: requires enable_services AND the manual OAuth consent screen
 #     (see infra/README.md / docs/runbook.md) ---

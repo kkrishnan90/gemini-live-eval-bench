@@ -1,8 +1,9 @@
 """eval-schemas: pydantic v2 models for every Live Eval Bench artifact."""
 
 from .agent_config import (
-    AgentConfig,
     DEFAULT_LIVE_MODEL,
+    AgentConfig,
+    AgentUnderTestModel,
     EntityTypeDef,
     LiveModelId,
     ToolDef,
@@ -21,6 +22,7 @@ from .run import (
     RunEstimates,
 )
 from .scenario import (
+    AgentTextPredicate,
     DecisionNode,
     EntitySpec,
     ExpectedToolCall,
@@ -28,6 +30,16 @@ from .scenario import (
     Scenario,
     ScenarioReview,
     StressTestResult,
+    ToolResultPredicate,
+)
+from .simulator_config import (
+    SIMULATOR_LIVE_MODEL,
+    LiveVoiceName,
+    SimulatorBackend,
+    SimulatorConfig,
+    SimulatorFeatureFlags,
+    SimulatorInteractionMode,
+    SimulatorVadMode,
 )
 from .trial import (
     BehavioralFidelity,
@@ -44,7 +56,9 @@ __all__ = [
     "DEFAULT_LIVE_MODEL",
     "DEFAULT_THRESHOLDS",
     "Aggregate",
+    "AgentTextPredicate",
     "AgentConfig",
+    "AgentUnderTestModel",
     "LiveModelId",
     "AuditEvent",
     "AuditEventType",
@@ -66,7 +80,15 @@ __all__ = [
     "RunEstimates",
     "Scenario",
     "ScenarioReview",
+    "SIMULATOR_LIVE_MODEL",
+    "LiveVoiceName",
+    "SimulatorBackend",
+    "SimulatorConfig",
+    "SimulatorFeatureFlags",
+    "SimulatorInteractionMode",
+    "SimulatorVadMode",
     "StressTestResult",
+    "ToolResultPredicate",
     "ToolDef",
     "Trial",
     "TrialArtifacts",

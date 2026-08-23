@@ -1,17 +1,83 @@
 # Live Eval Bench - Status
 
-**As of:** 2026-07-15 14:05 UTC  
-**Project / region:** `account-pocs` / `us-central1`  
-**Deployed release:** `v0.6.0`
+**As of:** 2026-08-22 05:45 UTC
+**Project / region:** `account-pocs` / `us-central1`
+**Deployed release:** `v0.10.0` (in-distribution realism + EVA parity)
 
 ## Production State
 
 | Component | Current state |
 |---|---|
-| API | Ready on `v0.6.0`; public; URL via `gcloud run services describe gemini-live-eval-api --region=us-central1 --format='value(status.url)'`; `/health` 200 |
-| Web | Ready on `v0.6.0`; public; URL via `gcloud run services describe gemini-live-eval-web --region=us-central1 --format='value(status.url)'`; `/api` proxy verified |
-| Orchestrator | Ready on `v0.6.0`; `GOVERNOR_LIVE_CAP=1` |
-| Cloud SQL / Pub/Sub / GCS / BigQuery | Healthy; all queues empty; artifacts bucket empty (CORS enabled); BQ no tables |
+| API / Orchestrator / Web / scenario-gen | All `v0.10.0`, Ready |
+| API `/health` 200; one user UAT run present (`run-…-mc3`, pre-v0.10 test data) |
+| Plan of record: `docs/realism-v010-plan.md` (incl. EVA-Bench paper parity audit) |
+
+## v0.10.0 — in-distribution realism & behavioral coupling (this release)
+
+Workspace: **990 tests, ruff clean**; built via Cloud Build (canonical pipeline).
+
+**Voice**: per-turn voice/style rotation (variant_for_trial finally wired);
+barge-in conditions drop the flat Chirp3 voice → streamed natural Gemini-TTS;
+acoustic filler cues (reduced "um…" forms) + pause markers; persona-coupled
+presets from the paper (aggressive-impatient interrupts, elderly-slow asks
+repeats, forgetful-disorganized self-corrects) coupling prompt+voice+timing.
+
+**Noise scene**: dynamic event beds (≥8 min non-repeating stitch, top-crest
+bursts replayed VAD-provocatively within ~6 dB of speech RMS, Poisson
+schedule); voice IR convolution w/ seeded wet mix 10–30% (proximity persona);
+near-field bed EQ; volume-fluctuation degradation stage (paper App G).
+
+**Behavioral coupling** (fixes "model never interrupted"): SNR-conditioned
+spontaneous interruptions (severity = (15−SNR)/15 scales probability to ≤0.35),
+struggle-mode brain prompts reacting to `[unintelligible]` with natural repeat
+requests, backchannels ON by default (trace builder now prices them out of
+turn indexing), interruption-density KPI with monotonic-across-SNR-ladder gate.
+
+**Measurement/parity**: `scripts/realism_kpis.py` (wpm/pauses/fillers/SNR/
+leg-balance/interruption density), `scripts/abx_study.py` blind harness,
+`scripts/variance_decomposition.py` (paper H.1/H.2 technique), full EVA
+interruption tag set incl. `[speaker likely cut itself off]`; noise alias now
+defaults to cafe-6dB with realistic ladder first.
+
+## v0.9.1 — sidebar tag removal + clean-slate reset
+
+## v0.9.0 — deployment-faithful playback & human caller (this release)
+
+Full audit + fix plan in `docs/realism-fix-plan.md` (validated findings with
+file:line refs). Four workstreams, all landed and workspace-green
+(892 unit tests, ruff clean, vitest green):
+
+1. **One acoustic scene for both legs** — agent leg now rendered through a
+   downlink scene (`agent_heard.wav`: telephony band + earpiece gain + room
+   tone) before the master mix; acoustic echo (AEC residue, −28 dB,
+   40–120 ms jittered) injected into the uplink from played quanta. Kills the
+   "cut/paste" two-worlds splice on `conversation.wav`.
+2. **Realistic capture chain order** — single-channel AGC moved AFTER noise
+   (noise-floor-adaptive gate), so the Lombard style prompt finally raises
+   effective SNR (was acoustically cancelled by AGC-first ordering);
+   telephony-band mic default; room-tone comfort floor replaces white hiss;
+   G.711-style PLC concealment instead of digital-zero drop holes.
+3. **Noise realism** — per-trial seeded bed phase (no more identical bed
+   opening every trial); per-environment early-reflection profiles; realistic
+   SNR ladder presets added (`noise-cafe-6db`, `noise-street-4db`,
+   `noise-traffic-in-4db`, `noise-crowd-3db`) alongside existing ids.
+4. **Human caller simulator** — brain temperature 0.0→0.7 + natural-speech
+   prompt section; text-level disfluency layer (fillers/false-starts/
+   hesitations, entity-safe, deterministic); grouped natural entity reading
+   (`AB1234` → "A B, 12, 34" + occasional NATO hint); log-normal turn gaps
+   with think/fast tails; persona-driven spontaneous barge-ins (impatient
+   0.15/default 0.05, earliest-wins merge with scripted spec); backchannel
+   slot behind `enable_backchannels` flag (off by default until trace-builder
+   prices them); caller-side mishearing under noise via `PerceptionFilter`
+   (corrupts only simulator input, never artifacts).
+5. **Recording masters** — mono dual-leg `conversation.wav` (real capture
+   format; legacy stereo matrix behind flag), new `user_dry.wav` pre-chain
+   track, wall-clock-deficit padding kills user/agent timeline drift,
+   manifest `format_version: 3` (additive keys).
+
+Deploy note: images built for `linux/amd64`; rolled via Cloud Run v2 API
+patches (services flat template; job nested under `template.template`);
+scenario-gen job REST patch has a binding quirk — used dockerized gcloud.
 
 ## v0.6.0 — new real noise beds, early barge-in, honest interruption markers (this release)
 

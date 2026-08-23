@@ -1,17 +1,19 @@
 steps:
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/api/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.5', '.']
+    args: ['build', '-f', 'services/api/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:${_TAG}', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/orchestrator/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.5', '.']
+    args: ['build', '-f', 'services/orchestrator/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:${_TAG}', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'services/scenario-gen/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.5', '.']
+    args: ['build', '-f', 'services/scenario-gen/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:${_TAG}', '.']
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'web/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.5', 'web/']
+    args: ['build', '-f', 'web/Dockerfile', '-t', 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:${_TAG}', 'web/']
 images:
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:v0.8.5'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:v0.8.5'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:v0.8.5'
-  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:v0.8.5'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:${_TAG}'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:${_TAG}'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:${_TAG}'
+  - 'us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:${_TAG}'
+substitutions:
+  _TAG: v0.11.0-live-simulator
 options:
   machineType: 'E2_HIGHCPU_8'
 timeout: '1200s'

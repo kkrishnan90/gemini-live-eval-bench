@@ -17,6 +17,11 @@ def test_end_call_reasons_are_valid(end_reason):
     assert not outcome.is_rerun
 
 
+def test_native_caller_adverse_end_reasons_are_scoreable():
+    for end_reason in ("user_abandoned", "agent_failed", "safety_stop"):
+        assert check_valid_end(end_reason, [], CONVO).verdict == "passed"
+
+
 def test_sim_error_is_rerun():
     outcome = check_valid_end("sim_error", [], CONVO)
     assert outcome.verdict == "rerun"

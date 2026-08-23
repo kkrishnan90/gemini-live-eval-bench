@@ -10,7 +10,7 @@ import type {
   LiveModelId,
   ToolDef,
 } from '../api/types'
-import { DEFAULT_LIVE_MODEL, LIVE_MODEL_IDS } from '../api/types'
+import { DEFAULT_LIVE_MODEL } from '../api/types'
 import { lintToolNames, type LintFinding } from '../lib/lint'
 import {
   ZOMATO_RECOMMENDED_COUNTS,
@@ -45,7 +45,13 @@ export interface WizardState {
   overview: string
   resolutionDefinition: string
   policies: string
-  configs: { config_id: string; system_instruction: string; voice: string; language: string; model: LiveModelId }[]
+  configs: {
+    config_id: string
+    system_instruction: string
+    voice: string
+    language: string
+    model: LiveModelId
+  }[]
   tools: { name: string; description: string; parametersJson: string }[]
   entityTypes: EntityTypeDef[]
   thresholds: Record<string, number>
@@ -75,7 +81,15 @@ const initialState: WizardState = {
   overview: '',
   resolutionDefinition: '',
   policies: '',
-  configs: [{ config_id: 'baseline-v1', system_instruction: '', voice: 'Kore', language: 'en-US', model: DEFAULT_LIVE_MODEL }],
+  configs: [
+    {
+      config_id: 'baseline-v1',
+      system_instruction: '',
+      voice: 'Kore',
+      language: 'en-US',
+      model: DEFAULT_LIVE_MODEL,
+    },
+  ],
   tools: [
     { name: '', description: '', parametersJson: '{\n  "type": "object",\n  "properties": {}\n}' },
   ],
@@ -386,9 +400,7 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
   const recoveredRef = useRef(false)
   useEffect(() => {
     if (recoveredRef.current || !serverJobs.data || gen.phase !== 'idle') return
-    const active = serverJobs.data.find(
-      (j) => j.status === 'pending' || j.status === 'running',
-    )
+    const active = serverJobs.data.find((j) => j.status === 'pending' || j.status === 'running')
     // Once we've decided (with or without an active job), don't attempt again.
     recoveredRef.current = true
     if (active) {
@@ -471,7 +483,10 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
       <div className="card">
         {step === 'use-case' && (
           <>
-            <div className="row" style={{ alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+            <div
+              className="row"
+              style={{ alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}
+            >
               <button type="button" className="btn" onClick={loadSample}>
                 {ZOMATO_SAMPLE_LABEL}
               </button>
@@ -574,23 +589,13 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                     />
                   </label>
                   <label className="field">
-                    <span>Live model</span>
-                    <select
+                    <span>Evaluated Live model · fixed benchmark invariant</span>
+                    <input
                       aria-label={`Live model for config ${i + 1}`}
+                      className="mono"
                       value={c.model}
-                      onChange={(e) => {
-                        const configs = state.configs.map((x, j) =>
-                          j === i ? { ...x, model: e.target.value as LiveModelId } : x,
-                        )
-                        patch({ configs })
-                      }}
-                    >
-                      {LIVE_MODEL_IDS.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
+                      readOnly
+                    />
                   </label>
                   {state.configs.length > 1 && (
                     <button
@@ -903,8 +908,8 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
             </div>
             {nMulti > 0 && nSingle < 2 && (
               <p role="alert" className="small field-error" style={{ margin: 0 }}>
-                Multi-intent scenarios are composed from at least 2 single-intent scenarios
-                — set single-intent ≥ 2 or multi-intent to 0 (requested single={nSingle}).
+                Multi-intent scenarios are composed from at least 2 single-intent scenarios — set
+                single-intent ≥ 2 or multi-intent to 0 (requested single={nSingle}).
               </p>
             )}
             <div className="row">
@@ -951,33 +956,39 @@ export function OnboardingWizard({ pollIntervalMs = 3000 }: { pollIntervalMs?: n
                 )}
                 {gen.status === 'done' && (
                   <div className="stack" style={{ gap: 8 }}>
-                    {gen.counts && (() => {
-                      const { inserted, expected, discarded, discard_reasons } = gen.counts
-                      const isPartial =
-                        discard_reasons && discard_reasons.length > 0
-                      const headline = isPartial
-                        ? `${inserted ?? gen.counts.passed_consistency} of ${expected ?? '?'} scenarios generated — ${discarded} discarded`
-                        : `Generated ${gen.counts.generated} · passed checks ${gen.counts.passed_consistency} · discarded ${discarded} · verified solvable ${gen.counts.stress_passed}`
-                      return (
-                        <>
-                          <p className="small" style={{ margin: 0 }}>{headline}</p>
-                          {isPartial && discard_reasons && (
-                            <details>
-                              <summary className="small muted" style={{ cursor: 'pointer' }}>
-                                {discarded} slot{discarded === 1 ? '' : 's'} discarded — see reasons
-                              </summary>
-                              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 16 }}>
-                                {discard_reasons.map((d) => (
-                                  <li key={d.scenario_id} className="muted">
-                                    <strong>{d.scenario_id}</strong>: {d.reason}
-                                  </li>
-                                ))}
-                              </ul>
-                            </details>
-                          )}
-                        </>
-                      )
-                    })()}
+                    {gen.counts &&
+                      (() => {
+                        const { inserted, expected, discarded, discard_reasons } = gen.counts
+                        const isPartial = discard_reasons && discard_reasons.length > 0
+                        const headline = isPartial
+                          ? `${inserted ?? gen.counts.passed_consistency} of ${expected ?? '?'} scenarios generated — ${discarded} discarded`
+                          : `Generated ${gen.counts.generated} · passed checks ${gen.counts.passed_consistency} · discarded ${discarded} · verified solvable ${gen.counts.stress_passed}`
+                        return (
+                          <>
+                            <p className="small" style={{ margin: 0 }}>
+                              {headline}
+                            </p>
+                            {isPartial && discard_reasons && (
+                              <details>
+                                <summary className="small muted" style={{ cursor: 'pointer' }}>
+                                  {discarded} slot{discarded === 1 ? '' : 's'} discarded — see
+                                  reasons
+                                </summary>
+                                <ul
+                                  className="small"
+                                  style={{ margin: '4px 0 0', paddingLeft: 16 }}
+                                >
+                                  {discard_reasons.map((d) => (
+                                    <li key={d.scenario_id} className="muted">
+                                      <strong>{d.scenario_id}</strong>: {d.reason}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          </>
+                        )
+                      })()}
                     <div>
                       <a className="btn primary" href="/scenarios">
                         Review in Scenario studio

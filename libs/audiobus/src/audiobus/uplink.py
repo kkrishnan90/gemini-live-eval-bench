@@ -43,6 +43,14 @@ STREAM_PREFILL_MS = 250.0
 #: only when the provider actually stalls.
 STREAM_MIN_SYNTH_RATE = 1.25
 
+# ``resample_poly`` is zero-phase and needs a small amount of future input at
+# the right edge.  Holding 40 ms is deliberately much larger than scipy's
+# default FIR support for the rates used by the bench (24 kHz and 48 kHz), so
+# a prefix emitted by ``StreamingResampler16k`` cannot change when the next
+# provider packet arrives.  MicStream already has a 750 ms synthesis prefill,
+# therefore this guard adds no caller-onset latency in the production path.
+_STREAM_RESAMPLE_GUARD_SAMPLES = 640
+
 
 def resample_to_16k(pcm: bytes, src_rate: int) -> bytes:
     """Resample 16-bit LE mono PCM from any source rate to 16 kHz.
@@ -65,6 +73,73 @@ def resample_to_16k(pcm: bytes, src_rate: int) -> bytes:
     resampled = resample_poly(samples, up, down)
     clipped = np.clip(np.rint(resampled), _INT16_MIN, _INT16_MAX)
     return clipped.astype(np.int16).tobytes()
+
+
+class StreamingResampler16k:
+    """Packet-boundary-safe PCM resampling to 16 kHz.
+
+    Live providers split one utterance into arbitrary transport packets.  A
+    separate ``resample_poly`` call for every packet resets its FIR at every
+    boundary and creates audible clicks/seams.  This class keeps the complete
+    input for one activity, re-evaluates the zero-phase resample as packets
+    arrive, and emits only the prefix outside the filter's right-edge support.
+    :meth:`flush` releases the guarded tail.  The concatenated output is
+    bit-identical to one batch :func:`resample_to_16k` call, independent of
+    packet sizes.
+
+    Instances are scoped to one utterance/activity and must be flushed before
+    reuse.  The modest O(n^2) prefix recomputation is intentional: Live turns
+    are short, scipy's polyphase implementation is fast, and exact batch
+    equivalence is safer than hand-rolling a phaseful sample-rate converter.
+    """
+
+    def __init__(self, src_rate: int, *, guard_samples: int = _STREAM_RESAMPLE_GUARD_SAMPLES):
+        if src_rate <= 0:
+            raise ValueError(f"src_rate must be positive, got {src_rate}")
+        if guard_samples < 0:
+            raise ValueError(f"guard_samples must be non-negative, got {guard_samples}")
+        self.src_rate = src_rate
+        self.guard_samples = guard_samples
+        self._input = bytearray()
+        self._emitted_samples = 0
+        self._flushed = False
+
+    @property
+    def input_bytes(self) -> int:
+        return len(self._input)
+
+    @property
+    def emitted_bytes(self) -> int:
+        return self._emitted_samples * BYTES_PER_SAMPLE
+
+    def push(self, pcm: bytes) -> bytes:
+        """Append a provider packet and return the newly stable output prefix."""
+        if self._flushed:
+            raise RuntimeError("cannot push after StreamingResampler16k.flush()")
+        if len(pcm) % BYTES_PER_SAMPLE:
+            raise ValueError(f"pcm length {len(pcm)} is not a whole number of int16 samples")
+        if not pcm:
+            return b""
+        self._input.extend(pcm)
+        return self._stable_output(final=False)
+
+    def flush(self) -> bytes:
+        """Return the final guarded tail; repeated calls are a no-op."""
+        if self._flushed:
+            return b""
+        self._flushed = True
+        return self._stable_output(final=True)
+
+    def _stable_output(self, *, final: bool) -> bytes:
+        output = resample_to_16k(bytes(self._input), self.src_rate)
+        total_samples = len(output) // BYTES_PER_SAMPLE
+        stable_samples = total_samples if final else max(0, total_samples - self.guard_samples)
+        if stable_samples <= self._emitted_samples:
+            return b""
+        start = self._emitted_samples * BYTES_PER_SAMPLE
+        end = stable_samples * BYTES_PER_SAMPLE
+        self._emitted_samples = stable_samples
+        return output[start:end]
 
 
 def chunk_pcm(

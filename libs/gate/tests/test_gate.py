@@ -37,6 +37,53 @@ async def test_all_pass_verdict_score(tmp_path, scenario):
     assert persisted["speech_fidelity"]["min_rating"] == 3
 
 
+async def test_behavioral_gate_uses_authored_not_agent_heard_user_text(tmp_path, scenario):
+    bus = default_bus_events()
+    audit = [
+        {
+            "timestamp_ms": 3100,
+            "type": "input_transcription",
+            "text": "unintelligible corrupted digits",
+            "finished": True,
+        },
+        {
+            "timestamp_ms": 4100,
+            "type": "output_transcription",
+            "text": "I found flight FL200.",
+            "finished": True,
+        },
+    ]
+    artifacts = write_artifacts(tmp_path / "t1", bus_events=bus, audit_events=audit)
+    bf, usf = FakeBFJudge(), FakeUSFJudge()
+
+    await run_gate(artifacts, scenario, bf_judge=bf, usf_judge=usf)
+
+    trace = bf.calls[0]["conversation_trace"]
+    assert "Move me to flight FL200 please." in trace
+    assert "unintelligible corrupted digits" not in trace
+
+
+async def test_speech_gate_uses_dry_caller_audio_when_available(tmp_path, scenario):
+    artifacts = write_artifacts(tmp_path / "t1")
+    make_user_wav(artifacts / "user_dry.wav", 12_000.0)
+    seen: list[str] = []
+
+    def recording_reader(path):
+        seen.append(path.name)
+        return read_wav(path)
+
+    report = await run_gate(
+        artifacts,
+        scenario,
+        bf_judge=FakeBFJudge(),
+        usf_judge=FakeUSFJudge(),
+        user_wav_reader=recording_reader,
+    )
+
+    assert seen == ["user_dry.wav"]
+    assert report.speech_fidelity["audio_source"] == "user_dry.wav"
+
+
 # ------------------------------------------------------------ short-circuits
 
 

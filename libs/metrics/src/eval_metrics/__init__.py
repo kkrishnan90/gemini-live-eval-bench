@@ -7,17 +7,21 @@ stored artifacts (§12.2 point 5).
 """
 
 from .auth import authentication_success
+from .interruptions import interruption_counts, interruption_density
 from .latency import LatencyReport, TurnLatency, latency_report
 from .replay import TrialMetrics, replay_is_deterministic, replay_trial
 from .toolvalidity import tool_call_validity
 from .trace import (
+    INTERRUPTION_TAGS,
     AgentSegment,
+    Backchannel,
     ToolCallRecord,
     Trace,
     TraceEntry,
     TurnRecord,
     UserSegment,
     build_trace,
+    has_turn_index,
     load_audit_events,
     load_bus_events,
 )
@@ -32,7 +36,9 @@ from .turntaking import (
 from .wer import normalize_words, stt_transcribe_wav, transcript_divergence, wer
 
 __all__ = [
+    "INTERRUPTION_TAGS",
     "AgentSegment",
+    "Backchannel",
     "LatencyReport",
     "ToolCallRecord",
     "Trace",
@@ -47,6 +53,9 @@ __all__ = [
     "UserSegment",
     "authentication_success",
     "build_trace",
+    "has_turn_index",
+    "interruption_counts",
+    "interruption_density",
     "latency_report",
     "load_audit_events",
     "load_bus_events",

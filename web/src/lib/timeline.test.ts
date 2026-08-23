@@ -553,6 +553,28 @@ describe('buildTimeline — formatVersion and timelineOriginMs', () => {
     expect(m.timelineOriginMs).toBe(5000)
   })
 
+  it('reads format_version=3 manifests (v0.9.0 mono master + extra channels)', () => {
+    const m = buildTimeline(
+      {
+        format_version: 3,
+        channels: {
+          user: { ...baseChannels.user, timeline_origin_ms: 5000 },
+          agent: baseChannels.agent,
+          conversation: { filename: 'conversation.wav', sample_rate: 24000, duration_ms: 9000, channels: 1 },
+          agent_heard: { ...baseChannels.agent, filename: 'agent_heard.wav' },
+          user_dry: { ...baseChannels.user, filename: 'user_dry.wav' },
+        },
+        events: { filename: 'bus_events.jsonl', count: 0 },
+        bus_time_ms_at_close: 10000,
+      } as never,
+      [],
+      [],
+    )
+    // v3 must be treated as modern (>= 2), not legacy.
+    expect(m.formatVersion).toBe(3)
+    expect(m.timelineOriginMs).toBe(5000)
+  })
+
   it('sets formatVersion=null and timelineOriginMs=null for a legacy manifest without format_version', () => {
     const m = buildTimeline(
       {
