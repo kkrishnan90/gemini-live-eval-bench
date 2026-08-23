@@ -367,6 +367,13 @@ async def test_full_trial_goal_resolved(
         "output_tokens": 120,
         "total_tokens": 300,
         "usage_rows": 3,
+        "condition_evidence": {
+            "mode": "legacy_unclassified",
+            "committed_agent_turns": 3,
+            "pending_agent_turns": 0,
+            "pairing_anomalies": 0,
+            "discarded_agent_turns": 0,
+        },
     }
 
     # final DB + completion report agree with the score

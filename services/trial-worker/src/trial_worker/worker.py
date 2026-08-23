@@ -452,7 +452,14 @@ class TrialWorker:
         db = ScenarioDB(spec.scenario, ignore_fields=db_ignore_fields)
         executor = MockToolExecutor(toolset, db, spec.scenario)
         audit = AuditLog(artifacts_dir / "audit_log.jsonl", clock)
-        simulator_state = SimulatorStateMachine(spec.scenario)
+        simulator_state = SimulatorStateMachine(
+            spec.scenario,
+            spec.simulator_config,
+            audit_callback=lambda event_type, payload: audit.emit(
+                event_type,
+                payload=payload,
+            ),
+        )
         simulator_backend = make_simulator_backend(
             spec.simulator_config,
             state=simulator_state,
@@ -478,6 +485,13 @@ class TrialWorker:
 
         # 3. Playout queue -> tee sink -> recorder; agent WAV written per-quantum.
         tee = TeeSink(recorder.events)
+        # Register causal-evidence hooks before AgentLeg exists, so the first
+        # generated turn cannot outrun transcript/playout pairing.
+        tee.on("agent_speech_end", lambda _fields: simulator_state.observe_agent_playout_end())
+        tee.on(
+            "interrupted",
+            lambda _fields: simulator_state.discard_agent_playout("interrupted_or_flush"),
+        )
 
         def on_agent_quantum(piece: bytes, start_ms: float) -> None:
             recorder.record_agent(piece, start_ms=start_ms)
@@ -714,6 +728,7 @@ class TrialWorker:
         result_path = artifacts_dir / "trial_result.json"
         artifacts["trial_result"] = str(result_path)
         usage = _usage_summary(audit.path, include_legs=simulator_backend is not None)
+        usage["condition_evidence"] = simulator_state.evidence_summary()
         if spec.simulator_config_hash is not None:
             usage["simulator_config_hash"] = spec.simulator_config_hash
         result = TrialResult(

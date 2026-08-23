@@ -14,15 +14,21 @@ self-certify verification, successful writes, or tool-backed facts.
 
 from __future__ import annotations
 
+import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from eval_evidence import MAX_AUDIT_EXCERPT_CHARS, match_speech_predicate
 from eval_schemas.scenario import (
+    AgentSpeechPredicate,
     AgentTextPredicate,
     DecisionNode,
     Scenario,
     ToolResultPredicate,
 )
+from eval_schemas.simulator_config import SimulatorConfig
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,8 @@ class SimulatorState:
     heard_observations: list[str] = field(default_factory=list)
     ended: bool = False
     end_reason: str | None = None
+    pairing_anomalies: int = 0
+    discarded_agent_turns: int = 0
 
 
 def _ordered_nodes(nodes: list[DecisionNode]) -> list[DecisionNode]:
@@ -62,8 +70,31 @@ def _ordered_nodes(nodes: list[DecisionNode]) -> list[DecisionNode]:
 class SimulatorStateMachine:
     """Expose one action at a time and advance only after spoken completion."""
 
-    def __init__(self, scenario: Scenario) -> None:
+    def __init__(
+        self,
+        scenario: Scenario,
+        simulator_config: SimulatorConfig | dict[str, Any] | None = None,
+        *,
+        audit_callback: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> None:
         self.scenario = scenario
+        if isinstance(simulator_config, dict):
+            self._condition_evidence_mode = str(
+                simulator_config.get("condition_evidence_mode", "legacy_unclassified")
+            )
+            self._evidence_contract_version = str(
+                simulator_config.get("evidence_contract_version", "legacy-v1")
+            )
+        else:
+            self._condition_evidence_mode = str(
+                getattr(simulator_config, "condition_evidence_mode", "legacy_unclassified")
+            )
+            self._evidence_contract_version = str(
+                getattr(simulator_config, "evidence_contract_version", "legacy-v1")
+            )
+        self._audit_callback = audit_callback
+        nodes = _ordered_nodes(scenario.decision_tree)
+        self._nodes_by_id = {node.node_id: node for node in nodes}
         self._actions: list[CallerAction] = [
             CallerAction(
                 action_id="opening",
@@ -83,19 +114,22 @@ class SimulatorStateMachine:
                 condition=node.condition,
                 instruction=node.action,
             )
-            for node in _ordered_nodes(scenario.decision_tree)
+            for node in nodes
         )
         self._tool_predicates: dict[str, tuple[ToolResultPredicate, ...]] = {
-            node.node_id: tuple(node.required_tool_results)
-            for node in _ordered_nodes(scenario.decision_tree)
+            node.node_id: tuple(node.required_tool_results) for node in nodes
         }
         self._agent_text_predicates: dict[str, tuple[AgentTextPredicate, ...]] = {
-            node.node_id: tuple(node.required_agent_text)
-            for node in _ordered_nodes(scenario.decision_tree)
+            node.node_id: tuple(node.required_agent_text) for node in nodes
+        }
+        self._agent_speech_predicates: dict[str, tuple[AgentSpeechPredicate, ...]] = {
+            node.node_id: tuple(node.required_agent_speech) for node in nodes
         }
         self._tool_results: dict[str, tuple[str, dict[str, Any]]] = {}
         self._tool_result_sequences: dict[str, int] = {}
         self._agent_text_buffer: list[str] = []
+        self._finished_agent_turns: list[str] = []
+        self._discard_until_finished = False
         self._agent_turns: list[str] = []
         self._agent_turn_sequences: list[int] = []
         self._evidence_sequence = 0
@@ -124,6 +158,51 @@ class SimulatorStateMachine:
         )
         self.state = SimulatorState(scenario_id=scenario.scenario_id)
 
+    @property
+    def _two_phase_agent_evidence(self) -> bool:
+        return self._condition_evidence_mode != "legacy_unclassified"
+
+    def _emit_audit(self, event_type: str, **payload: Any) -> None:
+        if self._audit_callback is not None:
+            self._audit_callback(event_type, payload)
+
+    def _redact_audit_excerpt(self, text: str) -> str:
+        """Redact identifiers/digits before applying the bounded audit cap."""
+
+        redacted = text
+        for entity in sorted(
+            self.scenario.entities, key=lambda item: len(item.value), reverse=True
+        ):
+            if entity.value:
+                redacted = re.sub(
+                    re.escape(entity.value),
+                    f"[entity:{entity.type}]",
+                    redacted,
+                    flags=re.IGNORECASE,
+                )
+
+        output: list[str] = []
+        index = 0
+        while index < len(redacted):
+            if redacted[index].isalnum():
+                end = index + 1
+                while end < len(redacted) and redacted[end].isalnum():
+                    end += 1
+                token = redacted[index:end]
+                has_digit = any(unicodedata.category(char) == "Nd" for char in token)
+                has_alpha = any(char.isalpha() for char in token)
+                if has_digit and has_alpha:
+                    output.append("[identifier]")
+                elif has_digit:
+                    output.append("[digits]")
+                else:
+                    output.append(token)
+                index = end
+                continue
+            output.append(redacted[index])
+            index += 1
+        return "".join(output)[:MAX_AUDIT_EXCERPT_CHARS]
+
     def observe_tool_result(
         self,
         tool_call_id: str,
@@ -142,22 +221,140 @@ class SimulatorStateMachine:
             self._tool_result_sequences.pop(tool_call_id, None)
 
     def observe_agent_output(self, text: str, finished: bool) -> None:
-        """Capture evaluated-agent transcription one completed turn at a time."""
+        """Capture transcription; explicit modes wait for playout truth.
+
+        Provider-side output completion is not evidence that the caller heard
+        the words. Explicit evidence modes enqueue the completed transcript;
+        only :meth:`observe_agent_playout_end` can commit it. Legacy replay
+        retains the historical immediate behavior inside this state-machine
+        boundary rather than branching in worker wiring.
+        """
+
+        if not self._two_phase_agent_evidence:
+            if text:
+                self._agent_text_buffer.append(text)
+            if finished and self._agent_text_buffer:
+                self._commit_heard_agent_turn("".join(self._agent_text_buffer).strip())
+                self._agent_text_buffer.clear()
+            return
+
+        if self._discard_until_finished:
+            if finished:
+                self._discard_until_finished = False
+                self._emit_audit("agent_evidence_late_transcription_discarded")
+            return
         if text:
             self._agent_text_buffer.append(text)
-        if finished and self._agent_text_buffer:
-            self._evidence_sequence += 1
-            self._agent_turns.append("".join(self._agent_text_buffer).strip())
-            self._agent_turn_sequences.append(self._evidence_sequence)
+        if finished:
+            completed = "".join(self._agent_text_buffer).strip()
             self._agent_text_buffer.clear()
+            if completed:
+                self._finished_agent_turns.append(completed)
+                self._emit_audit(
+                    "agent_evidence_transcription_pending",
+                    pending_count=len(self._finished_agent_turns),
+                )
+            else:
+                self.state.pairing_anomalies += 1
+                self._emit_audit(
+                    "agent_evidence_pairing_anomaly",
+                    reason="empty_finished_transcription",
+                    pairing_anomalies=self.state.pairing_anomalies,
+                )
+
+    def _commit_heard_agent_turn(self, text: str) -> None:
+        if not text:
+            return
+        self._evidence_sequence += 1
+        self._agent_turns.append(text)
+        self._agent_turn_sequences.append(self._evidence_sequence)
+
+    def observe_agent_playout_end(self) -> None:
+        """Commit exactly one FIFO transcript after uninterrupted playout.
+
+        Naturalistic provider boundaries can race with transcription. A stray
+        end therefore audits and increments the pairing-anomaly counter but
+        never authorizes or immediately invalidates the trial.
+        """
+
+        if not self._two_phase_agent_evidence:
+            return
+        if self._finished_agent_turns:
+            text = self._finished_agent_turns.pop(0)
+            self._commit_heard_agent_turn(text)
+            self._emit_audit(
+                "agent_evidence_committed",
+                sequence=self._agent_turn_sequences[-1],
+                excerpt=self._redact_audit_excerpt(text),
+                pending_count=len(self._finished_agent_turns),
+            )
+            return
+
+        unfinished = bool(self._agent_text_buffer)
+        self._agent_text_buffer.clear()
+        self._discard_until_finished = unfinished
+        self.state.pairing_anomalies += 1
+        self._emit_audit(
+            "agent_evidence_pairing_anomaly",
+            reason=(
+                "playout_end_before_transcription_finished"
+                if unfinished
+                else "unpaired_playout_end"
+            ),
+            pairing_anomalies=self.state.pairing_anomalies,
+        )
+
+    def discard_agent_playout(self, reason: str = "interrupted") -> None:
+        """Purge the active evidence window for an interrupted/flushed turn."""
+
+        if not self._two_phase_agent_evidence:
+            return
+        pending_count = len(self._finished_agent_turns)
+        unfinished = bool(self._agent_text_buffer)
+        self._finished_agent_turns.clear()
+        self._agent_text_buffer.clear()
+        self._discard_until_finished = unfinished
+        discarded = pending_count + int(unfinished)
+        self.state.discarded_agent_turns += discarded
+        if discarded == 0:
+            self.state.pairing_anomalies += 1
+        self._emit_audit(
+            "agent_evidence_discarded",
+            reason=reason,
+            discarded_turns=discarded,
+            pairing_anomalies=self.state.pairing_anomalies,
+        )
+
+    def _clear_unpaired_at_action_boundary(self) -> None:
+        if not self._two_phase_agent_evidence:
+            return
+        pending_count = len(self._finished_agent_turns)
+        unfinished = bool(self._agent_text_buffer) or self._discard_until_finished
+        if not pending_count and not unfinished:
+            return
+        self._finished_agent_turns.clear()
+        self._agent_text_buffer.clear()
+        self._discard_until_finished = False
+        discarded = pending_count + int(unfinished)
+        self.state.discarded_agent_turns += discarded
+        self.state.pairing_anomalies += 1
+        self._emit_audit(
+            "agent_evidence_boundary_ambiguity",
+            pending_finished=pending_count,
+            unfinished=unfinished,
+            discarded_turns=discarded,
+            pairing_anomalies=self.state.pairing_anomalies,
+        )
 
     def authorize_current_condition(self, model_claim: bool) -> tuple[bool, str]:
         """Resolve the current condition from harness evidence when declared."""
         current = self.current_action
         if current.action_id == "opening":
-            return True, "structural_opening"
+            return self._decision(True, "structural_opening")
         tool_predicates = self._tool_predicates.get(current.action_id, ())
         text_predicates = self._agent_text_predicates.get(current.action_id, ())
+        speech_predicates = self._agent_speech_predicates.get(current.action_id, ())
+        node = self._nodes_by_id.get(current.action_id)
         if current.terminal and self._terminal_required_tools:
             tool_ok = all(
                 self._successful_tool_seen(name) for name in self._terminal_required_tools
@@ -166,15 +363,114 @@ class SimulatorStateMachine:
                 self._terminal_required_tools,
                 scope_current_action=False,
             )
-            return tool_ok and spoken_after, "evaluated_agent_required_tools_and_audio"
+            return self._decision(
+                tool_ok and spoken_after,
+                "evaluated_agent_required_tools_and_audio",
+            )
+
+        if (
+            self._condition_evidence_mode == "harness_evidence"
+            and node is not None
+            and node.evidence_kind == "speech_prompt"
+        ):
+            speech_ok, matched_variants, excerpt = self._speech_predicates_satisfied(
+                speech_predicates
+            )
+            return self._decision(
+                speech_ok,
+                "evaluated_agent_speech_prompt",
+                predicate_ids=tuple(predicate.predicate_id for predicate in speech_predicates),
+                matched_variant_ids=matched_variants,
+                excerpt=excerpt,
+            )
+
         if not tool_predicates and not text_predicates:
-            return model_claim, "caller_audio_claim"
+            if self._condition_evidence_mode == "harness_evidence":
+                return self._decision(False, "missing_harness_evidence")
+            source = (
+                "model_claim_experimental"
+                if self._condition_evidence_mode == "model_claim_experimental"
+                else "caller_audio_claim"
+            )
+            return self._decision(model_claim, source)
+        # The shared harness validator guarantees tool_fulfillment nodes carry
+        # exact tool evidence. Speech predicates can tighten that authority,
+        # but this runtime path must never let speech replace it.
         tool_ok = all(self._predicate_satisfied(predicate) for predicate in tool_predicates)
         text_ok = all(self._text_predicate_satisfied(predicate) for predicate in text_predicates)
+        speech_ok, matched_variants, excerpt = self._speech_predicates_satisfied(speech_predicates)
         spoken_after = (
             self._agent_spoke_after_tool_predicates(tool_predicates) if tool_predicates else True
         )
-        return tool_ok and text_ok and spoken_after, "evaluated_agent_evidence"
+        return self._decision(
+            tool_ok and text_ok and speech_ok and spoken_after,
+            "evaluated_agent_evidence",
+            predicate_ids=tuple(predicate.predicate_id for predicate in speech_predicates),
+            matched_variant_ids=matched_variants,
+            excerpt=excerpt,
+        )
+
+    def _speech_predicates_satisfied(
+        self,
+        predicates: tuple[AgentSpeechPredicate, ...],
+    ) -> tuple[bool, tuple[str, ...], str]:
+        """Match each predicate within one heard turn; never concatenate turns."""
+
+        if not predicates:
+            return True, (), ""
+        relevant_turns = self._agent_turns[self._current_action_agent_turn_start :]
+        matched_variants: list[str] = []
+        excerpts: list[str] = []
+        for predicate in predicates:
+            matched = None
+            matched_turn = ""
+            for turn in relevant_turns:
+                result = match_speech_predicate(turn, predicate)
+                if result.matched:
+                    matched = result
+                    matched_turn = turn
+                    break
+            if matched is None:
+                return (
+                    False,
+                    tuple(matched_variants),
+                    (self._redact_audit_excerpt(relevant_turns[-1]) if relevant_turns else ""),
+                )
+            matched_variants.extend(matched.matched_variant_ids)
+            # Use the original heard turn so runtime redaction happens before
+            # the audit cap; the matcher's already-bounded excerpt is not a
+            # persistence-safe redaction boundary.
+            excerpts.append(matched_turn)
+        return (
+            True,
+            tuple(matched_variants),
+            self._redact_audit_excerpt(" | ".join(excerpts)),
+        )
+
+    def _decision(
+        self,
+        authorized: bool,
+        source: str,
+        *,
+        predicate_ids: tuple[str, ...] = (),
+        matched_variant_ids: tuple[str, ...] = (),
+        excerpt: str = "",
+    ) -> tuple[bool, str]:
+        node = self._nodes_by_id.get(self.current_action.action_id)
+        self._emit_audit(
+            "condition_evidence_decision",
+            mode=self._condition_evidence_mode,
+            contract_version=self._evidence_contract_version,
+            action_id=self.current_action.action_id,
+            node_kind=(node.evidence_kind if node is not None else "structural"),
+            source=source,
+            authorized=authorized,
+            predicate_ids=list(predicate_ids),
+            matched_variant_ids=list(matched_variant_ids),
+            excerpt=excerpt,
+            pairing_anomalies=self.state.pairing_anomalies,
+        )
+        return authorized, source
 
     def _successful_tool_seen(self, required_name: str) -> bool:
         return any(
@@ -349,6 +645,10 @@ class SimulatorStateMachine:
                 f"{current.action_id!r}"
             )
         if current.action_id not in self.state.committed_action_ids:
+            # Prompt authorization only releases this caller instruction. The
+            # caller's own audible completion reaches this method later; ASK
+            # evidence never auto-commits the corresponding REVEAL action.
+            self._clear_unpaired_at_action_boundary()
             self.state.committed_action_ids.append(current.action_id)
             if self.state.current_index < len(self._actions) - 1:
                 self.state.current_index += 1
@@ -368,6 +668,18 @@ class SimulatorStateMachine:
                 for call_id, (name, result) in self._tool_results.items()
             ],
             "observed_agent_turns": list(self._agent_turns),
+            "condition_evidence": self.evidence_summary(),
+        }
+
+    def evidence_summary(self) -> dict[str, int | str]:
+        """Small candidate-grade observability block persisted with results."""
+
+        return {
+            "mode": self._condition_evidence_mode,
+            "committed_agent_turns": len(self._agent_turns),
+            "pending_agent_turns": len(self._finished_agent_turns),
+            "pairing_anomalies": self.state.pairing_anomalies,
+            "discarded_agent_turns": self.state.discarded_agent_turns,
         }
 
 

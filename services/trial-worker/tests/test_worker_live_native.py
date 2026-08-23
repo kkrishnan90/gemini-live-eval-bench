@@ -156,6 +156,9 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
             "voice": "Aoede",
             "language_code": "en-US",
             "interaction_mode": "controlled",
+            "simulator_release": "vertex-live-native-v1-test",
+            "condition_evidence_mode": "model_claim_experimental",
+            "evidence_contract_version": "model-claim-v1",
         },
         simulator_config_hash="sha256:test-native",
         # Force a causal prefix interruption and a nonlinear codec transform.
@@ -188,6 +191,17 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     assert result.usage["legs"]["agent_under_test"]["total_tokens"] == 100
     assert result.usage["legs"]["user_simulator"]["total_tokens"] == 160
     assert result.usage["simulator_config_hash"] == "sha256:test-native"
+    # The first agent turn is interrupted after its finished transcription.
+    # Worker-level TeeSink wiring must discard that pending evidence rather
+    # than committing words that were not heard through uninterrupted playout.
+    evidence = result.usage["condition_evidence"]
+    assert evidence["mode"] == "model_claim_experimental"
+    assert evidence["committed_agent_turns"] == 0
+    assert evidence["pending_agent_turns"] == 0
+    assert evidence["discarded_agent_turns"] == 1
+    # Naturalistic flush races can emit trailing unpaired boundaries; those
+    # stay visible as anomalies without reviving the discarded transcript.
+    assert evidence["pairing_anomalies"] >= 1
     assert sum(item.get("audio_stream_end") is True for item in agent_session.realtime_inputs) == 2
 
     events = [
