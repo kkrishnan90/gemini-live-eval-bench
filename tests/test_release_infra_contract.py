@@ -99,6 +99,20 @@ def test_release_pipeline_guards_unprotected_production_before_checkout():
     )
 
 
+def test_release_preflight_installs_workspace_and_fetches_history_before_verification():
+    verify_job = WORKFLOW.split("  verify-release-ready:", maxsplit=1)[1].split(
+        "  build-push:", maxsplit=1
+    )[0]
+    fetch = verify_job.index(
+        "git fetch --no-tags --depth=1 origin "
+        "refs/heads/wip/preserve-20260823-pre-remediation:"
+        "refs/heads/wip/preserve-20260823-pre-remediation"
+    )
+    sync = verify_job.index("uv sync --frozen --all-packages")
+    preflight = verify_job.index("make verify-release-ready")
+    assert fetch < sync < preflight
+
+
 def test_release_pipeline_refuses_destructive_plan_before_apply():
     plan = WORKFLOW.index("Terraform init and plan exact digests")
     upload = WORKFLOW.index("Upload pre-apply Terraform plan evidence")
