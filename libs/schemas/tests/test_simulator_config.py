@@ -1,8 +1,20 @@
 """Caller simulator schema, immutability, and compatibility tests."""
 
+import json
+from pathlib import Path
+
 import pytest
 from eval_schemas import Run, SimulatorConfig
 from pydantic import ValidationError
+
+HISTORICAL_RUN = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "tests"
+        / "fixtures"
+        / "historical_run_pre_evidence_contract.json"
+    ).read_text(encoding="utf-8")
+)
 
 
 def test_old_run_payload_gets_versioned_tts_snapshot_and_hash():
@@ -86,3 +98,25 @@ def test_simulator_hash_rejects_tampered_snapshot():
             agent_config_ids=["a"],
             simulator_config_hash="0" * 64,
         )
+
+
+def test_pre_evidence_contract_run_hash_remains_readable_and_round_trippable():
+    legacy_hash = HISTORICAL_RUN["simulator_config_hash"]
+    run = Run.model_validate(HISTORICAL_RUN)
+
+    assert run.simulator_config.condition_evidence_mode == "legacy_unclassified"
+    assert run.simulator_config_hash != legacy_hash
+    assert Run.model_validate(run.model_dump(mode="json")) == run
+
+
+def test_pre_evidence_contract_hash_cannot_authorize_a_new_evidence_mode():
+    payload = json.loads(json.dumps(HISTORICAL_RUN))
+    payload["simulator_config"].update(
+        {
+            "condition_evidence_mode": "model_claim_experimental",
+            "evidence_contract_version": "model-claim-v1",
+        }
+    )
+
+    with pytest.raises(ValidationError, match="simulator_config_hash"):
+        Run.model_validate(payload)

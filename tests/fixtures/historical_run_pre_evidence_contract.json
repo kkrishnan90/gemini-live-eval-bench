@@ -1,0 +1,56 @@
+{
+  "run_id": "e2e-clean-audio-v01139-1787483550",
+  "actuals": null,
+  "k_clean": 1,
+  "metadata": {
+    "purpose": "clean audio integrity qualification",
+    "release": "v0.11.39-literal-safe-perturbation-audio-20260823",
+    "expected_echo": false,
+    "qualification_gate": "zero hidden interruptions, underruns, starvation, or truncation"
+  },
+  "estimates": {
+    "trials": 1,
+    "cost_usd": 0.667525,
+    "wall_clock_minutes": 4.6
+  },
+  "aggregates": [],
+  "thresholds": {
+    "fcsr": 0.9,
+    "tonality": 0.7,
+    "conciseness": 0.5,
+    "progression": 0.5,
+    "turn_taking": 0.8,
+    "faithfulness": 0.5,
+    "speech_fidelity": 0.95,
+    "task_completion": 1.0,
+    "context_retention": 0.8,
+    "instruction_following": 0.85,
+    "adversarial_robustness": 0.9
+  },
+  "k_perturbed": 1,
+  "scenario_set": ["audio-integrity-incentive-hi-006-1787483550"],
+  "perturbations": [],
+  "agent_config_ids": ["audio-integrity-agent-hi-v6-1787483550"],
+  "simulator_config": {
+    "seed": 42,
+    "model": "gemini-live-2.5-flash-native-audio",
+    "voice": "Aoede",
+    "backend": "gemini_live_native",
+    "vad_mode": "explicit",
+    "temperature": 0.2,
+    "state_driver": "harness_context",
+    "support_tier": "official",
+    "feature_flags": {
+      "live_native_enabled": true,
+      "proactive_audio_enabled": false,
+      "affective_dialog_enabled": false,
+      "transactional_prefetch_enabled": true
+    },
+    "language_code": "hi-IN",
+    "proactive_audio": false,
+    "affective_dialog": false,
+    "interaction_mode": "controlled",
+    "simulator_release": "vertex-live-native-v4-prefetched-transactional"
+  },
+  "simulator_config_hash": "595271bd0808b4dedc7e3296dc11fc27692eb56eae4a8b8c35470514fae560d2"
+}

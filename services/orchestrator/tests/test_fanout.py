@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from eval_evidence import evidence_instrument_identity
+from eval_schemas import Run
 from orchestrator import plan_trials
+from orchestrator.consumer import _resolve_simulator_snapshot
 
 
 def test_fanout_counts(sample_run):
@@ -40,6 +45,25 @@ def test_fanout_message_shape(sample_run):
         "simulator_config_hash": sample_run.simulator_config_hash,
     }
     assert msg == expected
+
+
+def test_historical_run_normalizes_to_a_consumer_valid_outbound_snapshot():
+    payload = json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "tests"
+            / "fixtures"
+            / "historical_run_pre_evidence_contract.json"
+        ).read_text(encoding="utf-8")
+    )
+    run = Run.model_validate(payload)
+
+    message = plan_trials(run)[0]
+
+    assert message["simulator_config_hash"] != payload["simulator_config_hash"]
+    resolved_config, resolved_hash = _resolve_simulator_snapshot(message)
+    assert resolved_config == run.simulator_config
+    assert resolved_hash == run.simulator_config_hash
 
 
 def test_fanout_copies_simulator_snapshot_per_message(sample_run):
