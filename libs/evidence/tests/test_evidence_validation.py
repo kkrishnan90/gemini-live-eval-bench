@@ -342,6 +342,27 @@ def test_expected_tools_require_unambiguous_order():
     assert "expected_tool_without_order" in codes
 
 
+def test_expected_tools_reject_duplicate_canonical_name_argument_shape():
+    scenario = speech_scenario()
+    scenario.expected_tool_calls = [
+        ExpectedToolCall(
+            expectation_id="lookup-required",
+            name="lookup",
+            arguments={"filters": {"active": True}, "ids": [1, 2]},
+            order=0,
+        ),
+        ExpectedToolCall(
+            expectation_id="lookup-optional",
+            name="lookup",
+            arguments={"ids": [1, 2], "filters": {"active": True}},
+            order=1,
+            required=False,
+        ),
+    ]
+
+    assert "duplicate_expected_tool_shape" in violation_codes(scenario)
+
+
 def test_tool_bindings_reject_duplicate_unknown_and_wrong_name():
     scenario = speech_scenario()
     scenario.expected_tool_calls = [

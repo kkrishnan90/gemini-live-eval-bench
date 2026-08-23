@@ -199,6 +199,11 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     assert evidence["committed_agent_turns"] == 0
     assert evidence["pending_agent_turns"] == 0
     assert evidence["discarded_agent_turns"] == 1
+    assert evidence["observed_tool_attempts"] == 0
+    assert evidence["cancelled_tool_attempts"] == 0
+    assert evidence["unbound_tool_attempts"] == 0
+    assert evidence["tool_order_ok"] is True
+    assert evidence["canonical_db_truth"] is False
     # Naturalistic flush races can emit trailing unpaired boundaries; those
     # stay visible as anomalies without reviving the discarded transcript.
     assert evidence["pairing_anomalies"] >= 1

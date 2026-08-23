@@ -176,6 +176,21 @@ written. Do not overwrite the pointer blindly: verify both records and either
 re-run the guarded publication or allow the next reviewed release to supersede
 it.
 
+### 3.2 Harness evidence score boundary
+
+`harness-evidence-v1` treats the declared expected-tool set as the complete
+tool-access contract. Every tolerated name/argument shape must appear in the
+scenario, with `required=false` for optional reads or writes. Any undeclared or
+wrong-argument call blocks terminal resolution, even if it is read-only or the
+provider later cancels it. Cancellation revokes positive result evidence and
+rolls back journaled DB effects; it does not erase the attempted invocation.
+
+This is a score-interpretation boundary from historical lanes, which could
+finish successfully after harmless-but-undeclared reads. Do not compare their
+pass rates directly with `harness-evidence-v1` without labeling the evidence
+contract version. Fix an over-strict scenario by declaring a genuinely tolerated
+shape optional, never by weakening the runtime invariant.
+
 ---
 
 ## 4. Quota governance (spec §13.2)

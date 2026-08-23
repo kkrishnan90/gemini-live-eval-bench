@@ -35,6 +35,7 @@ from trial_worker.fakes import (
     FakeServerMessage,
     FakeSetupComplete,
     FakeToolCall,
+    FakeToolCallCancellation,
     FakeUsageMetadata,
     audio_msg,
     generation_complete_msg,
@@ -355,6 +356,14 @@ async def test_full_trial_goal_resolved(
     ]
     assert sum(1 for e in audit if e["type"] == "tool_response") == 3
     assert sum(1 for e in audit if e["type"] == "usage_metadata") == 3
+    db_truth = [e for e in audit if e["type"] == "condition_evidence_db_truth"]
+    assert [e["payload"]["reason"] for e in db_truth] == [
+        "initial_state",
+        "tool_execution",
+        "tool_execution",
+        "tool_execution",
+    ]
+    assert db_truth[-1]["payload"]["matches_ground_truth"] is True
 
     # executor classification: all three calls valid
     assert result.tool_validity["counts"]["valid"] == 3
@@ -373,6 +382,11 @@ async def test_full_trial_goal_resolved(
             "pending_agent_turns": 0,
             "pairing_anomalies": 0,
             "discarded_agent_turns": 0,
+            "observed_tool_attempts": 3,
+            "cancelled_tool_attempts": 0,
+            "unbound_tool_attempts": 3,
+            "tool_order_ok": True,
+            "canonical_db_truth": True,
         },
     }
 
@@ -383,6 +397,50 @@ async def test_full_trial_goal_resolved(
     completion = json.loads((d / "completion.json").read_text())
     assert completion["score"] == 1
     assert completion["diffs"] == []
+
+
+async def test_worker_pushes_post_rollback_truth_after_tool_cancellation(
+    tmp_path: Path,
+    happy_brain: FakeBrainClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disable_spontaneous_bargeins(monkeypatch)
+    disable_humanize(monkeypatch)
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    # The rebook write has executed before the next receive turn. Cancelling
+    # it here must roll ScenarioDB back before the worker pushes truth to state.
+    session._turns[3].insert(  # noqa: SLF001 - deterministic fake-script fixture
+        0,
+        FakeServerMessage(tool_call_cancellation=FakeToolCallCancellation(ids=["fc-2"])),
+    )
+    spec = make_spec(tmp_path, trial_id="cancelled-write", artifacts_dir=tmp_path / "cancelled")
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[session]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    assert result.task_completion == 0
+    assert result.usage["condition_evidence"]["cancelled_tool_attempts"] == 1
+    assert result.usage["condition_evidence"]["canonical_db_truth"] is False
+    audit = read_jsonl(spec.artifacts_dir / "audit_log.jsonl")
+    rollback_truth = [
+        row
+        for row in audit
+        if row["type"] == "condition_evidence_db_truth"
+        and row["payload"]["reason"] == "tool_cancellation_rollback"
+    ]
+    assert len(rollback_truth) == 1
+    assert rollback_truth[0]["payload"]["matches_ground_truth"] is False
 
     # the whole scripted session was consumed and the brain saw the agent text
     assert session.turns_remaining == 0

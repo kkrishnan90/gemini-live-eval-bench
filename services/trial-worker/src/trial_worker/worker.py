@@ -460,6 +460,14 @@ class TrialWorker:
                 payload=payload,
             ),
         )
+
+        def push_canonical_db_truth(reason: str) -> None:
+            simulator_state.observe_canonical_db_truth(
+                db.canonical_hash() == db.hash_of(spec.scenario.ground_truth_db),
+                reason=reason,
+            )
+
+        push_canonical_db_truth("initial_state")
         simulator_backend = make_simulator_backend(
             spec.simulator_config,
             state=simulator_state,
@@ -513,12 +521,33 @@ class TrialWorker:
         async def on_tool_call(call: Any) -> dict[str, Any]:
             call_id = call.id or f"call-{next(call_seq)}"
             result = await executor.execute(call_id, call.name, dict(call.args or {}))
-            simulator_state.observe_tool_result(call_id, call.name, result)
+            record = next(
+                (
+                    observed
+                    for observed in reversed(executor.call_log)
+                    if observed.tool_call_id == call_id
+                ),
+                None,
+            )
+            if record is None:
+                raise RuntimeError("executor call log lost tool-call ordering")
+            simulator_state.observe_tool_result(
+                call_id,
+                call.name,
+                result,
+                arguments=record.args,
+                classification=record.classification,
+            )
+            push_canonical_db_truth("tool_execution")
             return result
 
         def on_tool_call_cancellation(tool_call_ids: list[str]) -> None:
+            # ScenarioDB rollback happens inside executor.cancel. Only after
+            # that journal has been applied may state revoke the evidence and
+            # receive the post-rollback canonical truth value.
             executor.cancel(tool_call_ids)
             simulator_state.cancel_tool_results(tool_call_ids)
+            push_canonical_db_truth("tool_cancellation_rollback")
 
         def on_output_transcription(text: str, finished: bool) -> None:
             transcript_parts.append(text)

@@ -12,6 +12,7 @@ from eval_schemas import AgentSpeechPredicate, DecisionNode, Scenario, Simulator
 from .matcher import (
     EQUIVALENCE_TABLE_VERSION,
     MATCHER_VERSION,
+    canonical_json,
     match_speech_predicate,
     normalize_text,
     normalize_tokens,
@@ -310,6 +311,7 @@ def _validate_expected_tools(
     violations: list[EvidenceViolation] = []
     expected_by_id = {}
     expected_orders: set[int] = set()
+    expected_shapes: dict[tuple[str, str], str] = {}
     for call in scenario.expected_tool_calls:
         if not call.expectation_id:
             if call.required:
@@ -328,6 +330,29 @@ def _validate_expected_tools(
                 )
             )
         expected_by_id[call.expectation_id] = call
+        arguments_json = canonical_json(call.arguments)
+        if arguments_json is None:
+            violations.append(
+                EvidenceViolation(
+                    code="expected_tool_arguments_not_canonical_json",
+                    detail=f"expected tool {call.expectation_id!r} has non-JSON arguments",
+                )
+            )
+        else:
+            shape = (call.name, arguments_json)
+            previous_id = expected_shapes.get(shape)
+            if previous_id is not None:
+                violations.append(
+                    EvidenceViolation(
+                        code="duplicate_expected_tool_shape",
+                        detail=(
+                            f"expected tools {previous_id!r} and {call.expectation_id!r} "
+                            "have the same canonical name/arguments shape"
+                        ),
+                    )
+                )
+            else:
+                expected_shapes[shape] = call.expectation_id
         if call.order is None:
             violations.append(
                 EvidenceViolation(

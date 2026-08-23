@@ -143,7 +143,9 @@ def _resolve_result_path(result: Any, path: str) -> Any:
     return current
 
 
-def _canonical_json(value: Any) -> str | None:
+def canonical_json(value: Any) -> str | None:
+    """Return the shared type-stable JSON identity used by evidence matching."""
+
     try:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     except (TypeError, ValueError):
@@ -168,8 +170,8 @@ def match_tool_result_predicate(
             result_path=predicate.result_path,
             rejection_reason="result_path_not_found",
         )
-    actual_json = _canonical_json(actual)
-    expected_json = _canonical_json(predicate.expected_value)
+    actual_json = canonical_json(actual)
+    expected_json = canonical_json(predicate.expected_value)
     if actual_json is None or expected_json is None or actual_json != expected_json:
         return ToolResultMatchResult(
             matched=False,

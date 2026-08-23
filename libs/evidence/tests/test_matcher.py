@@ -3,6 +3,7 @@
 from eval_evidence import (
     EQUIVALENCE_TABLE_VERSION,
     MATCHER_VERSION,
+    canonical_json,
     match_speech_predicate,
     match_tool_result_predicate,
     normalize_text,
@@ -39,6 +40,13 @@ def predicate() -> AgentSpeechPredicate:
 def test_versions_are_explicit_and_stable():
     assert MATCHER_VERSION == "deterministic-speech-v1"
     assert EQUIVALENCE_TABLE_VERSION == "hi-en-core-v1"
+
+
+def test_canonical_json_is_type_stable_and_key_order_independent():
+    assert canonical_json({"b": [1, True], "a": {"x": 2}}) == (
+        canonical_json({"a": {"x": 2}, "b": [1, True]})
+    )
+    assert canonical_json({"value": 1}) != canonical_json({"value": True})
 
 
 def test_normalization_is_nfkc_case_and_punctuation_stable():

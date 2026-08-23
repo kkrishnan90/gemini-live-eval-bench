@@ -175,6 +175,10 @@ async def generate_scenario(
         "IDs must be unique and stable. A deliberate expected tool failure is optional "
         "(required=false) and uses a tool-attempt predicate with outcome=error; never "
         "mislabel it as successful fulfillment.\n"
+        "9. Declare every tool call shape the agent is allowed to make. Required "
+        "calls use required=true; tolerated extra reads or writes use required=false. "
+        "Any undeclared name/argument shape is terminal-blocking in harness-evidence-v1, "
+        "even when the provider later cancels it. Do not rely on harmless undeclared reads.\n"
         "Respond with JSON exactly matching the response schema, rationale first."
     )
     feedback = (

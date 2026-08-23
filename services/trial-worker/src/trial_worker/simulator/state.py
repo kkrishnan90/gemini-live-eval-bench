@@ -14,21 +14,31 @@ self-certify verification, successful writes, or tool-backed facts.
 
 from __future__ import annotations
 
+import copy
 import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from eval_evidence import MAX_AUDIT_EXCERPT_CHARS, match_speech_predicate
+from eval_evidence import (
+    MAX_AUDIT_EXCERPT_CHARS,
+    canonical_json,
+    match_speech_predicate,
+    match_tool_result_predicate,
+)
 from eval_schemas.scenario import (
     AgentSpeechPredicate,
     AgentTextPredicate,
     DecisionNode,
+    ExpectedToolCall,
     Scenario,
+    ToolAttemptPredicate,
     ToolResultPredicate,
 )
 from eval_schemas.simulator_config import SimulatorConfig
+
+_POSITIVE_TOOL_CLASSIFICATIONS = frozenset({"valid", "duplicate"})
 
 
 @dataclass(frozen=True)
@@ -57,6 +67,19 @@ class SimulatorState:
     end_reason: str | None = None
     pairing_anomalies: int = 0
     discarded_agent_turns: int = 0
+
+
+@dataclass
+class ObservedToolEvidence:
+    """One immutable-by-default execution fact plus revocable evidence state."""
+
+    tool_call_id: str
+    name: str
+    arguments: dict[str, Any]
+    result: dict[str, Any]
+    classification: str
+    sequence: int
+    cancelled: bool = False
 
 
 def _ordered_nodes(nodes: list[DecisionNode]) -> list[DecisionNode]:
@@ -119,6 +142,9 @@ class SimulatorStateMachine:
         self._tool_predicates: dict[str, tuple[ToolResultPredicate, ...]] = {
             node.node_id: tuple(node.required_tool_results) for node in nodes
         }
+        self._tool_attempt_predicates: dict[str, tuple[ToolAttemptPredicate, ...]] = {
+            node.node_id: tuple(node.required_tool_attempts) for node in nodes
+        }
         self._agent_text_predicates: dict[str, tuple[AgentTextPredicate, ...]] = {
             node.node_id: tuple(node.required_agent_text) for node in nodes
         }
@@ -127,6 +153,33 @@ class SimulatorStateMachine:
         }
         self._tool_results: dict[str, tuple[str, dict[str, Any]]] = {}
         self._tool_result_sequences: dict[str, int] = {}
+        self._observed_tool_evidence: list[ObservedToolEvidence] = []
+        self._expected_calls_by_id: dict[str, ExpectedToolCall] = {
+            call.expectation_id: call
+            for call in scenario.expected_tool_calls
+            if call.expectation_id is not None
+        }
+        self._expected_ids_by_shape: dict[tuple[str, str], str] = {}
+        for expectation_id, call in self._expected_calls_by_id.items():
+            arguments_json = canonical_json(call.arguments)
+            if arguments_json is not None:
+                self._expected_ids_by_shape[(call.name, arguments_json)] = expectation_id
+        self._required_expectation_ids = tuple(
+            call.expectation_id
+            for call in sorted(
+                scenario.expected_tool_calls,
+                key=lambda item: item.order if item.order is not None else 1_000_000,
+            )
+            if call.required and call.expectation_id is not None
+        )
+        self._result_predicates_by_expectation: dict[str, list[ToolResultPredicate]] = {}
+        for node in nodes:
+            for predicate in node.required_tool_results:
+                if predicate.expectation_id is not None:
+                    self._result_predicates_by_expectation.setdefault(
+                        predicate.expectation_id, []
+                    ).append(predicate)
+        self._canonical_db_truth: bool | None = None
         self._agent_text_buffer: list[str] = []
         self._finished_agent_turns: list[str] = []
         self._discard_until_finished = False
@@ -208,17 +261,67 @@ class SimulatorStateMachine:
         tool_call_id: str,
         tool_name: str,
         result: dict[str, Any],
+        *,
+        arguments: dict[str, Any] | None = None,
+        classification: str = "valid",
     ) -> None:
         """Record one real response produced for the evaluated agent."""
         self._evidence_sequence += 1
-        self._tool_results[tool_call_id] = (tool_name, dict(result))
+        copied_result = copy.deepcopy(result)
+        self._tool_results[tool_call_id] = (tool_name, copied_result)
         self._tool_result_sequences[tool_call_id] = self._evidence_sequence
+        observed = ObservedToolEvidence(
+            tool_call_id=tool_call_id,
+            name=tool_name,
+            arguments=copy.deepcopy(arguments or {}),
+            result=copied_result,
+            classification=classification,
+            sequence=self._evidence_sequence,
+        )
+        self._observed_tool_evidence.append(observed)
+        self._emit_audit(
+            "condition_evidence_tool_observed",
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            classification=classification,
+            expectation_id=self._expectation_id_for(observed),
+            sequence=observed.sequence,
+        )
 
     def cancel_tool_results(self, tool_call_ids: list[str]) -> None:
         """Revoke evidence when Vertex cancels the corresponding tool call."""
         for tool_call_id in tool_call_ids:
             self._tool_results.pop(tool_call_id, None)
             self._tool_result_sequences.pop(tool_call_id, None)
+            matching_observations = [
+                observed
+                for observed in self._observed_tool_evidence
+                if observed.tool_call_id == tool_call_id
+            ]
+            for observed in matching_observations:
+                observed.cancelled = True
+            self._emit_audit(
+                "condition_evidence_tool_cancelled",
+                tool_call_id=tool_call_id,
+                expectation_id=(
+                    self._expectation_id_for(matching_observations[-1])
+                    if matching_observations
+                    else None
+                ),
+                observed_count=len(matching_observations),
+            )
+
+    def observe_canonical_db_truth(self, matches_ground_truth: bool, *, reason: str) -> None:
+        """Update boolean-only DB truth after construction, execution, or rollback."""
+
+        previous = self._canonical_db_truth
+        self._canonical_db_truth = bool(matches_ground_truth)
+        self._emit_audit(
+            "condition_evidence_db_truth",
+            reason=reason,
+            matches_ground_truth=self._canonical_db_truth,
+            changed=previous is not None and previous != self._canonical_db_truth,
+        )
 
     def observe_agent_output(self, text: str, finished: bool) -> None:
         """Capture transcription; explicit modes wait for playout truth.
@@ -352,14 +455,17 @@ class SimulatorStateMachine:
         if current.action_id == "opening":
             return self._decision(True, "structural_opening")
         tool_predicates = self._tool_predicates.get(current.action_id, ())
+        attempt_predicates = self._tool_attempt_predicates.get(current.action_id, ())
         text_predicates = self._agent_text_predicates.get(current.action_id, ())
         speech_predicates = self._agent_speech_predicates.get(current.action_id, ())
         node = self._nodes_by_id.get(current.action_id)
+        if current.terminal and self._condition_evidence_mode == "harness_evidence":
+            return self._authorize_harness_terminal()
         if current.terminal and self._terminal_required_tools:
             tool_ok = all(
-                self._successful_tool_seen(name) for name in self._terminal_required_tools
+                self._legacy_successful_tool_seen(name) for name in self._terminal_required_tools
             )
-            spoken_after = self._agent_spoke_after_tool_names(
+            spoken_after = self._legacy_agent_spoke_after_tool_names(
                 self._terminal_required_tools,
                 scope_current_action=False,
             )
@@ -384,7 +490,18 @@ class SimulatorStateMachine:
                 excerpt=excerpt,
             )
 
-        if not tool_predicates and not text_predicates:
+        if (
+            self._condition_evidence_mode == "harness_evidence"
+            and node is not None
+            and node.evidence_kind == "tool_fulfillment"
+        ):
+            return self._authorize_harness_tool_fulfillment(
+                tool_predicates,
+                attempt_predicates,
+                speech_predicates,
+            )
+
+        if not tool_predicates and not attempt_predicates and not text_predicates:
             if self._condition_evidence_mode == "harness_evidence":
                 return self._decision(False, "missing_harness_evidence")
             source = (
@@ -396,11 +513,13 @@ class SimulatorStateMachine:
         # The shared harness validator guarantees tool_fulfillment nodes carry
         # exact tool evidence. Speech predicates can tighten that authority,
         # but this runtime path must never let speech replace it.
-        tool_ok = all(self._predicate_satisfied(predicate) for predicate in tool_predicates)
+        tool_ok = all(self._legacy_predicate_satisfied(predicate) for predicate in tool_predicates)
         text_ok = all(self._text_predicate_satisfied(predicate) for predicate in text_predicates)
         speech_ok, matched_variants, excerpt = self._speech_predicates_satisfied(speech_predicates)
         spoken_after = (
-            self._agent_spoke_after_tool_predicates(tool_predicates) if tool_predicates else True
+            self._legacy_agent_spoke_after_tool_predicates(tool_predicates)
+            if tool_predicates
+            else True
         )
         return self._decision(
             tool_ok and text_ok and speech_ok and spoken_after,
@@ -410,21 +529,223 @@ class SimulatorStateMachine:
             excerpt=excerpt,
         )
 
+    def _expectation_id_for(self, observed: ObservedToolEvidence) -> str | None:
+        arguments_json = canonical_json(observed.arguments)
+        if arguments_json is None:
+            return None
+        return self._expected_ids_by_shape.get((observed.name, arguments_json))
+
+    def _positive_attempts(self, expectation_id: str) -> list[ObservedToolEvidence]:
+        return [
+            observed
+            for observed in self._observed_tool_evidence
+            if not observed.cancelled
+            and observed.classification in _POSITIVE_TOOL_CLASSIFICATIONS
+            and self._expectation_id_for(observed) == expectation_id
+        ]
+
+    def _matching_result_attempt(
+        self,
+        expectation_id: str,
+        predicates: tuple[ToolResultPredicate, ...] | list[ToolResultPredicate],
+    ) -> ObservedToolEvidence | None:
+        """Require the latest exact attempt to satisfy the whole predicate group."""
+
+        attempts = self._positive_attempts(expectation_id)
+        if not attempts:
+            return None
+        latest = max(attempts, key=lambda observed: observed.sequence)
+        if all(
+            match_tool_result_predicate(latest.result, predicate).matched
+            for predicate in predicates
+        ):
+            return latest
+        return None
+
+    def _attempt_predicate_result(
+        self,
+        predicate: ToolAttemptPredicate,
+    ) -> tuple[bool, int | None]:
+        attempts = self._positive_attempts(predicate.expectation_id)
+        if predicate.outcome != "any":
+            attempts = [
+                observed
+                for observed in attempts
+                if ("error" in observed.result) == (predicate.outcome == "error")
+            ]
+        count = len(attempts)
+        matched = count >= predicate.min_attempts and (
+            predicate.max_attempts is None or count <= predicate.max_attempts
+        )
+        latest_sequence = max((observed.sequence for observed in attempts), default=None)
+        return matched, latest_sequence
+
+    def _bound_order_stream(self) -> tuple[int, ...] | None:
+        stream: list[int] = []
+        for observed in sorted(self._observed_tool_evidence, key=lambda item: item.sequence):
+            if observed.cancelled or observed.classification not in _POSITIVE_TOOL_CLASSIFICATIONS:
+                continue
+            expectation_id = self._expectation_id_for(observed)
+            if expectation_id is None:
+                continue
+            order = self._expected_calls_by_id[expectation_id].order
+            if order is None:
+                return None
+            stream.append(order)
+        return tuple(stream)
+
+    def _tool_order_ok(self) -> bool:
+        stream = self._bound_order_stream()
+        if stream is None:
+            return False
+        return all(left <= right for left, right in zip(stream, stream[1:], strict=False))
+
+    def _unbound_tool_attempt_count(self) -> int:
+        """Count invalid/undeclared calls even when their positive evidence is cancelled."""
+
+        return sum(
+            1
+            for observed in self._observed_tool_evidence
+            if observed.classification not in _POSITIVE_TOOL_CLASSIFICATIONS
+            or self._expectation_id_for(observed) is None
+        )
+
+    def _authorize_harness_tool_fulfillment(
+        self,
+        result_predicates: tuple[ToolResultPredicate, ...],
+        attempt_predicates: tuple[ToolAttemptPredicate, ...],
+        speech_predicates: tuple[AgentSpeechPredicate, ...],
+    ) -> tuple[bool, str]:
+        grouped_results: dict[str, list[ToolResultPredicate]] = {}
+        for predicate in result_predicates:
+            if predicate.expectation_id is not None:
+                grouped_results.setdefault(predicate.expectation_id, []).append(predicate)
+
+        qualifying_sequences: list[int] = []
+        matched_expectation_ids: list[str] = []
+        result_ok = True
+        for expectation_id, predicates in grouped_results.items():
+            observed = self._matching_result_attempt(expectation_id, predicates)
+            if observed is None:
+                result_ok = False
+                continue
+            matched_expectation_ids.append(expectation_id)
+            qualifying_sequences.append(observed.sequence)
+
+        attempt_ok = True
+        for predicate in attempt_predicates:
+            matched, latest_sequence = self._attempt_predicate_result(predicate)
+            attempt_ok = attempt_ok and matched
+            if matched:
+                matched_expectation_ids.append(predicate.expectation_id)
+                if latest_sequence is not None:
+                    qualifying_sequences.append(latest_sequence)
+
+        latest_sequence = max(qualifying_sequences, default=None)
+        speech_ok, matched_variants, excerpt = self._speech_predicates_satisfied(
+            speech_predicates,
+            after_sequence=latest_sequence,
+        )
+        spoken_after = (
+            self._agent_spoke_after_sequence(latest_sequence)
+            if latest_sequence is not None and not speech_predicates
+            else True
+        )
+        order_ok = self._tool_order_ok()
+        authorized = result_ok and attempt_ok and speech_ok and spoken_after and order_ok
+        evidence_ids = tuple(
+            [
+                f"result:{predicate.expectation_id}:{predicate.result_path}"
+                for predicate in result_predicates
+            ]
+            + [
+                (
+                    f"attempt:{predicate.expectation_id}:{predicate.outcome}:"
+                    f"{predicate.min_attempts}:{predicate.max_attempts}"
+                )
+                for predicate in attempt_predicates
+            ]
+        )
+        return self._decision(
+            authorized,
+            "evaluated_agent_tool_fulfillment",
+            predicate_ids=tuple(predicate.predicate_id for predicate in speech_predicates),
+            matched_variant_ids=matched_variants,
+            excerpt=excerpt,
+            expectation_ids=tuple(dict.fromkeys(matched_expectation_ids)),
+            evidence_ids=evidence_ids,
+            order_ok=order_ok,
+        )
+
+    def _authorize_harness_terminal(self) -> tuple[bool, str]:
+        matched: dict[str, ObservedToolEvidence] = {}
+        for expectation_id in self._required_expectation_ids:
+            predicates = self._result_predicates_by_expectation.get(expectation_id, ())
+            if not predicates:
+                continue
+            observed = self._matching_result_attempt(expectation_id, predicates)
+            if observed is not None:
+                matched[expectation_id] = observed
+
+        required_ok = len(matched) == len(self._required_expectation_ids)
+        order_ok = self._tool_order_ok()
+        unbound_count = self._unbound_tool_attempt_count()
+        latest_required_sequence = max(
+            (observed.sequence for observed in matched.values()),
+            default=None,
+        )
+        if latest_required_sequence is None:
+            spoken_after = bool(self._agent_turn_sequences[self._current_action_agent_turn_start :])
+        else:
+            spoken_after = self._agent_spoke_after_sequence(
+                latest_required_sequence,
+                scope_current_action=False,
+            )
+        canonical_ok = self._canonical_db_truth is True
+        authorized = (
+            required_ok and order_ok and unbound_count == 0 and canonical_ok and spoken_after
+        )
+        return self._decision(
+            authorized,
+            "evaluated_agent_terminal_truth",
+            expectation_ids=tuple(matched),
+            evidence_ids=tuple(
+                f"result:{predicate.expectation_id}:{predicate.result_path}"
+                for expectation_id in self._required_expectation_ids
+                for predicate in self._result_predicates_by_expectation.get(expectation_id, ())
+            ),
+            order_ok=order_ok,
+            canonical_db_truth=self._canonical_db_truth,
+            unauthorized_attempt_count=unbound_count,
+        )
+
     def _speech_predicates_satisfied(
         self,
         predicates: tuple[AgentSpeechPredicate, ...],
+        *,
+        after_sequence: int | None = None,
     ) -> tuple[bool, tuple[str, ...], str]:
         """Match each predicate within one heard turn; never concatenate turns."""
 
         if not predicates:
             return True, (), ""
-        relevant_turns = self._agent_turns[self._current_action_agent_turn_start :]
+        relevant_turns = list(
+            zip(
+                self._agent_turns[self._current_action_agent_turn_start :],
+                self._agent_turn_sequences[self._current_action_agent_turn_start :],
+                strict=True,
+            )
+        )
+        if after_sequence is not None:
+            relevant_turns = [
+                (turn, sequence) for turn, sequence in relevant_turns if sequence > after_sequence
+            ]
         matched_variants: list[str] = []
         excerpts: list[str] = []
         for predicate in predicates:
             matched = None
             matched_turn = ""
-            for turn in relevant_turns:
+            for turn, _sequence in relevant_turns:
                 result = match_speech_predicate(turn, predicate)
                 if result.matched:
                     matched = result
@@ -434,7 +755,7 @@ class SimulatorStateMachine:
                 return (
                     False,
                     tuple(matched_variants),
-                    (self._redact_audit_excerpt(relevant_turns[-1]) if relevant_turns else ""),
+                    (self._redact_audit_excerpt(relevant_turns[-1][0]) if relevant_turns else ""),
                 )
             matched_variants.extend(matched.matched_variant_ids)
             # Use the original heard turn so runtime redaction happens before
@@ -455,6 +776,11 @@ class SimulatorStateMachine:
         predicate_ids: tuple[str, ...] = (),
         matched_variant_ids: tuple[str, ...] = (),
         excerpt: str = "",
+        expectation_ids: tuple[str, ...] = (),
+        evidence_ids: tuple[str, ...] = (),
+        order_ok: bool | None = None,
+        canonical_db_truth: bool | None = None,
+        unauthorized_attempt_count: int | None = None,
     ) -> tuple[bool, str]:
         node = self._nodes_by_id.get(self.current_action.action_id)
         self._emit_audit(
@@ -468,11 +794,16 @@ class SimulatorStateMachine:
             predicate_ids=list(predicate_ids),
             matched_variant_ids=list(matched_variant_ids),
             excerpt=excerpt,
+            expectation_ids=list(expectation_ids),
+            evidence_ids=list(evidence_ids),
+            order_ok=order_ok,
+            canonical_db_truth=canonical_db_truth,
+            unauthorized_attempt_count=unauthorized_attempt_count,
             pairing_anomalies=self.state.pairing_anomalies,
         )
         return authorized, source
 
-    def _successful_tool_seen(self, required_name: str) -> bool:
+    def _legacy_successful_tool_seen(self, required_name: str) -> bool:
         return any(
             name == required_name and "error" not in result
             for name, result in self._tool_results.values()
@@ -485,24 +816,17 @@ class SimulatorStateMachine:
         evidence = "\n".join(relevant_turns).casefold()
         return any(phrase.casefold() in evidence for phrase in predicate.any_of)
 
-    def _predicate_satisfied(self, predicate: ToolResultPredicate) -> bool:
+    def _legacy_predicate_satisfied(self, predicate: ToolResultPredicate) -> bool:
         for tool_name, result in self._tool_results.values():
             if tool_name != predicate.tool_name or "error" in result:
                 continue
             if predicate.result_path is None:
                 return True
-            value: Any = result
-            found = True
-            for part in predicate.result_path.split("."):
-                if not isinstance(value, dict) or part not in value:
-                    found = False
-                    break
-                value = value[part]
-            if found and value == predicate.expected_value:
+            if match_tool_result_predicate(result, predicate).matched:
                 return True
         return False
 
-    def _agent_spoke_after_tool_predicates(
+    def _legacy_agent_spoke_after_tool_predicates(
         self, predicates: tuple[ToolResultPredicate, ...]
     ) -> bool:
         required_sequences: list[int] = []
@@ -512,14 +836,17 @@ class SimulatorStateMachine:
                 for call_id, (tool_name, result) in self._tool_results.items()
                 if tool_name == predicate.tool_name
                 and "error" not in result
-                and self._result_matches_predicate(result, predicate)
+                and (
+                    predicate.result_path is None
+                    or match_tool_result_predicate(result, predicate).matched
+                )
             ]
             if not matches:
                 return False
             required_sequences.append(max(matches))
         return self._agent_spoke_after_sequence(max(required_sequences))
 
-    def _agent_spoke_after_tool_names(
+    def _legacy_agent_spoke_after_tool_names(
         self,
         names: tuple[str, ...],
         *,
@@ -552,17 +879,6 @@ class SimulatorStateMachine:
             else self._agent_turn_sequences
         )
         return any(agent_sequence > sequence for agent_sequence in relevant)
-
-    @staticmethod
-    def _result_matches_predicate(result: dict[str, Any], predicate: ToolResultPredicate) -> bool:
-        if predicate.result_path is None:
-            return True
-        value: Any = result
-        for part in predicate.result_path.split("."):
-            if not isinstance(value, dict) or part not in value:
-                return False
-            value = value[part]
-        return value == predicate.expected_value
 
     def _latest_tool_result(self, tool_name: str) -> dict[str, Any] | None:
         """Return the newest observed result for ``tool_name``."""
@@ -664,14 +980,21 @@ class SimulatorStateMachine:
             **asdict(self.state),
             "current_action": self.current_action.payload(),
             "observed_tool_results": [
-                {"tool_call_id": call_id, "tool_name": name, "result": result}
-                for call_id, (name, result) in self._tool_results.items()
+                {
+                    "tool_call_id": observed.tool_call_id,
+                    "tool_name": observed.name,
+                    "classification": observed.classification,
+                    "expectation_id": self._expectation_id_for(observed),
+                    "cancelled": observed.cancelled,
+                    "sequence": observed.sequence,
+                }
+                for observed in self._observed_tool_evidence
             ],
             "observed_agent_turns": list(self._agent_turns),
             "condition_evidence": self.evidence_summary(),
         }
 
-    def evidence_summary(self) -> dict[str, int | str]:
+    def evidence_summary(self) -> dict[str, int | str | bool | None]:
         """Small candidate-grade observability block persisted with results."""
 
         return {
@@ -680,7 +1003,19 @@ class SimulatorStateMachine:
             "pending_agent_turns": len(self._finished_agent_turns),
             "pairing_anomalies": self.state.pairing_anomalies,
             "discarded_agent_turns": self.state.discarded_agent_turns,
+            "observed_tool_attempts": len(self._observed_tool_evidence),
+            "cancelled_tool_attempts": sum(
+                observed.cancelled for observed in self._observed_tool_evidence
+            ),
+            "unbound_tool_attempts": self._unbound_tool_attempt_count(),
+            "tool_order_ok": self._tool_order_ok(),
+            "canonical_db_truth": self._canonical_db_truth,
         }
 
 
-__all__ = ["CallerAction", "SimulatorState", "SimulatorStateMachine"]
+__all__ = [
+    "CallerAction",
+    "ObservedToolEvidence",
+    "SimulatorState",
+    "SimulatorStateMachine",
+]
