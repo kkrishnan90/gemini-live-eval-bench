@@ -2,6 +2,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOUDRUN = (ROOT / "infra" / "cloudrun.tf").read_text(encoding="utf-8")
+CI_WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
 STORAGE = (ROOT / "infra" / "storage.tf").read_text(encoding="utf-8")
 RECORD_SCRIPT = (ROOT / "scripts" / "release_record.py").read_text(encoding="utf-8")
@@ -18,6 +19,12 @@ def test_service_enablement_requires_all_four_valid_digests():
     assert "release_image_digests_valid" in CLOUDRUN
     assert CLOUDRUN.count("condition     = local.release_image_digests_valid") == 4
     assert "^sha256:[0-9a-f]{64}$" in CLOUDRUN
+    assert "toset(keys(var.image_digests))" in CLOUDRUN
+    assert '== toset(["api", "orchestrator", "scenario_gen", "web"])' in CLOUDRUN
+
+
+def test_ci_uses_the_same_format_scope_as_release_preflight():
+    assert "uvx ruff format --check libs services scripts tests" in CI_WORKFLOW
 
 
 def test_live_quota_scales_explicitly_with_orchestrator_instances():

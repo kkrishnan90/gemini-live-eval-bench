@@ -25,9 +25,9 @@ variable "image_digests" {
   }
 
   validation {
-    condition = setequals(
-      toset(keys(var.image_digests)),
-      toset(["api", "orchestrator", "scenario_gen", "web"]),
+    condition = (
+      toset(keys(var.image_digests))
+      == toset(["api", "orchestrator", "scenario_gen", "web"])
     )
     error_message = "image_digests must contain exactly api, orchestrator, scenario_gen, and web."
   }

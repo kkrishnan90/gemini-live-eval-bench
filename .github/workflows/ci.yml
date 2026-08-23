@@ -14,7 +14,7 @@ jobs:
       - name: Ruff lint
         run: uvx ruff check .
       - name: Ruff format check
-        run: uvx ruff format --check .
+        run: uvx ruff format --check libs services scripts tests
 
   test:
     runs-on: ubuntu-latest

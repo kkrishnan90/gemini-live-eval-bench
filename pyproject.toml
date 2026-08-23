@@ -16,6 +16,7 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 
 [tool.pytest.ini_options]
 testpaths = ["libs", "services", "tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 markers = [
     "integration: requires live GCP access (deselected in CI unit stage)",
