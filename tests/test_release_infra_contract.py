@@ -27,6 +27,16 @@ def test_ci_uses_the_same_format_scope_as_release_preflight():
     assert "uvx ruff format --check libs services scripts tests" in CI_WORKFLOW
 
 
+def test_ci_fetches_preservation_branch_before_unit_tests():
+    fetch = CI_WORKFLOW.index(
+        "git fetch --no-tags --depth=1 origin "
+        "refs/heads/wip/preserve-20260823-pre-remediation:"
+        "refs/heads/wip/preserve-20260823-pre-remediation"
+    )
+    pytest = CI_WORKFLOW.index('uv run pytest -m "not integration" -q')
+    assert fetch < pytest
+
+
 def test_live_quota_scales_explicitly_with_orchestrator_instances():
     assert "max_instance_count = var.orchestrator_max_instances" in CLOUDRUN
     assert 'name  = "GOVERNOR_LIVE_CAP"' in CLOUDRUN
