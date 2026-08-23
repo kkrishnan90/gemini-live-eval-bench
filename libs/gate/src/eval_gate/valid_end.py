@@ -19,7 +19,20 @@ __all__ = ["END_REASONS_VALID", "GateOutcome", "check_valid_end"]
 #: end_call-derived end reasons (§7.4 turn policy): the simulator ended the
 #: call deliberately, so the sample is a valid evaluation conversation.
 END_REASONS_VALID = frozenset(
-    {"goal_resolved", "cannot_fulfill", "transferred", "agent_closed", "no_progress"}
+    {
+        "goal_resolved",
+        "cannot_fulfill",
+        "transferred",
+        "agent_closed",
+        "no_progress",
+        # Vertex Live native-caller contract. These are deliberate harness
+        # end_call outcomes, not transport/simulator failures, so they must
+        # remain scoreable adverse conversations instead of triggering an
+        # infrastructure regeneration loop.
+        "user_abandoned",
+        "agent_failed",
+        "safety_stop",
+    }
 )
 
 Verdict = Literal["passed", "rerun", "proceed_as_agent_failure"]

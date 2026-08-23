@@ -680,7 +680,9 @@ def instruction_following_spec(model_id: str = DEFAULT_FAITHFULNESS_MODEL) -> Ju
 class InstructionFollowingJudge:
     """Evaluates adherence to explicit system instructions and negative constraints."""
 
-    def __init__(self, genai_client: Any, model_id: str = DEFAULT_FAITHFULNESS_MODEL, **kwargs: Any):
+    def __init__(
+        self, genai_client: Any, model_id: str = DEFAULT_FAITHFULNESS_MODEL, **kwargs: Any
+    ):
         self.spec = instruction_following_spec(model_id)
         self._judge = Judge(genai_client, self.spec, **kwargs)
 
@@ -727,7 +729,9 @@ def context_retention_spec(model_id: str = DEFAULT_JUDGE_MODEL) -> JudgeSpec:
         prompt_file=PROMPTS_DIR / "context_retention.md",
         response_schema=_schema(
             {
-                "analysis": _str_prop("Analysis of context memory and entity retention across turns."),
+                "analysis": _str_prop(
+                    "Analysis of context memory and entity retention across turns."
+                ),
                 "drift_detected": {"type": "boolean"},
                 "forgotten_entities": {"type": "array", "items": {"type": "string"}},
                 "score": {"type": "number", "minimum": 0, "maximum": 1},
