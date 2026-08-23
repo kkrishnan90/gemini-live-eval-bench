@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from audiobus.types import VirtualClock
 from audiobus.uplink import resample_to_16k
-from eval_schemas import AgentTextPredicate, DecisionNode, EntitySpec, Scenario
+from eval_schemas import AgentTextPredicate, DecisionNode, EntitySpec, Scenario, SimulatorConfig
 from trial_worker.audit import AuditLog
 from trial_worker.fakes import (
     FakeFunctionCall,
@@ -859,6 +859,39 @@ def test_recovery_goal_context_redacts_sensitive_values(tmp_path: Path) -> None:
     assert "DP482913" not in context
     assert "7731" not in context
     assert context.count("[deferred]") == 2
+
+
+@pytest.mark.asyncio
+async def test_harness_bounded_recovery_is_instrument_invalid_not_user_abandonment(
+    tmp_path: Path,
+) -> None:
+    state = SimulatorStateMachine(
+        conditional_scenario(),
+        SimulatorConfig(
+            condition_evidence_mode="harness_evidence",
+            evidence_contract_version="harness-evidence-v1",
+        ),
+    )
+    state.commit_current_action("opening")
+    state.authorize_current_condition = lambda _claim: (False, "missing_evidence")  # type: ignore[method-assign]
+    state.retry_previous_action_if_requested = lambda: state.current_action  # type: ignore[method-assign]
+    backend = VertexLiveSimulatorBackend(
+        {
+            "backend": "gemini_live_native",
+            "interaction_mode": "controlled",
+            "state_driver": "harness_context",
+        },
+        state,
+        AuditLog(tmp_path / "audit.jsonl", VirtualClock()),
+    )
+    backend._session = FakeLiveSession(turns=[])  # noqa: SLF001
+
+    for _ in range(4):
+        await backend._inject_harness_action(initial=False)  # noqa: SLF001
+
+    assert backend._forced_end_reason == "condition_evidence_exhausted"  # noqa: SLF001
+    assert backend._forced_end_reason != "user_abandoned"  # noqa: SLF001
+    assert state.evidence_summary()["candidate_invalid_reason"] == ("condition_evidence_exhausted")
 
 
 @pytest.mark.asyncio

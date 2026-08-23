@@ -1,8 +1,10 @@
 """Fail-closed shared evidence-contract validation tests."""
 
+import pytest
 from eval_evidence import (
     EVIDENCE_CONTRACT_VERSION,
     evidence_instrument_identity,
+    evidence_instrument_series_key,
     validate_scenario_evidence,
 )
 from eval_schemas import (
@@ -132,6 +134,16 @@ def test_instrument_identity_is_derived_from_resolved_config():
         "matcher_version": "deterministic-speech-v1",
         "equivalence_table_version": "hi-en-core-v1",
     }
+
+
+def test_instrument_series_key_binds_config_hash_and_matcher_identity():
+    config = harness_config()
+    first = evidence_instrument_series_key("a" * 64, config)
+    assert len(first) == 64
+    assert first == evidence_instrument_series_key("a" * 64, config)
+    assert first != evidence_instrument_series_key("b" * 64, config)
+    with pytest.raises(ValueError, match="lowercase SHA-256"):
+        evidence_instrument_series_key("not-a-digest", config)
 
 
 def test_harness_rejects_legacy_version_and_legacy_node():

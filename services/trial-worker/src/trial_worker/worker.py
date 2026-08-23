@@ -188,6 +188,9 @@ class TrialSpec:
     #: Immutable snapshot hash supplied by fanout; persisted on the result
     #: through usage metadata so deployed artifacts can prove simulator parity.
     simulator_config_hash: str | None = None
+    #: Immutable config+evidence-instrument series identity verified by the
+    #: orchestrator before any worker resources are allocated.
+    condition_evidence_series_key: str | None = None
 
 
 @dataclass
@@ -758,6 +761,10 @@ class TrialWorker:
         artifacts["trial_result"] = str(result_path)
         usage = _usage_summary(audit.path, include_legs=simulator_backend is not None)
         usage["condition_evidence"] = simulator_state.evidence_summary()
+        if spec.condition_evidence_series_key is not None:
+            usage["condition_evidence"]["instrument_series_key"] = (
+                spec.condition_evidence_series_key
+            )
         if spec.simulator_config_hash is not None:
             usage["simulator_config_hash"] = spec.simulator_config_hash
         result = TrialResult(

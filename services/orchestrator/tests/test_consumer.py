@@ -9,10 +9,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from eval_evidence import evidence_instrument_identity
+from eval_evidence import evidence_instrument_identity, evidence_instrument_series_key
 from eval_mocks.airline import scenario_simple_rebook
 from eval_schemas import SimulatorConfig, TrialState
-from orch_fixtures import RecordingRepublisher, RecordingRunner, ScriptedGateRunner
+from orch_fixtures import (
+    RecordingRepublisher,
+    RecordingRunner,
+    ScriptedGateRunner,
+    make_trial_result,
+)
 from orchestrator import Governor, TrialConsumer, default_trial_runner
 from orchestrator.consumer import execution_artifacts_dir, live_connection_weight
 from orchestrator.db import IllegalTransition
@@ -117,6 +122,29 @@ async def test_rerun_cap_hits_failed_infra(seeded_store, governor):
     assert len(repub.messages) == 3  # no republish on the failed_infra attempt
 
 
+async def test_condition_evidence_exhaustion_hits_existing_cap_without_relabeling(
+    seeded_store, governor
+):
+    store, msgs = seeded_store
+    trial_id = msgs[0]["trial_id"]
+
+    async def exhausted_runner(msg):
+        return make_trial_result(msg["trial_id"], "condition_evidence_exhausted")
+
+    gate = ScriptedGateRunner({trial_id: ["rerun"] * 10})
+    repub = RecordingRepublisher()
+    consumer = make_consumer(store, governor, exhausted_runner, gate, repub)
+
+    for _ in range(4):
+        assert await consumer.handle_message(msgs[0]) == "ack"
+    row = await store.get_trial(trial_id)
+    assert TrialState(row["state"]) == TrialState.FAILED_INFRA
+    assert row["rerun_count"] == 3
+    assert row["end_reason"] == "condition_evidence_exhausted"
+    assert row["end_reason"] != "user_abandoned"
+    assert len(repub.messages) == 3
+
+
 async def test_idempotent_redelivery_of_terminal_trial(seeded_store, governor):
     store, msgs = seeded_store
     runner, gate = RecordingRunner(), ScriptedGateRunner()
@@ -197,7 +225,8 @@ async def test_evidence_failure_remains_visible_without_requeue_or_rerun(
         **msgs[0],
         "simulator_config": snapshot,
         "simulator_config_hash": digest,
-        "condition_evidence_instrument": evidence_instrument_identity(config),
+        "condition_evidence_instrument": evidence_instrument_identity(config)
+        | {"series_key": evidence_instrument_series_key(digest, config)},
     }
     artifacts_root = tmp_path / "artifacts"
     runner = default_trial_runner(

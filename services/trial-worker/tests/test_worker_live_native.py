@@ -161,6 +161,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
             "evidence_contract_version": "model-claim-v1",
         },
         simulator_config_hash="sha256:test-native",
+        condition_evidence_series_key="a" * 64,
         # Force a causal prefix interruption and a nonlinear codec transform.
         perturbation=PerturbationSpec(
             id="native-barge-codec",
@@ -195,6 +196,7 @@ async def test_dual_live_worker_is_causal_perturbed_and_multi_turn(tmp_path: Pat
     # Worker-level TeeSink wiring must discard that pending evidence rather
     # than committing words that were not heard through uninterrupted playout.
     evidence = result.usage["condition_evidence"]
+    assert evidence["instrument_series_key"] == "a" * 64
     assert evidence["mode"] == "model_claim_experimental"
     assert evidence["committed_agent_turns"] == 0
     assert evidence["pending_agent_turns"] == 0

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from eval_schemas import (
     AgentSpeechPredicate,
@@ -358,6 +360,39 @@ def test_stray_playout_end_audits_pairing_anomaly_without_authorizing() -> None:
         event == "agent_evidence_pairing_anomaly" and payload["reason"] == "unpaired_playout_end"
         for event, payload in events
     )
+
+
+def test_candidate_summary_separates_decision_checks_from_actual_reprompts() -> None:
+    machine = harness_machine()
+
+    assert machine.authorize_current_condition(False)[0] is False
+    assert machine.authorize_current_condition(False)[0] is False  # dry repeated check
+    machine.record_condition_retry("evaluated_agent_speech_prompt")
+    machine.observe_agent_output("Please share your rider ID.", True)
+    machine.observe_agent_playout_end()
+    assert machine.authorize_current_condition(False)[0] is True
+
+    row = next(
+        item for item in machine.evidence_summary()["nodes"] if item["node_id"] == "ask-rider-id"
+    )
+    assert row["decision_checks"] == 3
+    assert row["denied_checks"] == 2
+    assert row["authorized_checks"] == 1
+    assert row["reprompt_count"] == 1
+    assert row["reprompt_sources"] == {"evaluated_agent_speech_prompt": 1}
+    assert row["matched_variant_counts"] == {"en-id": 1, "en-rider": 1}
+
+
+def test_candidate_invalid_summary_contains_only_structural_identity() -> None:
+    machine = harness_machine()
+    machine.mark_candidate_invalid("condition_evidence_exhausted")
+
+    summary = machine.evidence_summary()
+    assert summary["candidate_invalid_reason"] == "condition_evidence_exhausted"
+    assert summary["candidate_invalid_action_id"] == "ask-rider-id"
+    persisted = json.dumps(summary, ensure_ascii=False)
+    assert "DP482913" not in persisted
+    assert "Please share" not in persisted
 
 
 def test_boundary_ambiguity_clears_pending_text_and_ask_does_not_commit_reveal() -> None:

@@ -1,5 +1,19 @@
 """Deterministic, versioned evidence matching for headline instruments."""
 
+from .corpus import (
+    CORPUS_MANIFEST_SCHEMA,
+    DEVELOPMENT_EVIDENCE_GRADE,
+    CorpusBundle,
+    CorpusCase,
+    CorpusError,
+    CorpusLabel,
+    PredicateEntry,
+    corpus_identity,
+    evaluate_corpus,
+    load_corpus,
+    summarize_candidate_trials,
+    wilson_interval,
+)
 from .matcher import (
     DEFAULT_NEGATION_WINDOW_TOKENS,
     EQUIVALENCE_TABLE_VERSION,
@@ -23,12 +37,15 @@ from .validation import (
     EvidenceValidationReport,
     EvidenceViolation,
     evidence_instrument_identity,
+    evidence_instrument_series_key,
     is_typed_evidence_candidate,
     validate_scenario_evidence,
 )
 
 __all__ = [
+    "CORPUS_MANIFEST_SCHEMA",
     "DEFAULT_NEGATION_WINDOW_TOKENS",
+    "DEVELOPMENT_EVIDENCE_GRADE",
     "EQUIVALENCE_TABLE_VERSION",
     "EVIDENCE_CONTRACT_VERSION",
     "LEGACY_CONTRACT_VERSION",
@@ -40,14 +57,25 @@ __all__ = [
     "MODEL_CLAIM_CONTRACT_VERSION",
     "EvidenceValidationReport",
     "EvidenceViolation",
+    "CorpusBundle",
+    "CorpusCase",
+    "CorpusError",
+    "CorpusLabel",
+    "PredicateEntry",
     "SpeechMatchResult",
     "ToolResultMatchResult",
     "canonical_json",
+    "corpus_identity",
     "evidence_instrument_identity",
+    "evidence_instrument_series_key",
+    "evaluate_corpus",
     "is_typed_evidence_candidate",
     "match_speech_predicate",
     "match_tool_result_predicate",
+    "load_corpus",
     "normalize_text",
     "normalize_tokens",
+    "summarize_candidate_trials",
     "validate_scenario_evidence",
+    "wilson_interval",
 ]

@@ -8,11 +8,13 @@ from fastapi import APIRouter, HTTPException, Request
 from orchestrator import plan_trials, resolve_perturbation
 from sqlalchemy.exc import IntegrityError
 
-from ..aggregate import build_results
+from ..aggregate import SeriesIdentityError, build_results
 from ..evidence_gate import (
+    EvidenceInstrumentError,
     snapshot_evidence_instrument,
     validate_run_scenarios,
     validation_detail,
+    verified_run_series_key,
 )
 from ..models import (
     CostEstimateModel,
@@ -251,7 +253,17 @@ async def recompute_thresholds(
     trial_rows = await api_store.list_trials(run_id)
     scored = [t for t in trial_rows if t.get("scores") is not None]
     per_trial = recompute(scored, tset)
-    cells = build_results(trial_rows, tset, resamples=body.resamples, seed=body.seed)
+    try:
+        expected_series_key = verified_run_series_key(run)
+        cells = build_results(
+            trial_rows,
+            tset,
+            resamples=body.resamples,
+            seed=body.seed,
+            expected_series_key=expected_series_key,
+        )
+    except (EvidenceInstrumentError, SeriesIdentityError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     persisted = False
     if body.persist:
@@ -260,6 +272,7 @@ async def recompute_thresholds(
         persisted = True
     return RecomputeResponse(
         run_id=run_id,
+        instrument_series_key=expected_series_key,
         thresholds=dict(tset.values),
         persisted=persisted,
         per_trial=per_trial,

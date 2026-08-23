@@ -28,6 +28,13 @@ def test_sim_error_is_rerun():
     assert "sim_error" in outcome.reason
 
 
+def test_condition_evidence_exhaustion_is_instrument_invalid_and_never_scoreable():
+    assert "condition_evidence_exhausted" not in END_REASONS_VALID
+    outcome = check_valid_end("condition_evidence_exhausted", [], CONVO)
+    assert outcome.verdict == "rerun"
+    assert "candidate instrument invalid" in outcome.reason
+
+
 def test_agent_never_responded_proceeds_as_agent_failure():
     # Conversation attempted (user spoke), agent produced zero audio.
     outcome = check_valid_end("timeout", [], USER_SPOKE)

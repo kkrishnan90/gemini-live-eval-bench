@@ -9,7 +9,7 @@ from typing import Any
 
 import orchestrator.consumer as consumer_mod
 import pytest
-from eval_evidence import evidence_instrument_identity
+from eval_evidence import evidence_instrument_identity, evidence_instrument_series_key
 from eval_mocks.airline import airline_toolset, scenario_simple_rebook
 from eval_schemas import (
     AgentConfig,
@@ -114,7 +114,9 @@ def _snapshot_message(
     message = {**_msg(perturbation_id=None), "simulator_config": snapshot}
     message["simulator_config_hash"] = digest
     if identity is not None:
-        message["condition_evidence_instrument"] = identity
+        bound_identity = dict(identity)
+        bound_identity.setdefault("series_key", evidence_instrument_series_key(digest, config))
+        message["condition_evidence_instrument"] = bound_identity
     return message
 
 
@@ -427,6 +429,9 @@ async def test_harness_queue_requires_exact_instrument_identity(tmp_path, fake_w
         )
     with pytest.raises(LookupError, match="lacks instrument identity"):
         await runner(base)
+    missing_series = evidence_instrument_identity(config)
+    with pytest.raises(LookupError, match="lacks instrument series key"):
+        await runner({**base, "condition_evidence_instrument": missing_series})
     spoofed = evidence_instrument_identity(config) | {"matcher_version": "future-v9"}
     with pytest.raises(LookupError, match="matcher_version"):
         await runner({**base, "condition_evidence_instrument": spoofed})
@@ -497,6 +502,32 @@ async def test_valid_harness_identity_reaches_worker_and_tolerates_future_keys(
 
     assert result.trial_id == "t-abc"
     assert fake_worker.captured[-1]["spec"].simulator_config == config
+    assert fake_worker.captured[-1]["spec"].condition_evidence_series_key == (
+        evidence_instrument_series_key(
+            str(fake_worker.captured[-1]["spec"].simulator_config_hash), config
+        )
+    )
+
+
+async def test_harness_series_key_tampering_rejects_before_allocation(tmp_path, fake_worker):
+    config = _harness_config()
+    message = _snapshot_message(config, identity=evidence_instrument_identity(config))
+    message["condition_evidence_instrument"]["series_key"] = "0" * 64
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: _valid_harness_scenario(),
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: (_ for _ in ()).throw(AssertionError("toolset created")),
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+
+    with pytest.raises(LookupError, match="series_key mismatch"):
+        await runner(message)
+    assert fake_worker.captured == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_new_perturbation_presets_resolve():

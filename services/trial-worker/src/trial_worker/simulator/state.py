@@ -180,6 +180,9 @@ class SimulatorStateMachine:
                         predicate.expectation_id, []
                     ).append(predicate)
         self._canonical_db_truth: bool | None = None
+        self._decision_stats: dict[str, dict[str, Any]] = {}
+        self._candidate_invalid_reason: str | None = None
+        self._candidate_invalid_action_id: str | None = None
         self._agent_text_buffer: list[str] = []
         self._finished_agent_turns: list[str] = []
         self._discard_until_finished = False
@@ -214,6 +217,10 @@ class SimulatorStateMachine:
     @property
     def _two_phase_agent_evidence(self) -> bool:
         return self._condition_evidence_mode != "legacy_unclassified"
+
+    @property
+    def condition_evidence_mode(self) -> str:
+        return self._condition_evidence_mode
 
     def _emit_audit(self, event_type: str, **payload: Any) -> None:
         if self._audit_callback is not None:
@@ -783,6 +790,14 @@ class SimulatorStateMachine:
         unauthorized_attempt_count: int | None = None,
     ) -> tuple[bool, str]:
         node = self._nodes_by_id.get(self.current_action.action_id)
+        stats = self._node_stats(self.current_action.action_id)
+        stats["decision_checks"] += 1
+        stats["authorized_checks" if authorized else "denied_checks"] += 1
+        stats["authorization_sources"][source] = stats["authorization_sources"].get(source, 0) + 1
+        for variant_id in matched_variant_ids:
+            stats["matched_variant_counts"][variant_id] = (
+                stats["matched_variant_counts"].get(variant_id, 0) + 1
+            )
         self._emit_audit(
             "condition_evidence_decision",
             mode=self._condition_evidence_mode,
@@ -802,6 +817,51 @@ class SimulatorStateMachine:
             pairing_anomalies=self.state.pairing_anomalies,
         )
         return authorized, source
+
+    def _node_stats(self, action_id: str) -> dict[str, Any]:
+        node = self._nodes_by_id.get(action_id)
+        return self._decision_stats.setdefault(
+            action_id,
+            {
+                "node_id": action_id,
+                "node_kind": (
+                    node.evidence_kind
+                    if node is not None
+                    else ("structural" if action_id == "opening" else "terminal")
+                ),
+                "decision_checks": 0,
+                "authorized_checks": 0,
+                "denied_checks": 0,
+                "reprompt_count": 0,
+                "authorization_sources": {},
+                "reprompt_sources": {},
+                "matched_variant_counts": {},
+            },
+        )
+
+    def record_condition_retry(self, source: str) -> None:
+        """Count one unresolved-condition reprompt actually emitted to the caller."""
+
+        stats = self._node_stats(self.current_action.action_id)
+        stats["reprompt_count"] += 1
+        stats["reprompt_sources"][source] = stats["reprompt_sources"].get(source, 0) + 1
+        self._emit_audit(
+            "condition_evidence_retry",
+            action_id=self.current_action.action_id,
+            source=source,
+            retry_count=stats["reprompt_count"],
+        )
+
+    def mark_candidate_invalid(self, reason: str) -> None:
+        """Persist an instrument-invalid outcome without inventing caller intent."""
+
+        self._candidate_invalid_reason = reason
+        self._candidate_invalid_action_id = self.current_action.action_id
+        self._emit_audit(
+            "condition_evidence_candidate_invalid",
+            action_id=self._candidate_invalid_action_id,
+            reason=reason,
+        )
 
     def _legacy_successful_tool_seen(self, required_name: str) -> bool:
         return any(
@@ -994,9 +1054,25 @@ class SimulatorStateMachine:
             "condition_evidence": self.evidence_summary(),
         }
 
-    def evidence_summary(self) -> dict[str, int | str | bool | None]:
+    def evidence_summary(self) -> dict[str, Any]:
         """Small candidate-grade observability block persisted with results."""
 
+        node_ids = ["opening", *self._nodes_by_id, "closing"]
+        node_rows: list[dict[str, Any]] = []
+        for action_id in node_ids:
+            stats = copy.deepcopy(self._node_stats(action_id))
+            stats["resolved"] = action_id in self.state.committed_action_ids or (
+                action_id == "closing"
+                and self.state.ended
+                and self.current_action.action_id == "closing"
+            )
+            for field_name in (
+                "authorization_sources",
+                "reprompt_sources",
+                "matched_variant_counts",
+            ):
+                stats[field_name] = dict(sorted(stats[field_name].items()))
+            node_rows.append(stats)
         return {
             "mode": self._condition_evidence_mode,
             "committed_agent_turns": len(self._agent_turns),
@@ -1010,6 +1086,9 @@ class SimulatorStateMachine:
             "unbound_tool_attempts": self._unbound_tool_attempt_count(),
             "tool_order_ok": self._tool_order_ok(),
             "canonical_db_truth": self._canonical_db_truth,
+            "candidate_invalid_reason": self._candidate_invalid_reason,
+            "candidate_invalid_action_id": self._candidate_invalid_action_id,
+            "nodes": node_rows,
         }
 
 

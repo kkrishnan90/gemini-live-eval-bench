@@ -1,9 +1,27 @@
 """/runs: create + estimate + launch stub, list/detail, threshold recompute."""
 
 import pytest
+from api.evidence_gate import (
+    EvidenceInstrumentError,
+    snapshot_evidence_instrument,
+    verified_run_series_key,
+)
 from api_fixtures import RUN_ID, sample_api_run, typed_speech_scenario_payload
+from eval_evidence import evidence_instrument_series_key
+from eval_schemas import SimulatorConfig
 
 pytestmark = pytest.mark.usefixtures("stored_scenarios")
+
+
+def test_run_series_key_is_recomputed_from_the_immutable_snapshot() -> None:
+    run = sample_api_run()
+    snapshot_evidence_instrument(run)
+    expected = evidence_instrument_series_key(str(run.simulator_config_hash), run.simulator_config)
+    assert verified_run_series_key(run) == expected
+
+    run.metadata["condition_evidence_instrument"]["series_key"] = "b" * 64
+    with pytest.raises(EvidenceInstrumentError, match="series_key mismatch"):
+        verified_run_series_key(run)
 
 
 async def test_create_run_persists_estimates_and_launches(client, launched_msgs, stored_configs):
@@ -199,6 +217,10 @@ async def test_valid_harness_run_persists_instrument_snapshot(client, stored_con
         "matcher_applied": True,
         "matcher_version": "deterministic-speech-v1",
         "equivalence_table_version": "hi-en-core-v1",
+        "series_key": evidence_instrument_series_key(
+            stored["simulator_config_hash"],
+            SimulatorConfig.model_validate(stored["simulator_config"]),
+        ),
     }
 
 
@@ -218,6 +240,10 @@ async def test_typed_scenario_remains_available_to_experimental_series(client, s
     assert identity["mode"] == "model_claim_experimental"
     assert identity["contract_version"] == "model-claim-v1"
     assert identity["matcher_applied"] is False
+    assert identity["series_key"] == evidence_instrument_series_key(
+        stored["simulator_config_hash"],
+        SimulatorConfig.model_validate(stored["simulator_config"]),
+    )
 
 
 async def test_run_rejects_condition_evidence_version_mismatch(client, stored_configs):

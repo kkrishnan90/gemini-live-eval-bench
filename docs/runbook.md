@@ -191,6 +191,28 @@ pass rates directly with `harness-evidence-v1` without labeling the evidence
 contract version. Fix an over-strict scenario by declaring a genuinely tolerated
 shape optional, never by weakening the runtime invariant.
 
+### 3.3 Candidate corpus and series boundary
+
+The Commit 8 corpus under `qualification/condition-evidence/` is development
+conformance evidence only. Its report carries
+`release_verdict_authority=false`; it cannot qualify a release or justify a
+headline threshold. Run it offline with the command in that directory's
+README. A hash mismatch refuses the entire report—never salvage individual
+rows from a partially verified bundle.
+
+Every new run carries an instrument series key derived from the immutable
+simulator-config hash plus the exact evidence contract, matcher, and
+equivalence-table versions. Workers recompute and verify the key before
+allocating clients or artifacts, and normal aggregation refuses keyed/unkeyed
+or mixed-key results. When any evidence/matcher/table version changes, drain
+in-flight messages before deploying the new consumer; old planned messages
+will intentionally fail closed rather than execute under new semantics.
+
+`condition_evidence_exhausted` is a candidate instrument-invalid outcome. It
+is never a valid end or scoreable user abandonment: Gate 1 reruns it, and the
+existing rerun cap eventually records `failed_infra` while preserving the
+distinct end reason for candidate invalid-rate reporting.
+
 ---
 
 ## 4. Quota governance (spec §13.2)

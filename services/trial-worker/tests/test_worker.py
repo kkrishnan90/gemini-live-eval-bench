@@ -371,24 +371,28 @@ async def test_full_trial_goal_resolved(
     assert result.tool_validity["valid_ratio"] == 1.0
 
     # usage summed from the persisted usage_metadata rows
-    assert result.usage == {
+    assert {key: value for key, value in result.usage.items() if key != "condition_evidence"} == {
         "input_tokens": 180,
         "output_tokens": 120,
         "total_tokens": 300,
         "usage_rows": 3,
-        "condition_evidence": {
-            "mode": "legacy_unclassified",
-            "committed_agent_turns": 3,
-            "pending_agent_turns": 0,
-            "pairing_anomalies": 0,
-            "discarded_agent_turns": 0,
-            "observed_tool_attempts": 3,
-            "cancelled_tool_attempts": 0,
-            "unbound_tool_attempts": 3,
-            "tool_order_ok": True,
-            "canonical_db_truth": True,
-        },
     }
+    evidence = result.usage["condition_evidence"]
+    assert {key: value for key, value in evidence.items() if key != "nodes"} == {
+        "mode": "legacy_unclassified",
+        "committed_agent_turns": 3,
+        "pending_agent_turns": 0,
+        "pairing_anomalies": 0,
+        "discarded_agent_turns": 0,
+        "observed_tool_attempts": 3,
+        "cancelled_tool_attempts": 0,
+        "unbound_tool_attempts": 3,
+        "tool_order_ok": True,
+        "canonical_db_truth": True,
+        "candidate_invalid_reason": None,
+        "candidate_invalid_action_id": None,
+    }
+    assert [node["node_id"] for node in evidence["nodes"]] == ["opening", "closing"]
 
     # final DB + completion report agree with the score
     final_db = json.loads((d / "final_db.json").read_text())

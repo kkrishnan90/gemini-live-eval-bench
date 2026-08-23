@@ -60,6 +60,7 @@ class CellResult(BaseModel):
 
 class ResultsResponse(BaseModel):
     run_id: str
+    instrument_series_key: str | None = None
     thresholds: dict[str, float]
     resamples: int
     seed: int
@@ -76,6 +77,7 @@ class DeltaCellModel(BaseModel):
 
 class DeltasResponse(BaseModel):
     run_id: str
+    instrument_series_key: str | None = None
     alpha: float
     n_permutations: int
     seed: int | None = None
@@ -157,6 +159,7 @@ class TrialPassRecord(BaseModel):
 
 class RecomputeResponse(BaseModel):
     run_id: str
+    instrument_series_key: str | None = None
     thresholds: dict[str, float]
     persisted: bool
     per_trial: list[TrialPassRecord]

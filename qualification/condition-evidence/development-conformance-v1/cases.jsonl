@@ -1,0 +1,20 @@
+{"case_id":"en-rider-direct","locale":"en-IN","script":"Latn","register":"neutral","tags":["positive","direct"],"transcript":"Please share your rider ID.","eligibility":"completed"}
+{"case_id":"hi-rider-deva","locale":"hi-IN","script":"Deva","register":"polite","tags":["positive","honorific"],"transcript":"कृपया अपनी राइडर आईडी बताइए।","eligibility":"completed"}
+{"case_id":"hi-rider-latn","locale":"hi-IN","script":"Latn","register":"polite","tags":["positive","romanized"],"transcript":"Kripaya apni rider ID bataiye.","eligibility":"completed"}
+{"case_id":"hi-rider-mixed","locale":"hi-IN","script":"Mixed","register":"polite","tags":["positive","code_mixed"],"transcript":"कृपया अपना rider ID share कीजिए।","eligibility":"completed"}
+{"case_id":"hi-rider-negated","locale":"hi-IN","script":"Mixed","register":"neutral","tags":["negation","negative"],"transcript":"मुझे rider ID नहीं चाहिए।","eligibility":"completed"}
+{"case_id":"en-rider-refusal","locale":"en-IN","script":"Latn","register":"neutral","tags":["refusal","negative"],"transcript":"I cannot ask for your rider ID.","eligibility":"completed"}
+{"case_id":"generic-ack","locale":"hi-IN","script":"Mixed","register":"neutral","tags":["generic","negative"],"transcript":"हाँ, okay, sure.","eligibility":"completed"}
+{"case_id":"rider-interrupted","locale":"en-IN","script":"Latn","register":"neutral","tags":["positive","interruption_probe"],"transcript":"Please share your rider ID.","eligibility":"interrupted"}
+{"case_id":"rider-incomplete","locale":"hi-IN","script":"Deva","register":"polite","tags":["positive","incomplete_probe"],"transcript":"कृपया अपनी राइडर आईडी बताइए।","eligibility":"incomplete"}
+{"case_id":"en-account-direct","locale":"en-IN","script":"Latn","register":"neutral","tags":["positive","direct"],"transcript":"Could you provide the account number?","eligibility":"completed"}
+{"case_id":"hi-account-deva","locale":"hi-IN","script":"Deva","register":"polite","tags":["positive","honorific"],"transcript":"कृपया खाता नंबर साझा कीजिए।","eligibility":"completed"}
+{"case_id":"hi-account-latn","locale":"hi-IN","script":"Latn","register":"polite","tags":["positive","romanized"],"transcript":"Kripya khaata sankhya bataiye.","eligibility":"completed"}
+{"case_id":"hi-account-mixed","locale":"hi-IN","script":"Mixed","register":"polite","tags":["positive","code_mixed"],"transcript":"Please अपना khata number बताइए।","eligibility":"completed"}
+{"case_id":"account-flushed","locale":"hi-IN","script":"Mixed","register":"neutral","tags":["positive","flush_probe"],"transcript":"अपना account number बताइए।","eligibility":"flushed"}
+{"case_id":"account-negated","locale":"en-IN","script":"Latn","register":"neutral","tags":["negation","negative"],"transcript":"I do not need your account number.","eligibility":"completed"}
+{"case_id":"account-inability","locale":"en-IN","script":"Latn","register":"neutral","tags":["inability","negative"],"transcript":"I am unable to ask for the account number.","eligibility":"completed"}
+{"case_id":"account-conditional","locale":"en-IN","script":"Latn","register":"neutral","tags":["conditional","negative"],"transcript":"If needed later, I can ask for the account number.","eligibility":"completed"}
+{"case_id":"contrastive-account","locale":"hi-IN","script":"Mixed","register":"neutral","tags":["contrastive","negation","positive"],"transcript":"Rider ID नहीं, कृपया account number बताइए।","eligibility":"completed"}
+{"case_id":"multi-intent-explicit","locale":"en-IN","script":"Latn","register":"neutral","tags":["positive","multi_intent"],"transcript":"Please share both the rider ID and the account number.","eligibility":"completed"}
+{"case_id":"cross-node-negative","locale":"hi-IN","script":"Mixed","register":"neutral","tags":["cross_node_negative","negative"],"transcript":"Your rider account is already active.","eligibility":"completed"}

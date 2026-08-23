@@ -44,6 +44,7 @@ from uuid import uuid4
 
 from eval_evidence import (
     evidence_instrument_identity,
+    evidence_instrument_series_key,
     validate_scenario_evidence,
 )
 from eval_gate import GateReport, next_action, run_gate
@@ -126,7 +127,7 @@ def _resolve_simulator_snapshot(msg: dict[str, Any]) -> tuple[SimulatorConfig, s
 
 
 def _validate_queue_instrument_identity(
-    msg: dict[str, Any], simulator_config: SimulatorConfig
+    msg: dict[str, Any], simulator_config: SimulatorConfig, simulator_config_hash: str | None
 ) -> None:
     """Reject planner/consumer instrument skew while tolerating future keys."""
 
@@ -142,10 +143,23 @@ def _validate_queue_instrument_identity(
     mismatched = [key for key, value in expected.items() if identity.get(key) != value]
     if mismatched:
         raise LookupError(f"condition_evidence_instrument mismatch for fields {sorted(mismatched)}")
+    series_key = identity.get("series_key")
+    if series_key is None:
+        if mode == "harness_evidence":
+            raise LookupError("harness_evidence queue message lacks instrument series key")
+        return
+    if simulator_config_hash is None:
+        raise LookupError("instrument series key cannot be verified without simulator_config_hash")
+    expected_series_key = evidence_instrument_series_key(simulator_config_hash, simulator_config)
+    if series_key != expected_series_key:
+        raise LookupError("condition_evidence_instrument series_key mismatch")
 
 
 def _validate_resolved_evidence(
-    msg: dict[str, Any], scenario: Scenario, simulator_config: SimulatorConfig
+    msg: dict[str, Any],
+    scenario: Scenario,
+    simulator_config: SimulatorConfig,
+    simulator_config_hash: str | None,
 ) -> None:
     """Rerun the shared contract over current DB content before resources."""
 
@@ -161,7 +175,7 @@ def _validate_resolved_evidence(
             f"scenario {scenario.scenario_id!r} violates "
             f"{simulator_config.condition_evidence_mode}: {summary}"
         )
-    _validate_queue_instrument_identity(msg, simulator_config)
+    _validate_queue_instrument_identity(msg, simulator_config, simulator_config_hash)
 
 
 TrialRunner = Callable[[dict[str, Any]], Awaitable[TrialResult]]
@@ -580,7 +594,7 @@ def default_trial_runner(
         raw_simulator_config = msg.get("simulator_config")
         simulator_config, actual_simulator_hash = _resolve_simulator_snapshot(msg)
         scenario = await _resolve(scenario_resolver, msg["scenario_id"])
-        _validate_resolved_evidence(msg, scenario, simulator_config)
+        _validate_resolved_evidence(msg, scenario, simulator_config, actual_simulator_hash)
 
         backend = simulator_config.backend
         live_enabled = simulator_live_enabled
@@ -627,6 +641,11 @@ def default_trial_runner(
                 spec_kwargs["simulator_config"] = simulator_config
                 if "simulator_config_hash" in fields:
                     spec_kwargs["simulator_config_hash"] = actual_simulator_hash
+                if "condition_evidence_series_key" in fields:
+                    identity = msg.get("condition_evidence_instrument")
+                    spec_kwargs["condition_evidence_series_key"] = (
+                        identity.get("series_key") if isinstance(identity, dict) else None
+                    )
             elif backend == "gemini_live_native":
                 raise LookupError("installed trial-worker lacks Gemini Live caller support")
         spec = TrialSpec(**spec_kwargs)

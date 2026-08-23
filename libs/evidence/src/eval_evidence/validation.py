@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -85,6 +86,24 @@ def evidence_instrument_identity(simulator_config: SimulatorConfig) -> dict[str,
         "matcher_version": MATCHER_VERSION,
         "equivalence_table_version": EQUIVALENCE_TABLE_VERSION,
     }
+
+
+def evidence_instrument_series_key(
+    simulator_config_hash: str,
+    simulator_config: SimulatorConfig,
+) -> str:
+    """Bind one config snapshot to the exact deterministic evidence instrument."""
+
+    if not re.fullmatch(r"[0-9a-f]{64}", simulator_config_hash):
+        raise ValueError("simulator_config_hash must be a lowercase SHA-256 digest")
+    payload = {
+        "simulator_config_hash": simulator_config_hash,
+        "condition_evidence_instrument": evidence_instrument_identity(simulator_config),
+    }
+    canonical = canonical_json(payload)
+    if canonical is None:  # pragma: no cover - the fixed payload is always JSON-safe
+        raise ValueError("condition evidence series identity is not canonical JSON")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _synthetic_exemplars(predicate: AgentSpeechPredicate) -> tuple[str, ...]:

@@ -98,6 +98,12 @@ def check_valid_end(
     if end_reason == "sim_error":
         return GateOutcome("rerun", "simulator error (end_reason=sim_error)")
 
+    if end_reason == "condition_evidence_exhausted":
+        return GateOutcome(
+            "rerun",
+            "candidate instrument invalid (end_reason=condition_evidence_exhausted)",
+        )
+
     if _websocket_death(audit_events):
         return GateOutcome("rerun", "websocket death: disconnect with reconnect_failed")
 

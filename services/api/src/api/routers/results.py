@@ -5,7 +5,8 @@ from __future__ import annotations
 from eval_schemas import Run
 from fastapi import APIRouter, HTTPException, Request
 
-from ..aggregate import build_deltas, build_results
+from ..aggregate import SeriesIdentityError, build_deltas, build_results
+from ..evidence_gate import EvidenceInstrumentError, verified_run_series_key
 from ..models import DeltasResponse, ResultsResponse
 
 router = APIRouter(prefix="/runs/{run_id}/results", tags=["results"])
@@ -30,9 +31,20 @@ async def results(
     the §10 report-grade CIs. Same seed + data ⇒ identical CIs.
     """
     run, trial_rows = await _run_and_trials(request, run_id)
-    cells = build_results(trial_rows, run.thresholds, resamples=resamples, seed=seed)
+    try:
+        expected_series_key = verified_run_series_key(run)
+        cells = build_results(
+            trial_rows,
+            run.thresholds,
+            resamples=resamples,
+            seed=seed,
+            expected_series_key=expected_series_key,
+        )
+    except (EvidenceInstrumentError, SeriesIdentityError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ResultsResponse(
         run_id=run_id,
+        instrument_series_key=expected_series_key,
         thresholds=run.thresholds,
         resamples=resamples,
         seed=seed,
@@ -51,7 +63,16 @@ async def deltas(
     """Paired clean-vs-condition deltas, sign-flip permutation p-values,
     Holm–Bonferroni corrected across the whole config × metric grid."""
     run, trial_rows = await _run_and_trials(request, run_id)
-    report = build_deltas(
-        trial_rows, run.thresholds, alpha=alpha, n_permutations=permutations, seed=seed
-    )
-    return DeltasResponse(run_id=run_id, **report)
+    try:
+        expected_series_key = verified_run_series_key(run)
+        report = build_deltas(
+            trial_rows,
+            run.thresholds,
+            alpha=alpha,
+            n_permutations=permutations,
+            seed=seed,
+            expected_series_key=expected_series_key,
+        )
+    except (EvidenceInstrumentError, SeriesIdentityError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return DeltasResponse(run_id=run_id, instrument_series_key=expected_series_key, **report)

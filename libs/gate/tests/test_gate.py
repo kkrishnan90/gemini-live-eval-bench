@@ -37,6 +37,33 @@ async def test_all_pass_verdict_score(tmp_path, scenario):
     assert persisted["speech_fidelity"]["min_rating"] == 3
 
 
+async def test_gate_report_carries_verified_instrument_series_key(tmp_path, scenario):
+    artifacts = write_artifacts(tmp_path / "series")
+    trial_result_path = artifacts / "trial_result.json"
+    trial_result = json.loads(trial_result_path.read_text())
+    trial_result["usage"] = {"condition_evidence": {"instrument_series_key": "a" * 64}}
+    trial_result_path.write_text(json.dumps(trial_result))
+
+    report = await run_gate(artifacts, scenario, bf_judge=FakeBFJudge(), usf_judge=FakeUSFJudge())
+
+    assert report.instrument_series_key == "a" * 64
+    persisted = json.loads((artifacts / GATE_REPORT_FILENAME).read_text())
+    assert persisted["instrument_series_key"] == "a" * 64
+
+
+async def test_historical_null_usage_remains_gate_readable(tmp_path, scenario):
+    artifacts = write_artifacts(tmp_path / "legacy-null-usage")
+    trial_result_path = artifacts / "trial_result.json"
+    trial_result = json.loads(trial_result_path.read_text())
+    trial_result["usage"] = None
+    trial_result_path.write_text(json.dumps(trial_result))
+
+    report = await run_gate(artifacts, scenario, bf_judge=FakeBFJudge(), usf_judge=FakeUSFJudge())
+
+    assert report.verdict == "score"
+    assert report.instrument_series_key is None
+
+
 async def test_behavioral_gate_uses_authored_not_agent_heard_user_text(tmp_path, scenario):
     bus = default_bus_events()
     audit = [

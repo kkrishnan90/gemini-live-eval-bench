@@ -18,10 +18,59 @@ from eval_aggregation import (
     perturbation_deltas,
 )
 
-__all__ = ["build_deltas", "build_results", "condition_of"]
+__all__ = [
+    "SeriesIdentityError",
+    "build_deltas",
+    "build_results",
+    "condition_of",
+    "validate_series_identity",
+]
 
 DIMENSIONS = ("eva_a", "eva_x", "eva_s")
 CLEAN = "clean"
+
+
+class SeriesIdentityError(ValueError):
+    """An aggregate would silently mix or misattribute instrument series."""
+
+
+def _trial_series_key(row: Mapping[str, Any]) -> str | None:
+    usage = row.get("usage")
+    if not isinstance(usage, Mapping):
+        return None
+    evidence = usage.get("condition_evidence")
+    if not isinstance(evidence, Mapping):
+        return None
+    key = evidence.get("instrument_series_key")
+    return str(key) if key is not None else None
+
+
+def validate_series_identity(
+    rows: Sequence[Mapping[str, Any]], expected_series_key: str | None
+) -> None:
+    """Fail closed on keyed/unkeyed or mixed-series executed trial rows.
+
+    Rows without usage have not executed and carry no evidence to aggregate.
+    Historical runs remain readable only when the run and every executed row
+    are consistently unkeyed.
+    """
+
+    executed = [row for row in rows if isinstance(row.get("usage"), Mapping)]
+    observed = {_trial_series_key(row) for row in executed}
+    if expected_series_key is None:
+        if observed - {None}:
+            raise SeriesIdentityError("unkeyed run contains keyed trial evidence")
+        return
+    mismatched = [
+        str(row.get("trial_id", "<unknown>"))
+        for row in executed
+        if _trial_series_key(row) != expected_series_key
+    ]
+    if mismatched:
+        raise SeriesIdentityError(
+            "trial evidence does not match the run instrument series: "
+            + ", ".join(sorted(mismatched))
+        )
 
 
 def condition_of(row: Mapping[str, Any]) -> str:
@@ -41,8 +90,10 @@ def build_results(
     *,
     resamples: int = 10_000,
     seed: int | None = 0,
+    expected_series_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Per-cell aggregates: ``[{agent_config_id, condition, eva_a, eva_x}]``."""
+    validate_series_identity(trial_rows, expected_series_key)
     out: list[dict[str, Any]] = []
     for (config_id, condition), rows in sorted(_cells(trial_rows).items()):
         cell: dict[str, Any] = {"agent_config_id": config_id, "condition": condition}
@@ -64,6 +115,7 @@ def build_deltas(
     alpha: float = 0.05,
     n_permutations: int = 10_000,
     seed: int | None = 0,
+    expected_series_key: str | None = None,
 ) -> dict[str, Any]:
     """Perturbation DeltaReport across the config × dimension × condition grid.
 
@@ -71,6 +123,7 @@ def build_deltas(
     pass-rate deltas vs that config's clean baseline, sign-flip permutation
     p-values, Holm–Bonferroni adjusted across the WHOLE grid (§10).
     """
+    validate_series_identity(trial_rows, expected_series_key)
     per_scenario_rate: dict[tuple[str, str, str], dict[str, float]] = {}
     for (config_id, condition), rows in _cells(trial_rows).items():
         for dim in DIMENSIONS:

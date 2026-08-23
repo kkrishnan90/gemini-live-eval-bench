@@ -51,6 +51,7 @@ _ALLOWED_END_REASONS = {
     "user_abandoned",
     "agent_failed",
     "safety_stop",
+    "condition_evidence_exhausted",
 }
 
 _SENSITIVE_IDENTITY_ENTITY_TYPES = {
@@ -662,7 +663,13 @@ class VertexLiveSimulatorBackend:
                     },
                 )
                 if count > MAX_RECOVERY_RETRIES:
-                    self._forced_end_reason = "user_abandoned"
+                    self._forced_end_reason = (
+                        "condition_evidence_exhausted"
+                        if self.state.condition_evidence_mode == "harness_evidence"
+                        else "user_abandoned"
+                    )
+                    if self._forced_end_reason == "condition_evidence_exhausted":
+                        self.state.mark_candidate_invalid(self._forced_end_reason)
                     authorized = False
                     source = "bounded_recovery_exhausted"
                 else:
@@ -670,12 +677,15 @@ class VertexLiveSimulatorBackend:
                     # evidence (a failed relevant tool result or an audible
                     # repeat request). Do not require the original first-pass
                     # condition wording to appear again.
+                    self.state.record_condition_retry("evaluated_agent_recovery")
                     authorized = True
                     source = "evaluated_agent_recovery"
         self._last_action_id = current.action_id
         self._action_requested = True
         self._action_confirmed = True
         self._commit_action = authorized
+        if not authorized and self._forced_end_reason is None:
+            self.state.record_condition_retry(source)
         if self._forced_end_reason is not None:
             instruction = (
                 f"In {self.language}, briefly say that you have already repeated the requested "
@@ -1504,6 +1514,8 @@ class VertexLiveSimulatorBackend:
                 self._commit_action, condition_source = self.state.authorize_current_condition(
                     model_condition_claim
                 )
+                if not self._commit_action:
+                    self.state.record_condition_retry(condition_source)
                 response = {
                     "approved": True,
                     "action_id": current.action_id,
