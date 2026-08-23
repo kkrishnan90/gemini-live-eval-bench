@@ -1,16 +1,18 @@
-"""Launch one clean, controlled Gemini-Live caller audio qualification trial.
+"""Prepare or explicitly launch one clean native-caller diagnostic trial.
 
-This script is intentionally narrow: it creates a fresh approved scenario and
-agent configuration, then launches exactly one clean trial.  The evaluated
-agent remains the fixed benchmark model; the independent Live-native caller is
-configured through the immutable run snapshot.
+The default behavior is a payload-only dry run. Network mutations require an
+explicit API origin, a release record matching local HEAD, and ``--yes``.
+This historical k=1 diagnostic is never variance-grade release evidence.
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import time
+from pathlib import Path
+from typing import Any
 
 import httpx
 from eval_mocks.zomato import zomato_toolset
@@ -28,7 +30,20 @@ from eval_schemas import (
     ToolResultPredicate,
 )
 
-API = "https://gemini-live-eval-api-xiswadvybq-uc.a.run.app"
+try:
+    from scripts.qualification_safety import (
+        QualificationSafetyError,
+        load_verified_release,
+        qualification_metadata,
+        validate_api_base,
+    )
+except ModuleNotFoundError:  # Direct ``python scripts/...`` execution.
+    from qualification_safety import (  # type: ignore[no-redef]
+        QualificationSafetyError,
+        load_verified_release,
+        qualification_metadata,
+        validate_api_base,
+    )
 
 INITIAL_DB = {
     "riders": {
@@ -63,12 +78,15 @@ def _tools() -> list[ToolDef]:
     ]
 
 
-def main() -> None:
-    release = "v0.11.40-deferred-literal-safe-perturbation-audio-20260823"
-    suffix = str(int(time.time()))
+def build_payloads(
+    *,
+    provenance: dict[str, Any],
+    suffix: str,
+) -> tuple[Scenario, AgentConfig, Run]:
+    """Build the fixed diagnostic fixture without performing I/O."""
     scenario_id = f"audio-integrity-incentive-hi-006-{suffix}"
     config_id = f"audio-integrity-agent-hi-v6-{suffix}"
-    run_id = f"e2e-clean-audio-v01140-{suffix}"
+    run_id = f"e2e-clean-audio-diagnostic-{suffix}"
 
     ground_truth = copy.deepcopy(INITIAL_DB)
     ground_truth["riders"]["DP482913"]["verified"] = True
@@ -173,41 +191,100 @@ def main() -> None:
             ),
         ),
         metadata={
-            "purpose": "clean audio integrity qualification",
-            "release": release,
+            "purpose": "clean audio integrity diagnostic",
             "expected_echo": False,
-            "qualification_gate": "zero hidden interruptions, underruns, starvation, or truncation",
+            "qualification_gate": (
+                "diagnostic only: inspect interruptions, underruns, starvation, and truncation"
+            ),
+            "scripted_scenario_approval_is_release_verdict": False,
+            **qualification_metadata(provenance),
         },
     )
+    return scenario, config, run
 
-    with httpx.Client(base_url=API, timeout=60.0) as client:
-        response = client.post("/scenarios", json=scenario.model_dump(mode="json"))
-        response.raise_for_status()
-        response = client.post(
-            f"/scenarios/{scenario_id}/review",
-            json={
+
+def plan_requests(scenario: Scenario, config: AgentConfig, run: Run) -> list[dict[str, Any]]:
+    """Describe every mutation in order for dry-run inspection and tests."""
+    release_id = run.metadata["release_provenance"]["release_id"]
+    return [
+        {
+            "method": "POST",
+            "path": "/scenarios",
+            "json": scenario.model_dump(mode="json"),
+        },
+        {
+            "method": "POST",
+            "path": f"/scenarios/{scenario.scenario_id}/review",
+            "json": {
                 "action": "approve",
-                "reviewer": "codex-release-qualification",
-                "comments": f"Fresh clean qualification for {release}",
+                "reviewer": "scripted-qualification-fixture-bootstrap",
+                "comments": (
+                    f"Fixture activation for {release_id}; not an independent release verdict"
+                ),
             },
-        )
-        response.raise_for_status()
-        response = client.put(f"/agent-configs/{config_id}", json=config.model_dump(mode="json"))
-        response.raise_for_status()
-        response = client.post("/runs?launch=true", json=run.model_dump(mode="json"))
-        response.raise_for_status()
-        print(
-            json.dumps(
-                {
-                    "run_id": run_id,
-                    "scenario_id": scenario_id,
-                    "config_id": config_id,
-                    "launch": response.json(),
-                },
-                ensure_ascii=False,
-                indent=2,
+        },
+        {
+            "method": "PUT",
+            "path": f"/agent-configs/{config.config_id}",
+            "json": config.model_dump(mode="json"),
+        },
+        {
+            "method": "POST",
+            "path": "/runs?launch=true",
+            "json": run.model_dump(mode="json"),
+        },
+    ]
+
+
+def execute_requests(api_base: str, requests: list[dict[str, Any]]) -> dict[str, Any]:
+    """Execute a previously inspected request plan after explicit confirmation."""
+    last_response: dict[str, Any] = {}
+    with httpx.Client(base_url=api_base, timeout=60.0) as client:
+        for request in requests:
+            response = client.request(
+                request["method"],
+                request["path"],
+                json=request["json"],
             )
-        )
+            response.raise_for_status()
+            if request["path"] == "/runs?launch=true":
+                last_response = response.json()
+    return last_response
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--api-base", required=True)
+    parser.add_argument("--release-record", type=Path, required=True)
+    parser.add_argument("--suffix", help="stable identifier; defaults to the current epoch second")
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="perform the printed API mutations; omitted means dry run",
+    )
+    args = parser.parse_args()
+    try:
+        api_base = validate_api_base(args.api_base)
+        _, provenance = load_verified_release(args.release_record)
+    except QualificationSafetyError as exc:
+        raise SystemExit(f"QUALIFICATION REFUSED: {exc}") from exc
+
+    scenario, config, run = build_payloads(
+        provenance=provenance,
+        suffix=args.suffix or str(int(time.time())),
+    )
+    requests = plan_requests(scenario, config, run)
+    output: dict[str, Any] = {
+        "dry_run": not args.yes,
+        "api_base": api_base,
+        "run_id": run.run_id,
+        "scenario_id": scenario.scenario_id,
+        "config_id": config.config_id,
+        "requests": requests,
+    }
+    if args.yes:
+        output["launch"] = execute_requests(api_base, requests)
+    print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
