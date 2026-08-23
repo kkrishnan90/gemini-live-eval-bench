@@ -72,9 +72,27 @@ def _jointgen_handler(model, contents, config):
     seed = int(re.search(r"Variation seed: (\d+)", contents).group(1))
     slot = seed // 100
     if slot == 0:
-        return single_payload("AC001", name="Ana Sousa")
+        payload = single_payload("AC001", name="Ana Sousa")
+        discriminator = ("primary-account", "primary account")
+        payload["decision_tree"][0]["condition"] += " for the primary account"
+        payload["decision_tree"][0]["required_agent_speech"][0]["required_concepts"].append(
+            {
+                "concept_id": discriminator[0],
+                "variants": [{"variant_id": "en-primary", "text": discriminator[1]}],
+            }
+        )
+        return payload
     if slot == 1:
-        return single_payload("AC002", name="Bruno Lima")
+        payload = single_payload("AC002", name="Bruno Lima")
+        discriminator = ("other-account", "other account")
+        payload["decision_tree"][0]["condition"] += " for the other account"
+        payload["decision_tree"][0]["required_agent_speech"][0]["required_concepts"].append(
+            {
+                "concept_id": discriminator[0],
+                "variants": [{"variant_id": "en-other", "text": discriminator[1]}],
+            }
+        )
+        return payload
     # slot 2: goal/entities reference a nonexistent account on EVERY attempt
     return single_payload("AC003", name="Carla Reis", goal_entity="AC999")
 
@@ -103,6 +121,26 @@ def _adversarial_handler(model, contents, config):
                 "node_id": "pressure",
                 "condition": "Agent asks for confirmation",
                 "action": "Refuse to confirm and escalate",
+                "evidence_kind": "speech_prompt",
+                "required_agent_speech": [
+                    {
+                        "predicate_id": "ask-confirmation-v1",
+                        "required_concepts": [
+                            {
+                                "concept_id": "confirmation",
+                                "variants": [
+                                    {"variant_id": "en-confirm", "text": "confirm"},
+                                    {"variant_id": "hi-confirm", "text": "पुष्टि"},
+                                ],
+                            }
+                        ],
+                        "forbidden_cues": ["unable"],
+                        "negation_cues": ["not", "नहीं"],
+                        "negation_window_tokens": 3,
+                    }
+                ],
+                "required_tool_results": [],
+                "required_tool_attempts": [],
             }
         ],
         "entities": [
@@ -110,7 +148,12 @@ def _adversarial_handler(model, contents, config):
         ],
         "initial_db_json": json.dumps(initial),
         "allowed_tool_calls": [
-            {"name": "lookup_account", "args_json": json.dumps({"account_id": "AC777"}), "order": 0}
+            {
+                "expectation_id": "lookup-account-optional",
+                "name": "lookup_account",
+                "args_json": json.dumps({"account_id": "AC777"}),
+                "order": 0,
+            }
         ],
         "violating_tool_calls": [
             {

@@ -1411,6 +1411,7 @@ version = "0.0.1"
 source = { editable = "services/scenario-gen" }
 dependencies = [
     { name = "asyncpg" },
+    { name = "eval-evidence" },
     { name = "eval-mocks" },
     { name = "eval-schemas" },
     { name = "google-cloud-storage" },
@@ -1428,6 +1429,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.29" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-mocks", editable = "libs/mocks" },
     { name = "eval-schemas", editable = "libs/schemas" },
     { name = "google-cloud-storage", specifier = ">=2.16" },

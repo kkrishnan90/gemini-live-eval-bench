@@ -90,6 +90,36 @@ def heavy_order_payload(expected_tool_calls: list[dict[str, Any]]) -> dict[str, 
         },
         "riders": {RIDER: {"status": "active", "mobile_last4": LAST4}},
     }
+    calls = [
+        {**call, "expectation_id": call.get("expectation_id", f"expected-{index}")}
+        for index, call in enumerate(expected_tool_calls)
+    ]
+    result_shapes = {
+        "verify_rider": ("verified", True),
+        "get_active_order": ("order.status", "assigned"),
+        "request_helper_rider": ("helper_assigned", True),
+    }
+    fulfillment_nodes = []
+    for index, call in enumerate(calls):
+        result_path, expected_value = result_shapes.get(call["name"], ("ok", True))
+        fulfillment_nodes.append(
+            {
+                "node_id": f"fulfilled-{index}",
+                "condition": f"{call['name']} returns the expected outcome",
+                "action": "Continue the support flow",
+                "evidence_kind": "tool_fulfillment",
+                "required_agent_speech": [],
+                "required_tool_results": [
+                    {
+                        "expectation_id": call["expectation_id"],
+                        "tool_name": call["name"],
+                        "result_path": result_path,
+                        "expected_value_json": json.dumps(expected_value),
+                    }
+                ],
+                "required_tool_attempts": [],
+            }
+        )
     return {
         "rationale": "test payload",
         "user_goal": (
@@ -102,7 +132,35 @@ def heavy_order_payload(expected_tool_calls: list[dict[str, Any]]) -> dict[str, 
                 "node_id": "verify",
                 "condition": "Agent asks for rider ID and mobile last-4",
                 "action": f"Provide {RIDER} and {LAST4}",
-            }
+                "evidence_kind": "speech_prompt",
+                "required_agent_speech": [
+                    {
+                        "predicate_id": "ask-rider-identity-v1",
+                        "required_concepts": [
+                            {
+                                "concept_id": "rider-id",
+                                "variants": [
+                                    {"variant_id": "en-rider-id", "text": "rider id"},
+                                    {"variant_id": "hi-rider-id", "text": "राइडर आईडी"},
+                                ],
+                            },
+                            {
+                                "concept_id": "mobile-last-four",
+                                "variants": [
+                                    {"variant_id": "en-last-four", "text": "last four"},
+                                    {"variant_id": "hi-last-four", "text": "आखिरी चार"},
+                                ],
+                            },
+                        ],
+                        "forbidden_cues": ["unable"],
+                        "negation_cues": ["not", "नहीं"],
+                        "negation_window_tokens": 3,
+                    }
+                ],
+                "required_tool_results": [],
+                "required_tool_attempts": [],
+            },
+            *fulfillment_nodes,
         ],
         "entities": [
             {"type": "rider_id", "value": RIDER, "spoken_style": "character-by-character"},
@@ -110,7 +168,7 @@ def heavy_order_payload(expected_tool_calls: list[dict[str, Any]]) -> dict[str, 
         ],
         "initial_db_json": json.dumps(initial),
         "ground_truth_db_json": json.dumps(wrong_ground_truth),
-        "expected_tool_calls": expected_tool_calls,
+        "expected_tool_calls": calls,
     }
 
 

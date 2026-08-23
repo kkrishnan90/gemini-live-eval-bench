@@ -115,3 +115,12 @@ def parse_json_field(raw: str, field_name: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise GenerationError(f"field {field_name!r} must be a JSON object")
     return parsed
+
+
+def parse_json_value_field(raw: str, field_name: str) -> Any:
+    """Parse any JSON value transported through a closed structured-output schema."""
+
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise GenerationError(f"field {field_name!r} is not valid JSON: {raw[:200]!r}") from exc

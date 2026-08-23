@@ -4,9 +4,10 @@ from eval_evidence import (
     EQUIVALENCE_TABLE_VERSION,
     MATCHER_VERSION,
     match_speech_predicate,
+    match_tool_result_predicate,
     normalize_text,
 )
-from eval_schemas import AgentSpeechPredicate
+from eval_schemas import AgentSpeechPredicate, ToolResultPredicate
 
 
 def predicate() -> AgentSpeechPredicate:
@@ -90,3 +91,31 @@ def test_match_result_has_stable_variant_ids_and_bounded_excerpt():
     assert result.matched_variant_ids == ("en-account", "en-number")
     assert result.matcher_version == MATCHER_VERSION
     assert len(result.excerpt) <= 240
+
+
+def test_tool_result_matching_is_path_bound_and_type_stable():
+    predicate = ToolResultPredicate(
+        expectation_id="verify-1",
+        tool_name="verify_rider",
+        result_path="verification.verified",
+        expected_value=True,
+    )
+
+    assert match_tool_result_predicate({"verification": {"verified": True}}, predicate).matched
+    mismatch = match_tool_result_predicate({"verification": {"verified": 1}}, predicate)
+    assert mismatch.matched is False
+    assert mismatch.rejection_reason == "result_value_mismatch"
+
+
+def test_tool_result_matching_rejects_missing_path_and_supports_list_indices():
+    predicate = ToolResultPredicate(
+        expectation_id="lookup-1",
+        tool_name="lookup",
+        result_path="records.0.status",
+        expected_value="ACTIVE",
+    )
+
+    assert match_tool_result_predicate({"records": [{"status": "ACTIVE"}]}, predicate).matched
+    missing = match_tool_result_predicate({"records": []}, predicate)
+    assert missing.matched is False
+    assert missing.rejection_reason == "result_path_not_found"

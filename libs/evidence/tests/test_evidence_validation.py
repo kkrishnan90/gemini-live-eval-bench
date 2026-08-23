@@ -135,6 +135,14 @@ def test_speech_prompt_rejects_tool_evidence_and_missing_polarity_guard():
     assert "missing_polarity_guard" in codes
 
 
+def test_every_declared_negation_cue_is_effective():
+    scenario = speech_scenario()
+    predicate = scenario.decision_tree[0].required_agent_speech[0]
+    predicate.negation_cues.append("!!!")
+
+    assert "negation_guard_ineffective" in violation_codes(scenario)
+
+
 def test_harness_rejects_legacy_text_and_untyped_nodes():
     scenario = speech_scenario()
     node = scenario.decision_tree[0]
@@ -236,6 +244,7 @@ def test_tool_fulfillment_requires_exact_bound_result_evidence():
             expectation_id="verify-rider-1",
             name="verify_rider",
             arguments={"rider_id": "RID-123"},
+            order=0,
         )
     ]
     scenario.decision_tree = [
@@ -271,6 +280,19 @@ def test_required_tools_reject_missing_duplicate_and_wrong_bindings():
     ]
 
     assert "required_tool_without_expectation_id" in violation_codes(scenario)
+
+
+def test_expected_tools_require_unambiguous_order():
+    scenario = speech_scenario()
+    scenario.expected_tool_calls = [
+        ExpectedToolCall(expectation_id="tool-1", name="lookup", order=0, required=False),
+        ExpectedToolCall(expectation_id="tool-2", name="verify", order=0, required=False),
+        ExpectedToolCall(expectation_id="tool-3", name="finish", required=False),
+    ]
+
+    codes = violation_codes(scenario)
+    assert "duplicate_expected_tool_order" in codes
+    assert "expected_tool_without_order" in codes
 
 
 def test_tool_bindings_reject_duplicate_unknown_and_wrong_name():

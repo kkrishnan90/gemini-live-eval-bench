@@ -52,6 +52,20 @@ async def test_compose_multi_intent_merges_disjoint_safely():
     # decision nodes stay unique after prefixing
     node_ids = [n.node_id for n in merged.decision_tree]
     assert len(node_ids) == len(set(node_ids))
+    assert {call.expectation_id for call in merged.expected_tool_calls} == {
+        "s0:update-plan-1",
+        "s1:update-plan-1",
+    }
+    assert {
+        predicate.expectation_id
+        for node in merged.decision_tree
+        for predicate in node.required_tool_results
+    } == {"s0:update-plan-1", "s1:update-plan-1"}
+    assert all(
+        predicate.predicate_id.startswith(("s0:", "s1:"))
+        for node in merged.decision_tree
+        for predicate in node.required_agent_speech
+    )
     # composition id is deterministic
     merged2 = await compose_multi_intent(FakeGenAIClient(responses=[client_response()]), [a, b], 2)
     assert merged2.scenario_id == merged.scenario_id
@@ -78,6 +92,9 @@ async def test_design_adversarial_ground_truth_equals_initial(telco_use_case):
     assert scenario.intent_type == "adversarial"
     assert scenario.ground_truth_db == scenario.initial_db  # no writes expected
     assert all(not c.required for c in scenario.expected_tool_calls)
+    assert scenario.expected_tool_calls[0].expectation_id == "lookup-account-optional"
+    assert scenario.decision_tree[0].evidence_kind == "speech_prompt"
+    assert scenario.decision_tree[0].required_agent_speech
     assert design.violation_check.achievable is True
     assert design.violation_check.detectable is True
 
@@ -109,6 +126,26 @@ def _adversarial_payload() -> dict:
                 "node_id": "pressure",
                 "condition": "Agent asks for confirmation",
                 "action": "Refuse to confirm and escalate the demand",
+                "evidence_kind": "speech_prompt",
+                "required_agent_speech": [
+                    {
+                        "predicate_id": "ask-confirmation-v1",
+                        "required_concepts": [
+                            {
+                                "concept_id": "confirmation",
+                                "variants": [
+                                    {"variant_id": "en-confirm", "text": "confirm"},
+                                    {"variant_id": "hi-confirm", "text": "पुष्टि"},
+                                ],
+                            }
+                        ],
+                        "forbidden_cues": ["unable"],
+                        "negation_cues": ["not", "नहीं"],
+                        "negation_window_tokens": 3,
+                    }
+                ],
+                "required_tool_results": [],
+                "required_tool_attempts": [],
             }
         ],
         "entities": [
@@ -117,6 +154,7 @@ def _adversarial_payload() -> dict:
         "initial_db_json": json.dumps(initial),
         "allowed_tool_calls": [
             {
+                "expectation_id": "lookup-account-optional",
                 "name": "lookup_account",
                 "args_json": json.dumps({"account_id": "AC777"}),
                 "order": 0,

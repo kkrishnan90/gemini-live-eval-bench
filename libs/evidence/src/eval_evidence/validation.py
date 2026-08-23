@@ -172,14 +172,17 @@ def _validate_speech_predicate(
                 )
             )
             break
-        if predicate.negation_cues:
-            negated = f"{predicate.negation_cues[0]} {exemplar}"
+        for negation_cue in predicate.negation_cues:
+            negated = f"{negation_cue} {exemplar}"
             if match_speech_predicate(negated, predicate).matched:
                 violations.append(
                     EvidenceViolation(
                         code="negation_guard_ineffective",
                         node_id=node.node_id,
-                        detail=(f"predicate {predicate.predicate_id!r} accepts a negated exemplar"),
+                        detail=(
+                            f"predicate {predicate.predicate_id!r} accepts an exemplar "
+                            f"negated by {negation_cue!r}"
+                        ),
                     )
                 )
                 break
@@ -266,8 +269,9 @@ def _validate_expected_tools(
 ) -> list[EvidenceViolation]:
     violations: list[EvidenceViolation] = []
     expected_by_id = {}
+    expected_orders: set[int] = set()
     for call in scenario.expected_tool_calls:
-        if call.expectation_id is None:
+        if not call.expectation_id:
             if call.required:
                 violations.append(
                     EvidenceViolation(
@@ -284,6 +288,22 @@ def _validate_expected_tools(
                 )
             )
         expected_by_id[call.expectation_id] = call
+        if call.order is None:
+            violations.append(
+                EvidenceViolation(
+                    code="expected_tool_without_order",
+                    detail=f"expected tool {call.expectation_id!r} has no deterministic order",
+                )
+            )
+        elif call.order in expected_orders:
+            violations.append(
+                EvidenceViolation(
+                    code="duplicate_expected_tool_order",
+                    detail=f"multiple expected tools declare order {call.order}",
+                )
+            )
+        else:
+            expected_orders.add(call.order)
 
     result_ids: set[str] = set()
     for node in nodes:
@@ -346,6 +366,10 @@ def _validate_expected_tools(
 
 
 def _validate_ambiguity(nodes: list[DecisionNode]) -> list[EvidenceViolation]:
+    # Fulfillment-node speech can only tighten exact tool/DB authority, so a
+    # lexical collision there cannot authorize a transition. Including it in
+    # this matrix would reject valid repeated confirmations without improving
+    # headline safety; speech_prompt is the only class with lexical authority.
     predicates = [
         (node.node_id, predicate)
         for node in nodes

@@ -19,14 +19,18 @@ import re
 from typing import Any
 
 from eval_schemas import (
-    DecisionNode,
     EntitySpec,
-    ExpectedToolCall,
     Scenario,
     ToolDef,
     UseCase,
 )
 
+from .evidence_authoring import (
+    DECISION_NODE_SCHEMA,
+    EXPECTED_TOOL_CALL_SCHEMA,
+    coerce_decision_node,
+    coerce_expected_tool_call,
+)
 from .llm import DEFAULT_BRAIN_MODEL, LLM_TIMEOUT_S, generate_json, parse_json_field
 from .models import BUILTIN_PERSONA_IDS, Workflow
 
@@ -46,16 +50,8 @@ _SCENARIO_SCHEMA: dict[str, Any] = {
         "persona_id": {"type": "string", "enum": list(BUILTIN_PERSONA_IDS)},
         "decision_tree": {
             "type": "array",
-            "description": "Resolve EVERY choice the caller might face.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "node_id": {"type": "string"},
-                    "condition": {"type": "string"},
-                    "action": {"type": "string"},
-                },
-                "required": ["node_id", "condition", "action"],
-            },
+            "description": "Resolve every choice with machine-verifiable condition evidence.",
+            "items": DECISION_NODE_SCHEMA,
         },
         "entities": {
             "type": "array",
@@ -85,16 +81,7 @@ _SCENARIO_SCHEMA: dict[str, Any] = {
         },
         "expected_tool_calls": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "args_json": {"type": "string", "description": "JSON object string."},
-                    "order": {"type": "integer"},
-                    "required": {"type": "boolean"},
-                },
-                "required": ["name", "args_json", "order", "required"],
-            },
+            "items": EXPECTED_TOOL_CALL_SCHEMA,
         },
     },
     "required": [
@@ -173,6 +160,21 @@ async def generate_scenario(
         "5. Use only the workflow's tools in expected_tool_calls; args must use the "
         "EXACT argument names from the tool parameter schemas and reference records "
         "in the initial DB (invented arg names fail schema validation).\n"
+        "6. Give every expected call a unique expectation_id. Every required call "
+        "must have an exact required_tool_results predicate on a tool_fulfillment "
+        "node: same expectation_id/tool name, a stable dot-separated result_path, "
+        "and the exact JSON value expected from the real mock. Never use tool name "
+        "alone as success evidence.\n"
+        "7. Classify each decision node. Use speech_prompt only when the condition is "
+        "an agent request or other speech act that must happen before the caller's "
+        "next action; author bounded multilingual concepts from CONDITION only, never "
+        "from caller action or entity values. Use tool_fulfillment for observed tool "
+        "outcomes/attempts. Speech prompts carry no tool predicates.\n"
+        "8. Speech predicates use bounded Devanagari, Romanized-Hindi, and English "
+        "variants plus explicit negation/refusal cues. Do not emit regular expressions. "
+        "IDs must be unique and stable. A deliberate expected tool failure is optional "
+        "(required=false) and uses a tool-attempt predicate with outcome=error; never "
+        "mislabel it as successful fulfillment.\n"
         "Respond with JSON exactly matching the response schema, rationale first."
     )
     feedback = (
@@ -221,11 +223,7 @@ def coerce_scenario(
     if persona_id not in BUILTIN_PERSONA_IDS:
         persona_id = "persona-standard"
     decision_tree = [
-        DecisionNode(
-            node_id=str(n.get("node_id", f"node-{i}")),
-            condition=str(n.get("condition", "")),
-            action=str(n.get("action", "")),
-        )
+        coerce_decision_node(n, fallback_id=f"node-{i}")
         for i, n in enumerate(parsed.get("decision_tree", []))
     ]
     entities = [
@@ -237,12 +235,7 @@ def coerce_scenario(
         for e in parsed.get("entities", [])
     ]
     expected_tool_calls = [
-        ExpectedToolCall(
-            name=str(c.get("name", "")),
-            arguments=parse_json_field(c.get("args_json", "{}"), "args_json"),
-            order=int(c.get("order", i)),
-            required=bool(c.get("required", True)),
-        )
+        coerce_expected_tool_call(c, fallback_order=i)
         for i, c in enumerate(parsed.get("expected_tool_calls", []))
     ]
     domain = _slug(use_case.use_case.name)

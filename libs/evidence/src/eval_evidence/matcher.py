@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from dataclasses import dataclass
+from typing import Any
 
-from eval_schemas import AgentSpeechPredicate, SpeechConceptVariant
+from eval_schemas import AgentSpeechPredicate, SpeechConceptVariant, ToolResultPredicate
 
 MATCHER_VERSION = "deterministic-speech-v1"
 EQUIVALENCE_TABLE_VERSION = "hi-en-core-v1"
@@ -109,6 +111,77 @@ class SpeechMatchResult:
     excerpt: str
     matcher_version: str = MATCHER_VERSION
     rejection_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolResultMatchResult:
+    """Type-stable result-path comparison for one observed tool response."""
+
+    matched: bool
+    result_path: str | None
+    actual_value: Any = None
+    rejection_reason: str | None = None
+
+
+_MISSING = object()
+
+
+def _resolve_result_path(result: Any, path: str) -> Any:
+    current = result
+    for segment in path.split("."):
+        if not segment:
+            return _MISSING
+        if isinstance(current, dict) and segment in current:
+            current = current[segment]
+            continue
+        if isinstance(current, list) and segment.isdecimal():
+            index = int(segment)
+            if index < len(current):
+                current = current[index]
+                continue
+        return _MISSING
+    return current
+
+
+def _canonical_json(value: Any) -> str | None:
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    except (TypeError, ValueError):
+        return None
+
+
+def match_tool_result_predicate(
+    result: dict[str, Any], predicate: ToolResultPredicate
+) -> ToolResultMatchResult:
+    """Resolve and compare one exact result predicate without truthiness shortcuts."""
+
+    if not predicate.result_path:
+        return ToolResultMatchResult(
+            matched=False,
+            result_path=predicate.result_path,
+            rejection_reason="missing_result_path",
+        )
+    actual = _resolve_result_path(result, predicate.result_path)
+    if actual is _MISSING:
+        return ToolResultMatchResult(
+            matched=False,
+            result_path=predicate.result_path,
+            rejection_reason="result_path_not_found",
+        )
+    actual_json = _canonical_json(actual)
+    expected_json = _canonical_json(predicate.expected_value)
+    if actual_json is None or expected_json is None or actual_json != expected_json:
+        return ToolResultMatchResult(
+            matched=False,
+            result_path=predicate.result_path,
+            actual_value=actual,
+            rejection_reason="result_value_mismatch",
+        )
+    return ToolResultMatchResult(
+        matched=True,
+        result_path=predicate.result_path,
+        actual_value=actual,
+    )
 
 
 def _candidate_spans(
