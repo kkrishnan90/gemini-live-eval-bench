@@ -547,6 +547,7 @@ name = "eval-mocks"
 version = "0.0.1"
 source = { editable = "libs/mocks" }
 dependencies = [
+    { name = "eval-evidence" },
     { name = "eval-schemas" },
 ]
 
@@ -557,7 +558,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "eval-schemas", editable = "libs/schemas" }]
+requires-dist = [
+    { name = "eval-evidence", editable = "libs/evidence" },
+    { name = "eval-schemas", editable = "libs/schemas" },
+]
 
 [package.metadata.requires-dev]
 dev = [
