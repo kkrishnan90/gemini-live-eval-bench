@@ -106,6 +106,7 @@ def finalize_record(
     verification: dict[str, Any],
     *,
     previous: dict[str, Any] | None = None,
+    bootstrap_without_previous_record: bool = False,
     verified_at: str | None = None,
 ) -> dict[str, Any]:
     if candidate.get("state") != "candidate_unqualified":
@@ -122,11 +123,20 @@ def finalize_record(
     ]
     if mismatches:
         raise ReleaseRecordError(f"deployed digest verification failed: {', '.join(mismatches)}")
+    if previous is None and not bootstrap_without_previous_record:
+        raise ReleaseRecordError(
+            "missing previous release; first deployment requires explicit bootstrap provenance"
+        )
+    if previous is not None and bootstrap_without_previous_record:
+        raise ReleaseRecordError("bootstrap provenance conflicts with a previous release record")
 
     final = copy.deepcopy(candidate)
     final["state"] = "deployed_verified"
     final["verified_at"] = verified_at or _utc_now()
     final["deployment_verification"] = copy.deepcopy(verification)
+    final["release_process"] = {
+        "bootstrap_without_previous_record": bootstrap_without_previous_record,
+    }
     if previous is not None:
         if previous.get("state") != "deployed_verified":
             raise ReleaseRecordError("previous release must be deployed_verified")
@@ -174,6 +184,7 @@ def _finalize_command(args: argparse.Namespace) -> None:
         _load_json(args.candidate),
         _load_json(args.verification),
         previous=previous,
+        bootstrap_without_previous_record=args.bootstrap_without_previous_record,
     )
     _write_json(args.output, final)
 
@@ -200,6 +211,7 @@ def main() -> None:
     finalize.add_argument("--candidate", type=Path, required=True)
     finalize.add_argument("--verification", type=Path, required=True)
     finalize.add_argument("--previous", type=Path)
+    finalize.add_argument("--bootstrap-without-previous-record", action="store_true")
     finalize.add_argument("--output", type=Path, required=True)
     finalize.set_defaults(handler=_finalize_command)
 

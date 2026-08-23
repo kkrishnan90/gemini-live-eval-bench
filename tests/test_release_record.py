@@ -75,10 +75,16 @@ def test_finalize_requires_exact_successful_deployment_verification():
         "all_matched": True,
     }
 
-    final = finalize_record(candidate, verification, verified_at="2026-08-23T00:01:00Z")
+    final = finalize_record(
+        candidate,
+        verification,
+        bootstrap_without_previous_record=True,
+        verified_at="2026-08-23T00:01:00Z",
+    )
 
     assert final["state"] == "deployed_verified"
     assert final["previous_release"] is None
+    assert final["release_process"]["bootstrap_without_previous_record"] is True
     assert final["qualification"]["release_pass"] is False
 
 
@@ -96,7 +102,7 @@ def test_finalize_rejects_even_one_digest_mismatch():
     verification["components"]["web"]["matched"] = False
 
     with pytest.raises(ReleaseRecordError, match="web"):
-        finalize_record(candidate, verification)
+        finalize_record(candidate, verification, bootstrap_without_previous_record=True)
 
 
 def test_final_record_carries_previous_known_good_digests_for_rollback():
@@ -118,3 +124,20 @@ def test_final_record_carries_previous_known_good_digests_for_rollback():
 
     assert final["previous_release"]["release_id"] == "github-122-1"
     assert final["previous_release"]["components"] == previous["components"]
+    assert final["release_process"]["bootstrap_without_previous_record"] is False
+
+
+def test_finalize_refuses_silent_missing_previous_release():
+    candidate = _candidate()
+    verification = {
+        "components": {
+            name: {
+                "digest": candidate["components"][name]["digest"],
+                "matched": True,
+            }
+            for name in COMPONENTS
+        }
+    }
+
+    with pytest.raises(ReleaseRecordError, match="explicit bootstrap provenance"):
+        finalize_record(candidate, verification)

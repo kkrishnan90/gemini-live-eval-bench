@@ -4,6 +4,10 @@
 
 name: release
 
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
 on:
   push:
     tags:
@@ -21,7 +25,7 @@ env:
   REGION: us-central1
   RESOURCE_PREFIX: gemini-live-eval
   AR_REPO: us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images
-  RELEASE_BUCKET: gs://gemini-live-eval-artifacts-account-pocs/releases
+  RELEASE_BUCKET: gs://gemini-live-eval-releases-account-pocs
   WIF_PROVIDER: ${{ vars.WIF_PROVIDER }}
   WIF_SERVICE_ACCOUNT: ${{ vars.WIF_SERVICE_ACCOUNT }}
 
@@ -196,6 +200,9 @@ jobs:
             fi
             echo "::warning::BOOTSTRAP WITHOUT PREVIOUS RELEASE RECORD; deployment remains unqualified"
             printf '%s\n' '{"bootstrap_without_previous_record":true}' > bootstrap-warning.json
+          else
+            gcloud storage objects describe "$RELEASE_BUCKET/latest.json" \
+              --format='value(generation)' > previous-latest-generation.txt
           fi
 
       - name: Terraform init, plan, and apply exact digests
@@ -227,6 +234,8 @@ jobs:
           )
           if [ -f previous-release.json ]; then
             finalize+=(--previous previous-release.json)
+          else
+            finalize+=(--bootstrap-without-previous-record)
           fi
           "${finalize[@]}"
 
@@ -236,7 +245,14 @@ jobs:
         run: |
           gcloud storage cp release-record.json \
             "$RELEASE_BUCKET/$RELEASE_ID/index.json" --if-generation-match=0
-          gcloud storage cp release-record.json "$RELEASE_BUCKET/latest.json"
+          if [ -f previous-latest-generation.txt ]; then
+            previous_generation="$(cat previous-latest-generation.txt)"
+            gcloud storage cp release-record.json "$RELEASE_BUCKET/latest.json" \
+              --if-generation-match="$previous_generation"
+          else
+            gcloud storage cp release-record.json "$RELEASE_BUCKET/latest.json" \
+              --if-generation-match=0
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -247,5 +263,6 @@ jobs:
             deployment-verification.json
             release-record.json
             bootstrap-warning.json
+            previous-latest-generation.txt
           if-no-files-found: warn
           retention-days: 365

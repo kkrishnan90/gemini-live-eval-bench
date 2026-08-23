@@ -42,3 +42,20 @@ def test_release_pipeline_verifies_before_publishing_record():
     assert "--if-generation-match=0" in WORKFLOW
     assert "versioning {" in STORAGE
     assert "enabled = true" in STORAGE
+
+
+def test_release_records_are_isolated_from_artifact_expiry():
+    release_bucket = STORAGE.split(
+        'resource "google_storage_bucket" "release_records"', maxsplit=1
+    )[1]
+    assert "lifecycle_rule" not in release_bucket
+    assert "versioning {" in release_bucket
+    assert "gemini-live-eval-releases-account-pocs" in WORKFLOW
+
+
+def test_release_pipeline_serializes_and_guards_pointer_updates():
+    assert "group: production-release" in WORKFLOW
+    assert "cancel-in-progress: false" in WORKFLOW
+    assert "previous-latest-generation.txt" in WORKFLOW
+    assert '--if-generation-match="$previous_generation"' in WORKFLOW
+    assert "--bootstrap-without-previous-record" in WORKFLOW
