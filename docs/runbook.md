@@ -27,28 +27,28 @@ alerts, dashboard — `enable_monitoring` defaults to true; set
 
 ### 1.2 Build and push images
 
-Either push a git tag `v*` (CI does everything, see §3) or manually:
+Push a reviewed `v*` tag or explicitly dispatch the canonical release
+workflow. The workflow refuses dirty or remotely unavailable source, runs the
+full release-quality matrix, and builds all four images from `github.sha`.
+Buildx outputs—not tags—supply the four OCI digests recorded in
+`release-candidate.json` and `release.tfvars.json`.
 
-```sh
-gcloud auth configure-docker us-central1-docker.pkg.dev
-AR=us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images
-TAG=v0.3.4
-docker build -f services/api/Dockerfile          -t $AR/api:$TAG .
-docker build -f services/orchestrator/Dockerfile -t $AR/orchestrator:$TAG .
-docker build -f services/scenario-gen/Dockerfile -t $AR/scenario-gen:$TAG .
-docker build -t $AR/web:$TAG web/
-docker push $AR/api:$TAG   # ... and the other three
-```
-
-All backend images build from the **repo root** (uv workspace context); web
-builds from `web/`.
+There is no supported manual Docker/Cloud Build release path. A readable
+`sha-<commit>` label is published for registry navigation, but Terraform and
+the deployed-state verifier use only `@sha256:<digest>` references.
 
 ### 1.3 Enable the services
 
+After the protected `production` environment approval, the workflow runs:
+
 ```sh
-terraform apply -var enable_services=true -var image_tag="$TAG" \
-  -var allow_unauthenticated=true
+terraform -chdir=infra plan -input=false \
+  -var-file=../release.tfvars.json -out=tfplan
+terraform -chdir=infra apply -input=false tfplan
 ```
+
+`release.tfvars.json` is generated in the same job as the build digest record;
+operators must not hand-edit it.
 
 Creates the `api`, `orchestrator`, `web` Cloud Run services and the
 `scenario-gen` job, and **automatically swaps the orchestrator's project-level
@@ -68,9 +68,9 @@ invoker bindings. The orchestrator remains internal-only.
 2. Then:
 
    ```sh
-   terraform apply -var enable_services=true -var image_tag=v0.1.0 \
-     -var enable_lb=true -var lb_domain=evalbench.example.com \
-     -var 'iap_allowed_members=["group:eval-team@example.com"]'
+   Configure `enable_lb`, `lb_domain`, and `iap_allowed_members` in the
+   reviewed production Terraform variables. The release workflow still owns
+   `enable_services` and all image digests.
    ```
 
 3. Point the `lb_domain` A record at the `lb_ip` output; the managed cert
@@ -91,28 +91,33 @@ in the script header) — this is the §12.3 drift canary.
 
 ## 2. Terraform state {#terraform-state}
 
-`infra/` uses **local state** today. Before the first CI apply, migrate to a
-GCS backend:
+`infra/backend.tf` pins production state to
+`gs://gemini-live-eval-tfstate-account-pocs/live-eval-bench`. Bootstrap this
+bucket once, outside Terraform, because a root module cannot safely create the
+bucket that stores its own state:
 
-```hcl
-terraform {
-  backend "gcs" {
-    bucket = "gemini-live-eval-tfstate-account-pocs"  # create once, versioned
-    prefix = "live-eval-bench"
-  }
-}
+```sh
+gcloud storage buckets create gs://gemini-live-eval-tfstate-account-pocs \
+  --location=us-central1 --uniform-bucket-level-access
+gcloud storage buckets update gs://gemini-live-eval-tfstate-account-pocs \
+  --versioning
+gcloud storage buckets describe gs://gemini-live-eval-tfstate-account-pocs \
+  --format='value(versioning.enabled)'
+# required output: True
 ```
 
-`terraform init -migrate-state`, commit, done.
+If local state already exists, inspect and back it up, then run
+`terraform -chdir=infra init -migrate-state`. Never create a fresh remote
+state over an existing deployment.
 
 ---
 
 ## 3. CI/CD {#cicd-setup}
 
-`.github/workflows/deploy.yml`: tag push `v*` → build+push the 4 images to
-Artifact Registry (matrix, buildx cache) → **`production` environment
-approval gate** → `terraform apply -var image_tag=<tag> -var
-enable_services=true`.
+`.github/workflows/deploy.yml` is the sole release pipeline: source preflight
+→ four same-SHA builds → **`production` environment approval** → digest-bound
+Terraform apply → authoritative Cloud Run verification → immutable release
+record publication.
 
 One-time setup (all documented in the workflow header):
 
@@ -121,11 +126,55 @@ One-time setup (all documented in the workflow header):
 2. Deployer SA `gemini-live-eval-deployer@account-pocs` with
    `artifactregistry.writer` + Terraform-apply roles, bound via
    `roles/iam.workloadIdentityUser`.
-3. Fill `WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT` in the workflow env.
-4. GitHub → Settings → Environments → `production` → require reviewers.
+3. Set repository variables `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT`. The
+   deployer needs Artifact Registry writer, the reviewed Terraform roles,
+   access to the versioned state bucket, and object create/read/update access
+   to `gemini-live-eval-releases-account-pocs`.
+4. GitHub → Settings → Environments → `production`: require reviewers, prevent
+   self-review, and restrict deployment branches/tags to the reviewed release
+   policy. These settings are part of the release boundary even though GitHub
+   stores them outside YAML.
+5. Keep the workflow concurrency group `production-release` enabled with
+   `cancel-in-progress: false`; it serializes apply/verify/publish end to end.
 
-Rollback = re-run the workflow from an older tag, or locally
-`terraform apply -var image_tag=<old-tag> -var enable_services=true`.
+`latest.json` means **most recently published**, not highest semantic version.
+Queued dispatches publish in queue order.
+
+### 3.1 Verify deployed state and roll back
+
+Read and verify current production without changing it:
+
+```sh
+gcloud storage cp \
+  gs://gemini-live-eval-releases-account-pocs/latest.json release-record.json
+uv run python scripts/verify_deployed_release.py \
+  --record release-record.json --project account-pocs --region us-central1 \
+  --prefix gemini-live-eval
+```
+
+To roll back, download the selected immutable
+`gs://gemini-live-eval-releases-account-pocs/<release-id>/index.json`, derive
+`release.tfvars.json` from its four recorded digests, then review a Terraform
+plan:
+
+```sh
+uv run python scripts/release_record.py terraform-vars \
+  --record selected-release.json --output release.tfvars.json
+terraform -chdir=infra plan -input=false \
+  -var-file=../release.tfvars.json -out=rollback.tfplan
+```
+
+Apply that saved plan through the protected production procedure. Never
+resolve or re-use a tag. After apply, run the verifier again and publish a new
+rollback release record referencing both the selected record and the release
+being replaced. Until the automated rollback-record command lands, rollback
+requires two-person review; do not improvise a raw `gcloud run deploy`.
+
+If someone manually changes `latest.json` while a release is running, its
+generation precondition fails after the immutable per-release record is
+written. Do not overwrite the pointer blindly: verify both records and either
+re-run the guarded publication or allow the next reviewed release to supersede
+it.
 
 ---
 

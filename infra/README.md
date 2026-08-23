@@ -76,6 +76,9 @@ the `lb_ip` output.
 ## Prerequisites
 
 - Terraform >= 1.7
+- A pre-created, versioned GCS backend bucket named
+  `gemini-live-eval-tfstate-account-pocs`; `infra/backend.tf` deliberately
+  does not bootstrap the bucket that stores its own state.
 - An identity with access to `account-pocs` (Owner or at minimum Project IAM
   Admin + Service Usage Admin + the various resource admins):
 
@@ -84,6 +87,14 @@ the `lb_ip` output.
   gcloud auth application-default login
   gcloud config set project account-pocs
   ```
+
+Verify the state safety invariant before any production plan:
+
+```sh
+gcloud storage buckets describe gs://gemini-live-eval-tfstate-account-pocs \
+  --format='value(versioning.enabled)'
+# required output: True
+```
 
 ## Apply order
 

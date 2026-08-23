@@ -189,6 +189,10 @@ def _finalize_command(args: argparse.Namespace) -> None:
     _write_json(args.output, final)
 
 
+def _terraform_vars_command(args: argparse.Namespace) -> None:
+    _write_json(args.output, terraform_variables(_load_json(args.record)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -214,6 +218,14 @@ def main() -> None:
     finalize.add_argument("--bootstrap-without-previous-record", action="store_true")
     finalize.add_argument("--output", type=Path, required=True)
     finalize.set_defaults(handler=_finalize_command)
+
+    terraform_vars = commands.add_parser(
+        "terraform-vars",
+        help="derive immutable Terraform digest inputs from an existing release record",
+    )
+    terraform_vars.add_argument("--record", type=Path, required=True)
+    terraform_vars.add_argument("--output", type=Path, required=True)
+    terraform_vars.set_defaults(handler=_terraform_vars_command)
 
     args = parser.parse_args()
     try:

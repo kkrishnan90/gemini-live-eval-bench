@@ -172,33 +172,22 @@ Pub/Sub trial queue and DLQ, Cloud SQL Postgres, the BigQuery scores dataset, an
 repo, the database password secret, and monitoring (log-based metrics, alerts, dashboard). Set
 `notification_email` in `terraform.tfvars` if you actually want to be paged.
 
-**Before the first CI apply, migrate state to a versioned GCS backend** — `infra/` uses local
-state today. Runbook §2 has the backend block.
+Terraform state uses the versioned GCS backend declared in `infra/backend.tf`. The backend bucket
+must exist and have versioning enabled before the first release. Runbook §2 has the bootstrap and
+verification commands.
 
 ### 2. Build and push images
 
-Backend images build from the **repo root** (uv workspace context); the web image builds from
-`web/`.
-
-```sh
-gcloud auth configure-docker us-central1-docker.pkg.dev
-AR=us-central1-docker.pkg.dev/<project>/gemini-live-eval-images
-TAG=v0.6.0
-
-docker build -f services/api/Dockerfile          -t $AR/api:$TAG .
-docker build -f services/orchestrator/Dockerfile -t $AR/orchestrator:$TAG .
-docker build -f services/scenario-gen/Dockerfile -t $AR/scenario-gen:$TAG .
-docker build                                     -t $AR/web:$TAG web/
-
-for img in api orchestrator scenario-gen web; do docker push $AR/$img:$TAG; done
-```
+Use the canonical [release workflow](.github/workflows/deploy.yml). It first runs
+`make verify-release-ready`, then builds all four components from the same remotely fetchable Git
+commit. Human-entered image tags and `latest` are not release inputs; the workflow captures the
+four build-produced OCI digests in `release-candidate.json`.
 
 ### 3. Enable the services
 
-```sh
-terraform apply -var enable_services=true -var image_tag="$TAG" \
-  -var allow_unauthenticated=true
-```
+The release workflow writes `release.tfvars.json` from those four digests and applies it after the
+protected `production` environment approval. Terraform rejects service enablement if a component
+digest is absent or malformed.
 
 This creates the `api`, `orchestrator`, and `web` Cloud Run services plus the `scenario-gen` job,
 and swaps the orchestrator's project-level `run.invoker` placeholder for resource-level bindings.
@@ -215,11 +204,8 @@ IAP requires an OAuth consent screen ("brand"), which must be created **manually
 project** (Console → APIs & Services → OAuth consent screen → Internal). Terraform deliberately
 does not manage it. Then:
 
-```sh
-terraform apply -var enable_services=true -var image_tag="$TAG" \
-  -var enable_lb=true -var lb_domain=evalbench.example.com \
-  -var 'iap_allowed_members=["group:eval-team@example.com"]'
-```
+Set the LB/IAP Terraform variables in the reviewed production configuration; do not replace the
+workflow-generated digest file. See the runbook for the exact plan/apply boundary.
 
 Point the `lb_domain` A record at the `lb_ip` output; the managed certificate provisions roughly
 15–60 minutes after DNS resolves.
@@ -238,15 +224,13 @@ your scores.
 
 ### CI/CD
 
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): pushing a `v*` tag builds and
-pushes all four images, waits on a **`production` environment approval gate**, then applies
-Terraform with that tag. The one-time setup — a Workload Identity Federation pool restricted to
-this repository, a deployer service account, `WIF_PROVIDER` and `WIF_SERVICE_ACCOUNT` filled into
-the workflow env, and required reviewers on the `production` environment — is documented in the
-workflow header and runbook §3.
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) is the only release pipeline.
+Pushing a `v*` tag builds the four images, waits on the protected **`production` environment**,
+deploys exact digests, verifies Cloud Run, and writes an immutable release record. Required WIF
+variables, reviewer protection, and deployment-ref restrictions are documented in runbook §3.
 
-Rollback is re-running the workflow from an older tag, or applying locally with the previous
-`image_tag`.
+Rollback consumes the digests from a prior immutable release record, never a tag. See runbook
+§3.1.
 
 ---
 
