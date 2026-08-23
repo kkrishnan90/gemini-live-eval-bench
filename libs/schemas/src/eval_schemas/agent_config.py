@@ -2,20 +2,17 @@
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ._base import StrictModel
 
 VadSensitivity = Literal["LOW", "MEDIUM", "HIGH"]
 
-#: Exact model IDs the bench supports (Task 9 — live-model toggle).
-#: Adding IDs here is the only change needed to unlock a new model;
-#: the three are the only ones currently validated end-to-end.
-LiveModelId = Literal[
-    "gemini-live-2.5-flash-native-audio",
-    "gemini-3.5-flash-live-preview",
-    "gemini-3.5-flash-lite-live-preview",
-]
+#: The benchmarked model is an invariant, not an A/B arm. The caller simulator
+#: has its own separately versioned model configuration.
+AgentUnderTestModel = Literal["gemini-live-2.5-flash-native-audio"]
+# Backwards-compatible public alias used by existing imports.
+LiveModelId = AgentUnderTestModel
 
 #: The default model used when no model is specified (backward-compatible).
 DEFAULT_LIVE_MODEL: LiveModelId = "gemini-live-2.5-flash-native-audio"
@@ -52,6 +49,23 @@ class AgentConfig(StrictModel):
     temperature: float | None = None
     seed: int | None = None
     tools: list[ToolDef] = Field(default_factory=list)
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def normalize_legacy_preview_model(cls, value: object) -> object:
+        """Read old stored configs safely while enforcing the fixed benchmark.
+
+        Preview model IDs were previously selectable. Normalizing those two
+        known historical values avoids making stored runs unreadable, while any
+        unknown model remains a validation error.
+        """
+
+        if value in {
+            "gemini-3.5-flash-live-preview",
+            "gemini-3.5-flash-lite-live-preview",
+        }:
+            return DEFAULT_LIVE_MODEL
+        return value
 
 
 # --- §4.3 input contract (what the onboarding wizard produces) ---------------

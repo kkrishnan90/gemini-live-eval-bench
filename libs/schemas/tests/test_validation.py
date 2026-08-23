@@ -8,7 +8,6 @@ from eval_schemas import (
     DEFAULT_LIVE_MODEL,
     DEFAULT_THRESHOLDS,
     AgentConfig,
-    LiveModelId,
     Run,
     Scenario,
     Trial,
@@ -76,19 +75,19 @@ def test_strict_models_forbid_extra_fields():
 
 
 def test_agent_config_model_defaults_to_native_audio():
-    """Old payloads without 'model' get the default; explicit value is preserved."""
+    """Old payloads without 'model' get the fixed benchmark model."""
     # No model specified → default
     cfg_default = AgentConfig(config_id="x", system_instruction="Hi.")
     assert cfg_default.model == DEFAULT_LIVE_MODEL
     assert cfg_default.model == "gemini-live-2.5-flash-native-audio"
 
-    # Explicit preview model accepted
+    # Known legacy preview values remain readable but normalize to the fixed model.
     cfg_preview = AgentConfig(
         config_id="y",
         system_instruction="Hi.",
         model="gemini-3.5-flash-live-preview",
     )
-    assert cfg_preview.model == "gemini-3.5-flash-live-preview"
+    assert cfg_preview.model == DEFAULT_LIVE_MODEL
 
     # Fixture without model field still round-trips (default fills in)
     data = _load("agent_config.json")
@@ -105,14 +104,13 @@ def test_agent_config_unknown_model_rejected():
         )
 
 
-@pytest.mark.parametrize("model_id", [
-    "gemini-live-2.5-flash-native-audio",
-    "gemini-3.5-flash-live-preview",
-    "gemini-3.5-flash-lite-live-preview",
-])
-def test_agent_config_all_live_model_ids_accepted(model_id: str):
-    cfg = AgentConfig(config_id="x", system_instruction="Hi.", model=model_id)  # type: ignore[arg-type]
-    assert cfg.model == model_id
+@pytest.mark.parametrize(
+    "legacy_model_id",
+    ["gemini-3.5-flash-live-preview", "gemini-3.5-flash-lite-live-preview"],
+)
+def test_agent_config_legacy_preview_ids_normalize(legacy_model_id: str):
+    cfg = AgentConfig(config_id="x", system_instruction="Hi.", model=legacy_model_id)  # type: ignore[arg-type]
+    assert cfg.model == DEFAULT_LIVE_MODEL
 
 
 def test_run_threshold_defaults():

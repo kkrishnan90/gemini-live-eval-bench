@@ -1,10 +1,13 @@
 """Run artifact (Appendix B ``Run``)."""
 
+import hashlib
+import json
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ._base import StrictModel
+from .simulator_config import SimulatorConfig
 
 #: EVA-Bench calibrated default pass thresholds (§10) per metric.
 DEFAULT_THRESHOLDS: dict[str, float] = {
@@ -73,4 +76,19 @@ class Run(StrictModel):
     estimates: RunEstimates = Field(default_factory=RunEstimates)
     actuals: RunActuals | None = None
     aggregates: list[Aggregate] = Field(default_factory=list)
+    simulator_config: SimulatorConfig = Field(default_factory=SimulatorConfig, frozen=True)
+    simulator_config_hash: str | None = Field(default=None, frozen=True)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def snapshot_simulator_hash(self) -> "Run":
+        canonical = json.dumps(
+            self.simulator_config.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        digest = hashlib.sha256(canonical).hexdigest()
+        if self.simulator_config_hash is not None and self.simulator_config_hash != digest:
+            raise ValueError("simulator_config_hash does not match simulator_config")
+        object.__setattr__(self, "simulator_config_hash", digest)
+        return self
