@@ -7,13 +7,12 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from eval_judges.judges import FaithfulnessViolation
 from eval_mocks.airline import scenario_simple_rebook
 from eval_schemas import AgentConfig
 from orchestrator.scoring import default_score_runner
 from trial_worker.worker import TrialResult
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = REPO_ROOT / "artifacts" / "live-trial-5"

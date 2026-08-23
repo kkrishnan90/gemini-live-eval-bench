@@ -188,11 +188,20 @@ def default_score_runner(
             "conciseness": _judge_audit(conciseness),
         }
         if tonality_res:
-            judges_audit["tonality"] = {**_judge_audit(tonality_res), "rating": int(tonality_res.rating)}
+            judges_audit["tonality"] = {
+                **_judge_audit(tonality_res),
+                "rating": int(tonality_res.rating),
+            }
         if instruction_res:
-            judges_audit["instruction_following"] = {**_judge_audit(instruction_res), "score": float(instruction_res.score)}
+            judges_audit["instruction_following"] = {
+                **_judge_audit(instruction_res),
+                "score": float(instruction_res.score),
+            }
         if context_res:
-            judges_audit["context_retention"] = {**_judge_audit(context_res), "score": float(context_res.score)}
+            judges_audit["context_retention"] = {
+                **_judge_audit(context_res),
+                "score": float(context_res.score),
+            }
 
         (directory / "scores.json").write_text(
             json.dumps(

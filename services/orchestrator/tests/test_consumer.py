@@ -11,7 +11,7 @@ import pytest
 from eval_schemas import TrialState
 from orch_fixtures import RecordingRepublisher, RecordingRunner, ScriptedGateRunner
 from orchestrator import Governor, TrialConsumer
-from orchestrator.consumer import execution_artifacts_dir
+from orchestrator.consumer import execution_artifacts_dir, live_connection_weight
 from orchestrator.db import IllegalTransition
 
 
@@ -28,6 +28,42 @@ def make_consumer(store, governor, runner, gate, republisher) -> TrialConsumer:
         gate_runner=gate,
         republish=republisher,
     )
+
+
+def test_live_connection_weight_uses_resolved_backend():
+    assert live_connection_weight({}) == 1
+    assert live_connection_weight({"simulator_config": {"backend": "gemini_tts"}}) == 1
+    assert (
+        live_connection_weight({"simulator_config": {"backend": "gemini_live_native"}}) == 2
+    )
+
+
+async def test_consumer_separates_trial_and_live_connection_capacity(seeded_store):
+    store, msgs = seeded_store
+    msg = {
+        **msgs[0],
+        "simulator_config": {"backend": "gemini_live_native"},
+    }
+    governor = Governor({"trials": 1, "live_sessions": 2})
+    base_runner = RecordingRunner()
+
+    async def asserting_runner(payload):
+        assert governor.headroom()["trials"]["in_use"] == 1
+        assert governor.headroom()["live_sessions"]["in_use"] == 2
+        return await base_runner(payload)
+
+    consumer = TrialConsumer(
+        store,
+        governor,
+        trial_runner=asserting_runner,
+        gate_runner=ScriptedGateRunner(),
+        republish=RecordingRepublisher(),
+        governor_pool="trials",
+        live_connection_pool="live_sessions",
+    )
+    assert await consumer.handle_message(msg) == "ack"
+    assert governor.headroom()["trials"]["in_use"] == 0
+    assert governor.headroom()["live_sessions"]["in_use"] == 0
 
 
 async def test_happy_path_scored_and_acked(seeded_store, governor):

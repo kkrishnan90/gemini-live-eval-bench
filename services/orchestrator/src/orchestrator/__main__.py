@@ -119,12 +119,13 @@ async def serve() -> None:
         perturbation_resolver=perturbation_resolver,
         ignore_fields_factory=ignore_fields_factory,
         artifacts_root=artifacts_root,
+        simulator_live_enabled=settings.simulator_live_enabled,
     )
 
     from eval_judges import judges as judge_factories  # deferred: needs ADC
     from google import genai
 
-    judge_client = genai.Client(vertexai=True, location="global")
+    judge_client = genai.Client(vertexai=True, project=settings.project, location="global")
     gate_runner = default_gate_runner(
         scenario_resolver=scenario_resolver,
         bf_judge=judge_factories.behavioral_fidelity(judge_client),
@@ -156,6 +157,8 @@ async def serve() -> None:
         score_runner=score_runner,
         artifact_uploader=artifact_uploader,
         republish=republish,
+        governor_pool="trials",
+        live_connection_pool="live_sessions",
     )
 
     stop = asyncio.Event()

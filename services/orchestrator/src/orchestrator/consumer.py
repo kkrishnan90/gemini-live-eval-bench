@@ -31,10 +31,13 @@ The trial runner and gate runner are injected callables so tests use fakes;
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -51,6 +54,7 @@ __all__ = [
     "default_gate_runner",
     "default_trial_runner",
     "execution_artifacts_dir",
+    "live_connection_weight",
 ]
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,26 @@ logger = logging.getLogger(__name__)
 #: States owned by another execution's post-run pipeline: a duplicate
 #: delivery must never re-execute a trial that is completed/validating.
 _MID_PIPELINE_STATES = frozenset({TrialState.COMPLETED, TrialState.VALIDATING})
+
+
+def _simulator_backend(msg: dict[str, Any]) -> str:
+    """Return the resolved caller backend from a queue message.
+
+    Queue payloads are JSON dictionaries in production, while unit tests and
+    integration glue may hand us a Pydantic object.  Missing configuration is
+    the backwards-compatible Gemini-TTS control.
+    """
+    config = msg.get("simulator_config")
+    if config is None:
+        return "gemini_tts"
+    if isinstance(config, dict):
+        return str(config.get("backend", "gemini_tts"))
+    return str(getattr(config, "backend", "gemini_tts"))
+
+
+def live_connection_weight(msg: dict[str, Any]) -> int:
+    """Actual Vertex Live connections occupied by one trial."""
+    return 2 if _simulator_backend(msg) == "gemini_live_native" else 1
 
 
 def execution_artifacts_dir(artifacts_root: str | Path, trial_id: str) -> Path:
@@ -97,6 +121,7 @@ class TrialConsumer:
         artifact_uploader: ArtifactUploader | None = None,
         republish: Republisher,
         governor_pool: str = "live_sessions",
+        live_connection_pool: str | None = None,
         max_delivery_attempts: int = 5,
     ) -> None:
         self._store = store
@@ -107,6 +132,7 @@ class TrialConsumer:
         self._artifact_uploader = artifact_uploader
         self._republish = republish
         self._pool = governor_pool
+        self._live_connection_pool = live_connection_pool
         self._max_delivery_attempts = max_delivery_attempts
 
     # ----------------------------------------------------------- message core
@@ -136,7 +162,26 @@ class TrialConsumer:
             return "ack"
 
         try:
-            async with self._governor.slot(self._pool):
+            async with AsyncExitStack() as capacity:
+                if self._live_connection_pool is None:
+                    # Backwards-compatible single-pool wiring: the pool is a
+                    # Live-connection pool, so acquire the true leg count.
+                    await capacity.enter_async_context(
+                        self._governor.slot(
+                            self._pool,
+                            weight=live_connection_weight(msg),
+                        )
+                    )
+                else:
+                    # Production wiring keeps trial CPU concurrency separate
+                    # from actual Vertex Live connection occupancy.
+                    await capacity.enter_async_context(self._governor.slot(self._pool))
+                    await capacity.enter_async_context(
+                        self._governor.slot(
+                            self._live_connection_pool,
+                            weight=live_connection_weight(msg),
+                        )
+                    )
                 # Idempotency guard: the slot wait can be long, and a
                 # gate-rerun republish races redelivery of the original
                 # message. Re-read the row right before claiming so a
@@ -424,6 +469,7 @@ def default_trial_runner(
     genai_client: Any = None,
     tts_client: Any = None,
     max_duration_ms: float = 600_000.0,
+    simulator_live_enabled: bool | None = None,
 ) -> TrialRunner:
     """In-process worker glue: the orchestrator shells into TrialWorker.
 
@@ -439,15 +485,18 @@ def default_trial_runner(
     def _clients() -> tuple[Any, Any]:
         nonlocal live_client, genai_client
         if live_client is None or genai_client is None:
-            import os
-
             from google import genai  # deferred: needs ADC
 
             # Endpoint split (findings #9c): the Live API is regional while
             # text/TTS/brain models resolve on the global endpoint.
-            live_region = os.environ.get("LIVE_API_LOCATION", "us-central1")
+            live_region = os.environ.get(
+                "LIVE_API_LOCATION",
+                os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"),
+            )
+            project = os.environ.get("GOOGLE_CLOUD_PROJECT")
             live_client = live_client or genai.Client(
                 vertexai=True,
+                project=project,
                 location=live_region,
                 http_options={
                     # Vertex Live doesn't consistently answer RFC websocket
@@ -456,11 +505,28 @@ def default_trial_runner(
                     "async_client_args": {"ping_interval": None, "ping_timeout": None},
                 },
             )
-            genai_client = genai_client or genai.Client(vertexai=True, location="global")
+            genai_client = genai_client or genai.Client(
+                vertexai=True,
+                project=project,
+                location="global",
+            )
         return live_client, genai_client
 
     async def run_trial_task(msg: dict[str, Any]) -> TrialResult:
-        nonlocal tts_client
+        raw_simulator_config = msg.get("simulator_config")
+        backend = _simulator_backend(msg)
+        live_enabled = simulator_live_enabled
+        if live_enabled is None:
+            live_enabled = os.environ.get("SIMULATOR_LIVE_ENABLED", "0").lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        if backend == "gemini_live_native" and not live_enabled:
+            raise LookupError(
+                "Gemini Live caller requested but SIMULATOR_LIVE_ENABLED is disabled"
+            )
         live, brain = _clients()
         scenario = await _resolve(scenario_resolver, msg["scenario_id"])
         perturbation = None
@@ -468,30 +534,52 @@ def default_trial_runner(
             perturbation = await _resolve(perturbation_resolver, msg["perturbation_id"])
         tts_profile_name = None
         if scenario.domain.startswith("zomato"):
-            # §3 decision rule: natural style-prompted Gemini-TTS by default;
-            # barge-in conditions need speech before full-utterance synthesis
-            # completes, so they keep the Chirp 3: HD realtime profile.
-            if perturbation is not None and perturbation.barge_in is not None:
-                from google.cloud import texttospeech
-
-                tts_client = tts_client or texttospeech.TextToSpeechAsyncClient()
-                tts_profile_name = "hi-in-realtime-f"
-            else:
-                tts_profile_name = "hi-in-natural-f"
+            # §3 decision rule + B2 (v0.10): the natural style-prompted
+            # Gemini-TTS profile is used EVERYWHERE on the zomato domain —
+            # streamed synthesis prefill covers barge-in latency, so the flat
+            # Chirp 3: HD realtime voice (and its TTS client) is retired.
+            tts_profile_name = "hi-in-natural-f"
         # Per-execution scratch isolation (see execution_artifacts_dir):
         # concurrent executions of the same trial_id must never share files.
         artifacts_dir = execution_artifacts_dir(artifacts_root, msg["trial_id"])
         artifacts_dir.mkdir(parents=True, exist_ok=True)
-        spec = TrialSpec(
+        spec_kwargs: dict[str, Any] = dict(
             trial_id=msg["trial_id"],
             scenario=scenario,
             agent_config=await _resolve(config_resolver, msg["agent_config_id"]),
             artifacts_dir=artifacts_dir,
             perturbation=perturbation,
             trial_index=int(msg.get("trial_index", 0)),
+            seed=int(msg.get("seed", 0)),
             tts_profile_name=tts_profile_name,
             max_duration_ms=max_duration_ms,
         )
+        if raw_simulator_config is not None:
+            canonical = json.dumps(
+                (
+                    raw_simulator_config.model_dump(mode="json")
+                    if hasattr(raw_simulator_config, "model_dump")
+                    else raw_simulator_config
+                ),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            actual_hash = hashlib.sha256(canonical).hexdigest()
+            expected_hash = msg.get("simulator_config_hash")
+            if expected_hash is not None and expected_hash != actual_hash:
+                raise LookupError("simulator_config_hash does not match queue snapshot")
+            fields = getattr(TrialSpec, "__dataclass_fields__", {})
+            if "simulator_config" in fields:
+                from eval_schemas import SimulatorConfig
+
+                spec_kwargs["simulator_config"] = SimulatorConfig.model_validate(
+                    raw_simulator_config
+                )
+                if "simulator_config_hash" in fields:
+                    spec_kwargs["simulator_config_hash"] = actual_hash
+            elif backend == "gemini_live_native":
+                raise LookupError("installed trial-worker lacks Gemini Live caller support")
+        spec = TrialSpec(**spec_kwargs)
         return await TrialWorker().run(
             spec,
             live_client=live,

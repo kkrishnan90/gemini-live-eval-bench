@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sys
 from typing import Any
 
 import orchestrator.consumer as consumer_mod
 import pytest
 from eval_mocks.airline import airline_toolset, scenario_simple_rebook
-from eval_schemas import AgentConfig, PerturbationSpec
+from eval_schemas import AgentConfig, PerturbationSpec, SimulatorConfig, SimulatorFeatureFlags
 from orch_fixtures import make_trial_result
 from orchestrator import default_trial_runner
 from orchestrator.resolvers import BUILTIN_PERTURBATIONS, resolve_perturbation
@@ -76,7 +79,8 @@ async def test_default_trial_runner_awaits_async_resolvers(tmp_path, fake_worker
     call = fake_worker.captured[-1]
     assert call["spec"].scenario == scenario
     assert call["spec"].agent_config == CONFIG
-    assert call["spec"].perturbation.id == "noise-cafe-10db"
+    assert call["spec"].perturbation.id == "noise-cafe-6db"  # C1 alias flip
+    assert call["spec"].perturbation.noise.snr_db == 6.0
     assert call["db_ignore_fields"] == frozenset({"bookings.*.updated_at"})
     assert {t.name for t in call["toolset"]} == {
         "lookup_booking",
@@ -141,6 +145,15 @@ def test_builtin_perturbation_registry_shape():
         "crowd",
         "noise-crowd-10db",
         "bargein-early",
+        "bargein-natural",
+        "bargein-natural-p20",
+        "echo",
+        "echo-handset-28db",
+        # D-SNR realistic ladder (aliases == full ids for these presets)
+        "noise-cafe-6db",
+        "noise-street-4db",
+        "noise-traffic-in-4db",
+        "noise-crowd-3db",
     }
     combined = resolve_perturbation("combined")
     assert isinstance(combined, PerturbationSpec)
@@ -151,9 +164,9 @@ def test_builtin_perturbation_registry_shape():
 
 
 async def test_zomato_caller_voice_selection(tmp_path, fake_worker):
-    """§3 decision rule: the Zomato caller uses the natural Gemini-TTS
-    profile by default; barge-in conditions keep the Chirp realtime profile
-    (they need audio before full-utterance synthesis completes)."""
+    """§3 decision rule + B2 (v0.10): the Zomato caller uses the natural
+    Gemini-TTS profile for EVERY condition — streamed synthesis prefill
+    covers barge-in latency, so the Chirp realtime branch is gone."""
     scenario = scenario_simple_rebook().model_copy(update={"domain": "zomato-rider-support"})
     runner = default_trial_runner(
         scenario_resolver=lambda _sid: scenario,
@@ -168,9 +181,101 @@ async def test_zomato_caller_voice_selection(tmp_path, fake_worker):
     await runner(_msg(perturbation_id=None))
     assert fake_worker.captured[-1]["spec"].tts_profile_name == "hi-in-natural-f"
     await runner(_msg("bargein"))
-    assert fake_worker.captured[-1]["spec"].tts_profile_name == "hi-in-realtime-f"
+    assert fake_worker.captured[-1]["spec"].tts_profile_name == "hi-in-natural-f"
     await runner(_msg("noise"))
     assert fake_worker.captured[-1]["spec"].tts_profile_name == "hi-in-natural-f"
+
+
+async def test_zomato_barge_in_never_builds_chirp3_client(tmp_path, fake_worker, monkeypatch):
+    """B2: the zomato barge-in path must not import or construct the Cloud
+    TTS client at all (poisoning sys.modules makes any such import raise)."""
+    monkeypatch.setitem(sys.modules, "google.cloud.texttospeech", None)
+    scenario = scenario_simple_rebook().model_copy(update={"domain": "zomato-food-ordering"})
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario,
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _s: airline_toolset(),
+        perturbation_resolver=resolve_perturbation,
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+        # no tts_client injected — the old code would have tried to build one
+    )
+    await runner(_msg("bargein"))
+    call = fake_worker.captured[-1]
+    assert call["spec"].tts_profile_name == "hi-in-natural-f"
+    assert call["spec"].perturbation.barge_in is not None  # really a barge-in run
+
+
+async def test_live_caller_is_rejected_before_client_or_worker_when_feature_disabled(
+    tmp_path, fake_worker
+):
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: (_ for _ in ()).throw(AssertionError("not resolved")),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _s: airline_toolset(),
+        artifacts_root=tmp_path,
+        simulator_live_enabled=False,
+    )
+    with pytest.raises(LookupError, match="SIMULATOR_LIVE_ENABLED"):
+        await runner(
+            {
+                **_msg(),
+                "simulator_config": {"backend": "gemini_live_native"},
+            }
+        )
+    assert fake_worker.captured == []
+
+
+async def test_queue_simulator_snapshot_hash_is_verified(tmp_path, fake_worker):
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _s: airline_toolset(),
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+    with pytest.raises(LookupError, match="simulator_config_hash"):
+        await runner(
+            {
+                **_msg(),
+                "simulator_config": {"backend": "gemini_tts"},
+                "simulator_config_hash": "tampered",
+            }
+        )
+    assert fake_worker.captured == []
+
+
+async def test_live_simulator_snapshot_is_resolved_into_trial_spec(tmp_path, fake_worker):
+    simulator = SimulatorConfig(
+        backend="gemini_live_native",
+        simulator_release="vertex-live-native-v1",
+        feature_flags=SimulatorFeatureFlags(live_native_enabled=True),
+    )
+    snapshot = simulator.model_dump(mode="json")
+    digest = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _s: airline_toolset(),
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+        simulator_live_enabled=True,
+    )
+    await runner(
+        {
+            **_msg(),
+            "simulator_config": snapshot,
+            "simulator_config_hash": digest,
+        }
+    )
+    spec = fake_worker.captured[-1]["spec"]
+    assert spec.simulator_config == simulator
+    assert spec.simulator_config_hash == digest
 
 
 def test_new_perturbation_presets_resolve():
@@ -187,3 +292,69 @@ def test_new_perturbation_presets_resolve():
     assert early.barge_in.prob == 1.0
     # the whole point: earlier than bargein-p1, inside the generation window
     assert early.barge_in.max_frac <= 0.25
+
+    natural = resolve_perturbation("bargein-natural")
+    assert natural is not None and natural.barge_in is not None
+    assert natural.id == "bargein-natural-p20"
+    assert natural.barge_in.prob == 0.2
+    assert natural.barge_in.max_per_call == 1
+
+    echo = resolve_perturbation("echo")
+    assert echo is not None and echo.id == "echo-handset-28db"
+    assert echo.acoustic_echo is True
+
+
+def test_realistic_ladder_presets_resolve():
+    """D-SNR realistic ladder: ≤6 dB conditions resolve by alias AND id,
+    mirroring the existing preset construction pattern (seed=42)."""
+    expected = {
+        "noise-cafe-6db": ("cafe", 6.0),
+        "noise-street-4db": ("street", 4.0),
+        "noise-traffic-in-4db": ("traffic-india", 4.0),
+        "noise-crowd-3db": ("crowd-chatter", 3.0),
+    }
+    for pid, (bed, snr) in expected.items():
+        spec = resolve_perturbation(pid)  # alias == full id for ladder presets
+        assert spec is not None, pid
+        assert spec.id == pid
+        assert spec.noise is not None
+        assert spec.noise.bed == bed
+        assert spec.noise.snr_db == snr
+        assert spec.seed == 42
+        assert spec.degradation is None and spec.barge_in is None
+
+
+def test_ladder_flip_leaves_existing_ids_alive():
+    """C1: only the bare "noise" ALIAS re-targets (now the ladder head,
+    cafe @ 6 dB); every legacy full id still resolves to its old spec."""
+    alias = resolve_perturbation("noise")
+    assert alias is not None and alias.noise is not None
+    assert alias.id == "noise-cafe-6db" and alias.noise.snr_db == 6.0
+    cafe10 = resolve_perturbation("noise-cafe-10db")
+    assert cafe10 is not None and cafe10.noise is not None
+    assert cafe10.id == "noise-cafe-10db" and cafe10.noise.snr_db == 10.0
+    assert resolve_perturbation("noise") is not cafe10
+    traffic10 = resolve_perturbation("noise-traffic-in-10db")
+    assert traffic10 is not None and traffic10.noise is not None
+    assert traffic10.noise.snr_db == 10.0
+    crowd10 = resolve_perturbation("noise-crowd-10db")
+    assert crowd10 is not None and crowd10.noise is not None
+    assert crowd10.noise.snr_db == 10.0
+    p1 = resolve_perturbation("bargein-p1")
+    assert p1 is not None and p1.barge_in is not None
+    assert (p1.barge_in.prob, p1.barge_in.min_frac, p1.barge_in.max_frac) == (1.0, 0.3, 0.7)
+
+
+def test_ladder_registered_before_legacy_entries():
+    """C1: registration order leads with the realistic ≤6 dB ladder — the
+    whole ladder precedes every legacy 10 dB entry in BUILTIN_PERTURBATIONS."""
+    order = list(BUILTIN_PERTURBATIONS)
+    ladder = ["noise-cafe-6db", "noise-street-4db", "noise-traffic-in-4db", "noise-crowd-3db"]
+    legacy = ["noise-cafe-10db", "noise-traffic-in-10db", "noise-crowd-10db"]
+    for pid in ladder:
+        assert pid in order, f"ladder id {pid} missing from the registry"
+    first_legacy_pos = min(order.index(pid) for pid in legacy)
+    for pid in ladder:
+        assert order.index(pid) < first_legacy_pos, (
+            f"ladder id {pid} must be registered before all legacy 10 dB entries"
+        )
