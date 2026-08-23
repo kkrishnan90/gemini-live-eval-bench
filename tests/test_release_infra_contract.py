@@ -97,3 +97,32 @@ def test_release_pipeline_guards_unprotected_production_before_checkout():
     assert "approved_at=_utc_now() if args.unprotected_environment_waiver else None" in (
         RECORD_SCRIPT
     )
+
+
+def test_release_pipeline_refuses_destructive_plan_before_apply():
+    plan = WORKFLOW.index("Terraform init and plan exact digests")
+    upload = WORKFLOW.index("Upload pre-apply Terraform plan evidence")
+    apply = WORKFLOW.index("Apply exact digests")
+    assert plan < upload < apply
+    assert 'index("delete")' in WORKFLOW
+    assert "Destructive Terraform action" in WORKFLOW
+    assert "actions=\\(.change.actions | tojson)" in WORKFLOW
+    assert '-var="orchestrator_min_instances=0"' in WORKFLOW
+
+
+def test_release_plan_artifacts_are_sanitized_and_raw_plan_is_ephemeral():
+    assert 'raw_plan_json="$(mktemp)"' in WORKFLOW
+    assert 'chmod 600 "$raw_plan_json"' in WORKFLOW
+    assert "trap 'rm -f \"$raw_plan_json\"' EXIT ERR" in WORKFLOW
+    assert 'terraform -chdir=infra show -json tfplan > "$raw_plan_json"' in WORKFLOW
+    assert "terraform show " not in WORKFLOW
+    assert "terraform-plan-evidence.json" in WORKFLOW
+    assert "terraform-plan.txt" in WORKFLOW
+    assert "terraform-plan.json" not in WORKFLOW
+    artifact_paths = [
+        block.split("if-no-files-found:", maxsplit=1)[0]
+        for block in WORKFLOW.split("uses: actions/upload-artifact@v4")[1:]
+    ]
+    assert all("infra/tfplan" not in block for block in artifact_paths)
+    assert all("raw_plan_json" not in block for block in artifact_paths)
+    assert "raw show output is forbidden" in WORKFLOW
