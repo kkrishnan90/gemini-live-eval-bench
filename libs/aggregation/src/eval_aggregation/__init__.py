@@ -7,6 +7,7 @@ from .costmodel import (
     CostReconciliation,
     RateCard,
     estimate_run,
+    per_simulator_live_tokens,
     per_trial_tokens,
     reconcile,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "estimate_run",
     "holm_bonferroni",
     "passes_by_scenario",
+    "per_simulator_live_tokens",
     "per_trial_tokens",
     "perturbation_deltas",
     "reconcile",
