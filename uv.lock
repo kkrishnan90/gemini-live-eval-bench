@@ -12,6 +12,7 @@ members = [
     "api",
     "audiobus",
     "eval-aggregation",
+    "eval-evidence",
     "eval-gate",
     "eval-judges",
     "eval-metrics",
@@ -440,6 +441,25 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
 ]
+
+[[package]]
+name = "eval-evidence"
+version = "0.0.1"
+source = { editable = "libs/evidence" }
+dependencies = [
+    { name = "eval-schemas" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "eval-schemas", editable = "libs/schemas" }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "eval-gate"
