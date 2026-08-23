@@ -16,6 +16,9 @@ export interface RateCard {
   system_instruction_tokens: number
   turns_per_minute: number
   agent_speaking_fraction: number
+  simulator_system_instruction_tokens: number
+  simulator_input_audio_fraction: number
+  simulator_speaking_fraction: number
 }
 
 /** Placeholder card — mirrors costmodel.DEFAULT_RATES; deployments inject real prices. */
@@ -27,6 +30,9 @@ export const DEFAULT_RATES: RateCard = {
   system_instruction_tokens: 2000,
   turns_per_minute: 4.0,
   agent_speaking_fraction: 0.5,
+  simulator_system_instruction_tokens: 2000,
+  simulator_input_audio_fraction: 0.5,
+  simulator_speaking_fraction: 0.5,
 }
 
 export interface CostEstimate {
@@ -39,6 +45,9 @@ export interface CostEstimate {
   sim_usd: number
   judge_usd: number
   total_usd: number
+  simulator_backend: 'gemini_tts' | 'gemini_live_native'
+  simulator_billed_input_tokens_per_trial: number
+  simulator_output_tokens_per_trial: number
 }
 
 /** (billed input tokens, output tokens) per trial under the §15 triangular-context model. */
@@ -51,6 +60,16 @@ export function perTrialTokens(avgMinutes: number, rates: RateCard): [number, nu
   return [billedInput, output]
 }
 
+export function perSimulatorLiveTokens(avgMinutes: number, rates: RateCard): [number, number] {
+  const fullAudio = AUDIO_TOKENS_PER_SECOND * 60.0 * avgMinutes
+  const nTurns = Math.max(1, Math.round(avgMinutes * rates.turns_per_minute))
+  const triangular = (nTurns + 1) / 2.0
+  const freshInput = fullAudio * rates.simulator_input_audio_fraction
+  const billedInput = freshInput * triangular + rates.simulator_system_instruction_tokens * nTurns
+  const output = fullAudio * rates.simulator_speaking_fraction
+  return [billedInput, output]
+}
+
 export interface EstimateArgs {
   nScenarios: number
   kClean: number
@@ -60,6 +79,7 @@ export interface EstimateArgs {
   nConfigs: number
   rates?: RateCard
   expectedRerunRate?: number
+  simulatorBackend?: 'gemini_tts' | 'gemini_live_native'
 }
 
 export function estimateRun({
@@ -71,6 +91,7 @@ export function estimateRun({
   nConfigs,
   rates = DEFAULT_RATES,
   expectedRerunRate = 0.15,
+  simulatorBackend = 'gemini_tts',
 }: EstimateArgs): CostEstimate {
   const trials = nConfigs * nScenarios * (kClean + nPerturbations * kPert)
   const expected = trials * (1.0 + expectedRerunRate)
@@ -80,7 +101,18 @@ export function estimateRun({
     (billedInput / 1e6) * rates.live_input_usd_per_1m_tokens +
     (output / 1e6) * rates.live_output_usd_per_1m_tokens
   const liveUsd = expected * livePerTrial
-  const simUsd = expected * avgMinutes * rates.sim_usd_per_minute
+  let simulatorBilledInput = 0
+  let simulatorOutput = 0
+  let simUsd: number
+  if (simulatorBackend === 'gemini_live_native') {
+    ;[simulatorBilledInput, simulatorOutput] = perSimulatorLiveTokens(avgMinutes, rates)
+    const simulatorLivePerTrial =
+      (simulatorBilledInput / 1e6) * rates.live_input_usd_per_1m_tokens +
+      (simulatorOutput / 1e6) * rates.live_output_usd_per_1m_tokens
+    simUsd = expected * simulatorLivePerTrial
+  } else {
+    simUsd = expected * avgMinutes * rates.sim_usd_per_minute
+  }
   // Judges only score gate-passing trials: planned trials, not reruns.
   const judgeUsd = trials * rates.judge_usd_per_trial
 
@@ -94,5 +126,8 @@ export function estimateRun({
     sim_usd: simUsd,
     judge_usd: judgeUsd,
     total_usd: liveUsd + simUsd + judgeUsd,
+    simulator_backend: simulatorBackend,
+    simulator_billed_input_tokens_per_trial: simulatorBilledInput,
+    simulator_output_tokens_per_trial: simulatorOutput,
   }
 }

@@ -50,7 +50,7 @@ export interface TrialManifest {
   channels: { user: ChannelManifest; agent: ChannelManifest }
   events: { filename: string; count: number }
   bus_time_ms_at_close: number
-  /** Manifest schema version. 2 = center-weighted conversation master present.
+  /** Manifest schema version. >=2 = synchronized conversation master present.
    *  Absent on pre-v2 (legacy) bundles: replay timing may be approximate. */
   format_version?: number
 }
@@ -131,7 +131,7 @@ export interface TimelineModel {
   toolMarkers: ToolMarker[]
   simBrain: SimBrainSpan[]
   transcript: TranscriptEntry[]
-  /** Manifest schema version: 2 = center-weighted master + gap-filled user.wav.
+  /** Manifest schema version: >=2 = synchronized master + gap-filled user.wav.
    *  null when the manifest is absent or pre-v2 (legacy bundle). */
   formatVersion: number | null
   /** Bus time of the first recorded user chunk (gap-filling recorders only).

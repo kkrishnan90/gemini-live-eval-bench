@@ -7,11 +7,11 @@ import type { WavSlice } from '../lib/align'
  * on the bus clock from session onset t=0. No heuristic slicing, chopping,
  * or silence skipping is applied.
  *
- * For legacy bundles (format_version !== 2), agent (and eventually user)
+ * For legacy bundles (format_version < 2 or absent), agent (and eventually user)
  * slices can be passed in; each slice becomes its own AudioBufferSourceNode
  * scheduled at the exact bus time it was played. This places each slice's
  * audible audio at the correct clock position without the whole-buffer offset
- * approximation. v2 / mixBuffer paths are entirely unchanged.
+ * approximation. v2+ / mixBuffer paths are entirely unchanged.
  *
  * End-of-playback is detected by a silent sentinel node stopped exactly at
  * `durationMs` on the audio clock.
@@ -28,8 +28,8 @@ interface TransportOptions {
   /** Per-slice scheduling for the user lane (populated by Task 5).
    *  When empty / absent the lane falls back to whole-buffer scheduling. */
   userSlices?: WavSlice[]
-  /** Bus time (ms) at which the v2 WAV t=0 sample was recorded.
-   *  For v2 bundles: model.timelineOriginMs ?? 0.  Legacy: always 0.
+  /** Bus time (ms) at which the synchronized WAV t=0 sample was recorded.
+   *  For v2+ bundles: model.timelineOriginMs ?? 0.  Legacy: always 0.
    *  Affects the mix-buffer and whole-buffer paths only; per-slice lanes
    *  encode placement via WavSlice.busStartMs / wavStartMs and are
    *  origin-free by construction (wavStartMs is built from cumulative
@@ -247,4 +247,3 @@ export class Transport {
     }
   }
 }
-

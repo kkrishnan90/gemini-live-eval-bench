@@ -78,7 +78,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="nav-brand">
           Live Eval <span className="bench">Bench</span>
         </div>
-        <div className="nav-sub">gemini-live-2.5-flash · vertex</div>
         {STEPS.map((s) => (
           <NavLink
             key={s.to}

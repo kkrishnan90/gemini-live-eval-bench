@@ -287,7 +287,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
     userTier: UserAlignmentTier | undefined
   } => {
     if (!model) return { userSlices: [], userTier: undefined }
-    if (model.formatVersion === 2) {
+    if ((model.formatVersion ?? 0) >= 2) {
       // v2: origin-shifted identity slice for painting; Transport uses mix buffer.
       // WAV t=0 corresponds to bus t=origin, so the slice starts at busStartMs=origin.
       const origin = model.timelineOriginMs ?? 0
@@ -328,7 +328,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
   // Single source of truth: the same array goes to Transport AND WaveformTimeline
   // so the audible position and the painted position are always identical.
   const agentSlicesForTransport: WavSlice[] = useMemo(() => {
-    if (!model || model.formatVersion === 2) return []
+    if (!model || (model.formatVersion ?? 0) >= 2) return []
     return clampSlicesToNextStart(buildAgentSlices(model))
   }, [model])
 
@@ -344,15 +344,15 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
         mixBuffer: buffers.mix,
         // Legacy: schedule the agent lane per event-log slice (exact bus-clock
         // placement). v2 bundles use mixBuffer instead; agentSlicesForTransport
-        // is empty for format_version===2 so the v2 path is unaffected.
+        // is empty for format_version>=2 so the modern path is unaffected.
         agentSlices: agentSlicesForTransport,
         // Legacy user lane: 4-tier clock placement (Task 5). For v2, userSlices
         // is the identity slice — ignored since mixBuffer takes priority.
-        userSlices: model.formatVersion !== 2 ? userSlices : [],
+        userSlices: (model.formatVersion ?? 0) < 2 ? userSlices : [],
         // v2: WAV t=0 corresponds to bus t=timelineOriginMs; correct source
         // offset so audio, events, markers, and painted peaks share one clock.
         // Legacy bundles always use 0 (no correction).
-        originMs: model.formatVersion === 2 ? (model.timelineOriginMs ?? 0) : 0,
+        originMs: (model.formatVersion ?? 0) >= 2 ? (model.timelineOriginMs ?? 0) : 0,
       },
     )
     return () => {
@@ -494,7 +494,7 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
                 </span>
               )}
               {trial.data?.resumed && <span className="badge">resumed session</span>}
-              {model.formatVersion !== 2 && (
+              {(model.formatVersion ?? 0) < 2 && (
                 <span className="legacy-note">
                   {(effectiveModel ?? model).userAlignment === 'origin' ||
                   (effectiveModel ?? model).userAlignment === 'concat' ||

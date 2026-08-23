@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { GenerationJobStatus } from '../api/types'
-import { LIVE_MODEL_IDS, DEFAULT_LIVE_MODEL } from '../api/types'
+import { DEFAULT_LIVE_MODEL } from '../api/types'
 import {
   buildContract,
   OnboardingWizard,
@@ -75,8 +75,20 @@ describe('validateStep — per-step wizard validation', () => {
     const errors = validateStep('configs', {
       ...base,
       configs: [
-        { config_id: 'a', system_instruction: 'x', voice: 'Kore', language: 'en-US', model: 'gemini-live-2.5-flash-native-audio' as const },
-        { config_id: 'a', system_instruction: '', voice: 'Kore', language: 'en-US', model: 'gemini-live-2.5-flash-native-audio' as const },
+        {
+          config_id: 'a',
+          system_instruction: 'x',
+          voice: 'Kore',
+          language: 'en-US',
+          model: 'gemini-live-2.5-flash-native-audio' as const,
+        },
+        {
+          config_id: 'a',
+          system_instruction: '',
+          voice: 'Kore',
+          language: 'en-US',
+          model: 'gemini-live-2.5-flash-native-audio' as const,
+        },
       ],
     })
     expect(errors.some((e) => e.includes('unique'))).toBe(true)
@@ -270,42 +282,19 @@ describe('<OnboardingWizard /> — Zomato rider sample prefill', () => {
   })
 })
 
-describe('<OnboardingWizard /> — live-model toggle (Task 9)', () => {
-  it('renders a model selector with exactly three options for each config', async () => {
+describe('<OnboardingWizard /> — fixed evaluated Live model', () => {
+  it('renders the benchmark model read-only for each config', async () => {
     const user = userEvent.setup()
     renderWizard()
     await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
-    const selector = screen.getByLabelText('Live model for config 1')
-    const options = Array.from(selector.querySelectorAll('option'))
-    expect(options).toHaveLength(3)
-    expect(options.map((o) => o.value)).toEqual(LIVE_MODEL_IDS)
-    // Default is the native-audio model
-    expect(selector).toHaveValue(DEFAULT_LIVE_MODEL)
-  })
-
-  it('selected model lands in the contract payload', async () => {
-    const user = userEvent.setup()
-    renderWizard()
-    await user.click(screen.getByRole('button', { name: /2 · System instructions/ }))
-    const selector = screen.getByLabelText('Live model for config 1')
-    await user.selectOptions(selector, 'gemini-3.5-flash-live-preview')
-    // Navigate to contract step to read the JSON
-    await user.click(screen.getByRole('button', { name: /6 · Contract/ }))
-    const contract = JSON.parse(
-      screen.getByLabelText('Input contract JSON').textContent ?? '{}',
-    ) as { agent_configs: { model?: string }[] }
-    expect(contract.agent_configs[0]?.model).toBe('gemini-3.5-flash-live-preview')
+    const model = screen.getByLabelText('Live model for config 1')
+    expect(model).toHaveValue(DEFAULT_LIVE_MODEL)
+    expect(model).toHaveAttribute('readonly')
   })
 
   it('buildContract includes model for every config', () => {
     const contract = buildContract(base)
     expect(contract.agent_configs[0]?.model).toBe(DEFAULT_LIVE_MODEL)
-
-    const preview = buildContract({
-      ...base,
-      configs: [{ ...base.configs[0]!, model: 'gemini-3.5-flash-lite-live-preview' }],
-    })
-    expect(preview.agent_configs[0]?.model).toBe('gemini-3.5-flash-lite-live-preview')
   })
 })
 
@@ -339,9 +328,7 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
 
   let lastKickoffBody: Record<string, unknown> | null = null
   // Default list handler returns empty so recovery doesn't fire in kickoff tests.
-  const server = setupServer(
-    http.get('/api/scenarios/generate', () => HttpResponse.json([])),
-  )
+  const server = setupServer(http.get('/api/scenarios/generate', () => HttpResponse.json([])))
 
   beforeAll(() => server.listen({ onUnhandledRequest: 'bypass' }))
   afterEach(() => {
@@ -406,9 +393,18 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
       inserted: 1,
       expected: 4,
       discard_reasons: [
-        { scenario_id: 'multi-0', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
-        { scenario_id: 'multi-1', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
-        { scenario_id: 'multi-2', reason: 'fewer than 2 consistency-passing single-intent scenarios' },
+        {
+          scenario_id: 'multi-0',
+          reason: 'fewer than 2 consistency-passing single-intent scenarios',
+        },
+        {
+          scenario_id: 'multi-1',
+          reason: 'fewer than 2 consistency-passing single-intent scenarios',
+        },
+        {
+          scenario_id: 'multi-2',
+          reason: 'fewer than 2 consistency-passing single-intent scenarios',
+        },
       ],
     }
     server.use(
@@ -479,9 +475,9 @@ describe('<OnboardingWizard /> — scenario-generation kickoff + polling', () =>
 
     // Button disabled and error message visible
     expect(generateBtn).toBeDisabled()
-    expect(
-      screen.getByRole('alert', { hidden: false }),
-    ).toHaveTextContent('Multi-intent scenarios are composed from at least 2 single-intent scenarios')
+    expect(screen.getByRole('alert', { hidden: false })).toHaveTextContent(
+      'Multi-intent scenarios are composed from at least 2 single-intent scenarios',
+    )
     expect(screen.getByRole('alert')).toHaveTextContent('requested single=1')
 
     // Bump single to 2 → valid config, button re-enabled, error gone
