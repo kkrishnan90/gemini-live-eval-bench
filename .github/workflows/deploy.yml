@@ -77,6 +77,12 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.9.8"
+      # The preservation branch is a sibling of main, so a fresh release
+      # checkout must fetch it explicitly for the byte-exact history tests.
+      - name: Fetch preservation branch for design-history verification
+        run: git fetch --no-tags --depth=1 origin refs/heads/wip/preserve-20260823-pre-remediation:refs/heads/wip/preserve-20260823-pre-remediation
+      - name: Sync Python workspace
+        run: uv sync --frozen --all-packages
       - name: Install web dependencies
         run: npm ci --prefix web
       - name: Verify release source and quality gates
