@@ -245,15 +245,93 @@ jobs:
               --format='value(generation)' > previous-latest-generation.txt
           fi
 
-      - name: Terraform init, plan, and apply exact digests
+      - name: Terraform init and plan exact digests
         env:
           ALLOW_UNAUTHENTICATED: ${{ vars.ALLOW_UNAUTHENTICATED || 'false' }}
         run: |
+          set -Eeuo pipefail
+          raw_plan_json="$(mktemp)"
+          chmod 600 "$raw_plan_json"
+          trap 'rm -f "$raw_plan_json"' EXIT ERR
+
           terraform -chdir=infra init -input=false
           terraform -chdir=infra plan -input=false \
             -var-file=../release.tfvars.json \
             -var="allow_unauthenticated=${ALLOW_UNAUTHENTICATED}" \
+            -var="orchestrator_min_instances=0" \
             -out=tfplan
+
+          # Raw Terraform JSON contains sensitive state values even when they
+          # are marked sensitive. It is runner-local only and is never an
+          # artifact or a source for the human-readable evidence below.
+          terraform -chdir=infra show -json tfplan > "$raw_plan_json"
+          jq '{
+            format_version,
+            terraform_version,
+            summary: {
+              create: ([.resource_changes[] | select(.change.actions == ["create"])] | length),
+              update: ([.resource_changes[] | select(.change.actions == ["update"])] | length),
+              delete: ([.resource_changes[] | select(.change.actions | index("delete"))] | length),
+              replace: ([.resource_changes[] | select(
+                (.change.actions | index("delete")) and
+                (.change.actions | index("create"))
+              )] | length)
+            },
+            resource_changes: [
+              .resource_changes[]
+              | select(.change.actions != ["no-op"])
+              | {
+                  address,
+                  module_address,
+                  mode,
+                  type,
+                  name,
+                  index,
+                  actions: .change.actions,
+                  replace_paths: (.change.replace_paths // []),
+                  image_refs: ([
+                    .change.after
+                    | ..
+                    | objects
+                    | .image?
+                    | select(type == "string" and test("@sha256:[0-9a-f]{64}$"))
+                  ] | unique)
+                }
+            ]
+          }' "$raw_plan_json" > terraform-plan-evidence.json
+
+          jq -r '
+            "Terraform plan evidence (sanitized; raw show output is forbidden)",
+            (.resource_changes[]
+              | "\(.address)\tactions=\(.actions | tojson)\treplace_paths=\(.replace_paths | tojson)\timage_refs=\(.image_refs | tojson)")
+          ' terraform-plan-evidence.json > terraform-plan.txt
+
+          delete_count="$(jq '[.resource_changes[] | select(.change.actions | index("delete"))] | length' "$raw_plan_json")"
+          if [ "$delete_count" -ne 0 ]; then
+            echo "Terraform plan refused: destroy/replacement actions detected." >&2
+            jq -r '.resource_changes[]
+              | select(.change.actions | index("delete"))
+              | "::error title=Destructive Terraform action::\(.address) actions=\(.change.actions | tojson)"' \
+              "$raw_plan_json"
+            exit 1
+          fi
+
+          rm -f "$raw_plan_json"
+          trap - EXIT ERR
+
+      - name: Upload pre-apply Terraform plan evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-${{ needs.build-push.outputs.release_id }}
+          path: |
+            terraform-plan-evidence.json
+            terraform-plan.txt
+          if-no-files-found: warn
+          retention-days: 365
+
+      - name: Apply exact digests
+        run: |
           terraform -chdir=infra apply -input=false tfplan
 
       - name: Verify authoritative Cloud Run image digests
@@ -302,6 +380,8 @@ jobs:
             release.tfvars.json
             deployment-verification.json
             release-record.json
+            terraform-plan-evidence.json
+            terraform-plan.txt
             bootstrap-warning.json
             previous-latest-generation.txt
           if-no-files-found: warn
