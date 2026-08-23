@@ -98,6 +98,7 @@ class MicStream:
         chunk_ms: int = CHUNK_MS_DEFAULT,
         prefill_ms: float = MIC_PREFILL_MS,
         min_rate: float = MIC_MIN_SYNTH_RATE,
+        on_raw: Callable[[bytes], None] | None = None,
     ) -> None:
         if not CHUNK_MS_MIN <= chunk_ms <= CHUNK_MS_MAX:
             raise ValueError(
@@ -112,6 +113,7 @@ class MicStream:
         self._silence = b"\x00" * self._chunk_bytes
         self._prefill_ms = prefill_ms
         self._min_rate = min_rate
+        self._on_raw = on_raw
         self._pending: deque[_Utterance] = deque()
         self._current: _Utterance | None = None
         self._stopped = False
@@ -227,6 +229,10 @@ class MicStream:
             if deficit > 0:
                 await self._clock.sleep_ms(deficit)
             chunk = self._next_chunk(grid_ms)
+            # Pre-chain tap (D-DRY): the worker records user_dry.wav from this
+            # — the TTS truth before the acoustic scene is mixed in.
+            if chunk and self._on_raw is not None:
+                self._on_raw(chunk)
             out = self._chain.transform(chunk) if self._chain is not None else chunk
             if out:
                 try:

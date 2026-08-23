@@ -28,9 +28,24 @@ from audiobus import (
     pcm_duration_ms,
     resample_to_16k,
 )
+from audiobus.downlink import make_downlink_renderer
 from eval_schemas import BusEvent
 
 QUANTUM_MS = CHUNK_MS_DEFAULT  # playout accounting granularity
+
+
+class CaptureStage:
+    """Chain head that remembers each pre-chain chunk (the D-DRY tap)."""
+
+    def __init__(self) -> None:
+        self.last: bytes = b""
+
+    def transform(self, chunk: bytes) -> bytes:
+        self.last = chunk
+        return chunk
+
+    def reset(self) -> None:
+        pass
 
 
 def sine_pcm(duration_ms: float, rate: int, freq: float = 440.0, amp: float = 0.3) -> bytes:
@@ -55,21 +70,26 @@ async def drive_until(clock: VirtualClock, task: asyncio.Task, step_ms: float = 
 
 async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     clock = VirtualClock()
-    rec = TrialRecorder(tmp_path / "trial", clock)
+    rec = TrialRecorder(
+        tmp_path / "trial", clock, downlink_transform=make_downlink_renderer(123)
+    )
 
     # --- user turn: 200 ms @ 48 kHz source, resampled, -6 dB chain, paced ---
     source = sine_pcm(200, 48_000)
     pcm16k = resample_to_16k(source, 48_000)
     assert abs(pcm_duration_ms(pcm16k, SAMPLE_RATE_USER) - 200) < 1
 
+    capture = CaptureStage()
+
     async def send(chunk: bytes) -> None:
+        rec.record_user_dry(capture.last)  # pre-chain uplink (D-DRY)
         rec.user.write(chunk)  # post-perturbation, exactly what the model would hear
 
     pacer = Pacer(
         clock=clock,
         sink=rec.events,
         send=send,
-        chain=PerturbationChain([GainStage(-6.0)]),
+        chain=PerturbationChain([capture, GainStage(-6.0)]),
         chunk_ms=CHUNK_MS_DEFAULT,
     )
     pace_task = asyncio.ensure_future(pacer.pace(pcm16k, turn_index=1))
@@ -87,11 +107,12 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
         await settle()
     cut = playout.flush()
     assert cut is not None
-    # record the agent channel exactly as played, then mark the flush point
+    # record the agent channel (raw + caller-heard rendering) as played, then
+    # mark the flush point on both timelines
     played_bytes = int(cut["played_ms"] / 1000 * SAMPLE_RATE_AGENT) * 2
     played_bytes -= played_bytes % 2
-    rec.agent.write(agent_pcm[:played_bytes])
-    flush_pos = rec.record_agent_flush()
+    rec.record_agent(agent_pcm[:played_bytes], start_ms=0.0)
+    rec.record_agent_flush()
     await playout.aclose()
     if not playout_task.done():
         playout_task.cancel()
@@ -149,5 +170,35 @@ async def test_mini_trial_records_replayable_timeline(tmp_path: Path) -> None:
     src = np.frombuffer(pcm16k, dtype="<i2")
     user_speech_samples = int(200 * SAMPLE_RATE_USER / 1000)
     recorded_speech = recorded[:user_speech_samples]
-    ratio = np.abs(recorded_speech.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
+    ratio = np.abs(recorded_speech.astype(np.float64)).mean() / np.abs(
+        src.astype(np.float64)
+    ).mean()
     assert 0.45 < ratio < 0.55  # -6 dB ≈ 0.501
+
+    # --- v0.9.0 artifact set: format_version 3, agent_heard + user_dry (W2) ---
+    assert manifest["format_version"] == 3
+    assert manifest["channels"]["agent_heard"]["markers"] == (
+        manifest["channels"]["agent"]["markers"]
+    )
+    with wave.open(str(tmp_path / "trial" / "agent_heard.wav")) as w:
+        assert w.getframerate() == SAMPLE_RATE_AGENT
+        heard_ms = w.getnframes() / w.getframerate() * 1000
+        heard = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    assert abs(heard_ms - agent_wav_ms) < 5
+    played_src = np.frombuffer(agent_pcm[:played_bytes], dtype="<i2")
+    heard_played = heard[: played_src.size]
+    assert not np.array_equal(heard_played, played_src)  # rendering actually applied
+    heard_ratio = np.abs(heard_played.astype(np.float64)).mean() / np.abs(
+        played_src.astype(np.float64)
+    ).mean()
+    # earpiece −6 dB (band skirt at 330 Hz included) on an in-band tone
+    assert 0.35 < heard_ratio < 0.60
+    with wave.open(str(tmp_path / "trial" / "user_dry.wav")) as w:
+        assert w.getframerate() == SAMPLE_RATE_USER
+        dry_ms = w.getnframes() / w.getframerate() * 1000
+        dry = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    assert abs(dry_ms - user_wav_ms) < 5
+    # dry channel is the PRE-chain truth: untouched source level, unlike user.wav
+    dry_speech = dry[:user_speech_samples]
+    dry_ratio = np.abs(dry_speech.astype(np.float64)).mean() / np.abs(src.astype(np.float64)).mean()
+    assert 0.97 < dry_ratio < 1.03

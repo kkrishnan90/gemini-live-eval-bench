@@ -3,9 +3,8 @@ import asyncio
 
 import numpy as np
 import pytest
-
 from audiobus.mic import MicStream
-from audiobus.perturb import NoiseStage, PerturbationChain
+from audiobus.perturb import GainStage, NoiseStage, PerturbationChain
 from audiobus.types import SAMPLE_RATE_USER, VirtualClock
 
 CHUNK_BYTES = SAMPLE_RATE_USER * 20 // 1000 * 2  # 20 ms @ 16 kHz
@@ -200,3 +199,37 @@ async def test_stream_underrun_reported_not_hidden():
     assert len(ends) == 1
     assert ends[0]["underrun_ms"] > 0.0
     assert ends[0]["sent_ms"] == pytest.approx(80.0)
+
+
+@pytest.mark.asyncio
+async def test_on_raw_receives_pre_chain_chunks():
+    """on_raw fires with the raw grid chunk BEFORE the perturbation chain runs
+    (the D-DRY tap the worker wires to record_user_dry)."""
+    clock, sink, sent, raws = VirtualClock(), CollectSink(), [], []
+
+    async def send(chunk):
+        sent.append(chunk)
+
+    mic = MicStream(
+        clock,
+        sink,
+        send,
+        chain=PerturbationChain([GainStage(-6.0)]),
+        on_raw=raws.append,
+    )
+    mic.start()
+    # 50 ms utterance of a constant nonzero sample: raw 1000 → post-chain ~501
+    pcm = (np.full(SAMPLE_RATE_USER * 50 // 1000, 1000, dtype=np.int16)).tobytes()
+    speak = asyncio.ensure_future(mic.speak(pcm, turn_index=1))
+    await drive(clock, 140.0)
+    await speak
+    await mic.aclose()
+
+    # every grid tick reports its pre-chain chunk, same cadence as sends
+    assert len(raws) == len(sent)
+    assert all(len(c) == CHUNK_BYTES for c in raws)
+    raw_samples = np.frombuffer(b"".join(raws), dtype=np.int16)
+    out_samples = np.frombuffer(b"".join(sent), dtype=np.int16)
+    # ordering proven by amplitude: raw is untouched, sent went through −6 dB
+    assert raw_samples.max() == 1000
+    assert 480 <= out_samples.max() <= 520

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from audiobus.perturb import GainStage, PerturbationChain
 from audiobus.types import ListSink, VirtualClock
-from audiobus.uplink import Pacer, chunk_pcm, resample_to_16k
+from audiobus.uplink import Pacer, StreamingResampler16k, chunk_pcm, resample_to_16k
 
 # ---------------------------------------------------------------- resampler
 
@@ -59,6 +59,27 @@ def test_resample_rejects_odd_length_and_bad_rate():
 
 def test_resample_empty_is_empty():
     assert resample_to_16k(b"", 48_000) == b""
+
+
+def test_streaming_resampler_matches_one_batch_across_arbitrary_packets():
+    rng = np.random.default_rng(20260823)
+    pcm = rng.integers(-24_000, 24_001, 24_000 * 3, dtype=np.int16).tobytes()
+    converter = StreamingResampler16k(24_000)
+    blocks: list[bytes] = []
+    # Deliberately irregular even byte counts model arbitrary SDK packet sizes.
+    offsets = [0, 958, 4_800, 5_442, 17_280, 31_998, 72_000, len(pcm)]
+    for start, end in zip(offsets, offsets[1:], strict=False):
+        blocks.append(converter.push(pcm[start:end]))
+    blocks.append(converter.flush())
+    assert b"".join(blocks) == resample_to_16k(pcm, 24_000)
+
+
+def test_streaming_resampler_short_turn_flushes_without_truncation():
+    pcm = np.arange(480, dtype=np.int16).tobytes()  # 20 ms at 24 kHz
+    converter = StreamingResampler16k(24_000)
+    assert converter.push(pcm) == b""  # shorter than the safety guard
+    assert converter.flush() == resample_to_16k(pcm, 24_000)
+    assert converter.flush() == b""
 
 
 # ------------------------------------------------------------------ chunker
