@@ -3,6 +3,9 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { useAgentConfigs, useCreateRun, useScenarios } from '../api/hooks'
 import {
+  CONDITION_EVIDENCE_CONTRACT_VERSIONS,
+  CONDITION_EVIDENCE_EQUIVALENCE_TABLE_VERSION,
+  CONDITION_EVIDENCE_MATCHER_VERSION,
   DEFAULT_SIMULATOR_CONFIG,
   SIMULATOR_LIVE_MODEL,
   VERTEX_LIVE_VOICES,
@@ -51,6 +54,8 @@ const PERTURBATIONS = [
   { id: 'combined-cafe10-mulaw', label: 'Combined · café noise + μ-law', axis: 'composed' },
 ]
 
+export const LIVE_EXPERIMENTAL_SIMULATOR_RELEASE = 'vertex-live-native-v1' as const
+
 /** Default run ids must be unique per submission, not per day: date + UTC
  * time + a short random suffix (two same-second creators still diverge). */
 export function freshRunId(): string {
@@ -70,14 +75,27 @@ export function simulatorConfigForBackend(backend: SimulatorBackend): SimulatorC
   return {
     ...DEFAULT_SIMULATOR_CONFIG,
     backend,
-    state_driver: 'harness_context',
-    simulator_release: 'vertex-live-native-v4-prefetched-transactional',
+    state_driver: 'function_tool',
+    condition_evidence_mode: 'model_claim_experimental',
+    evidence_contract_version: CONDITION_EVIDENCE_CONTRACT_VERSIONS.model_claim_experimental,
+    simulator_release: LIVE_EXPERIMENTAL_SIMULATOR_RELEASE,
     feature_flags: {
       ...DEFAULT_SIMULATOR_CONFIG.feature_flags,
       live_native_enabled: true,
-      transactional_prefetch_enabled: true,
+      transactional_prefetch_enabled: false,
     },
   }
+}
+
+/** Fail closed when a future draft-restore path supplies stale simulator state.
+ * The current designer has no persistence, but every initialization/backend
+ * switch already passes through this boundary. */
+export function normalizeSimulatorConfigForDesigner(
+  candidate: Pick<SimulatorConfig, 'backend'> | null | undefined,
+): SimulatorConfig {
+  return simulatorConfigForBackend(
+    candidate?.backend === 'gemini_live_native' ? 'gemini_live_native' : 'gemini_tts',
+  )
 }
 
 export function withInteractionMode(
@@ -115,7 +133,7 @@ export function RunDesigner() {
   const [kPert, setKPert] = useState(3)
   const [avgMinutes, setAvgMinutes] = useState(4)
   const [simulatorConfig, setSimulatorConfig] = useState<SimulatorConfig>(() =>
-    simulatorConfigForBackend('gemini_tts'),
+    normalizeSimulatorConfigForDesigner(DEFAULT_SIMULATOR_CONFIG),
   )
   const [created, setCreated] = useState<RunCreatedResponse | null>(null)
 
@@ -355,7 +373,11 @@ export function RunDesigner() {
               aria-label="Simulator backend"
               value={simulatorConfig.backend}
               onChange={(e) =>
-                setSimulatorConfig(simulatorConfigForBackend(e.target.value as SimulatorBackend))
+                setSimulatorConfig(
+                  normalizeSimulatorConfigForDesigner({
+                    backend: e.target.value as SimulatorBackend,
+                  }),
+                )
               }
             >
               <option value="gemini_tts">Gemini TTS · legacy control</option>
@@ -443,31 +465,15 @@ export function RunDesigner() {
               </select>
             </label>
           </div>
-          <label className="field">
+          <div className="field">
             <span>Scenario control</span>
-            <select
-              aria-label="Simulator state driver"
-              value={simulatorConfig.state_driver}
-              disabled={simulatorConfig.backend === 'gemini_tts'}
-              onChange={(e) =>
-                setSimulatorConfig((current) => ({
-                  ...current,
-                  state_driver: e.target.value as SimulatorConfig['state_driver'],
-                  simulator_release:
-                    e.target.value === 'harness_context'
-                      ? 'vertex-live-native-v4-prefetched-transactional'
-                      : 'vertex-live-native-v1',
-                  feature_flags: {
-                    ...current.feature_flags,
-                    transactional_prefetch_enabled: e.target.value === 'harness_context',
-                  },
-                }))
-              }
-            >
-              <option value="harness_context">Harness context · reliable</option>
-              <option value="function_tool">Function tools · comparison</option>
-            </select>
-          </label>
+            <div className="small">
+              <code>{simulatorConfig.state_driver}</code> · persistent session
+              {simulatorConfig.backend === 'gemini_live_native'
+                ? ' (fixed for the ordinary experimental lane)'
+                : ' (legacy control configuration)'}
+            </div>
+          </div>
           {simulatorConfig.backend === 'gemini_live_native' &&
             simulatorConfig.interaction_mode === 'naturalistic' && (
               <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
@@ -519,10 +525,32 @@ export function RunDesigner() {
               </div>
             </div>
           )}
+          <div className="callout" aria-label="Simulator instrument status">
+            <strong>
+              {simulatorConfig.backend === 'gemini_live_native'
+                ? 'Experimental Live-native candidate · zero release authority'
+                : 'Gemini TTS · legacy reproducibility control'}
+            </strong>
+            <div className="small">
+              Evidence <code>{simulatorConfig.condition_evidence_mode}</code> · contract{' '}
+              <code>{simulatorConfig.evidence_contract_version}</code> · matcher{' '}
+              <code>{CONDITION_EVIDENCE_MATCHER_VERSION}</code> (
+              {simulatorConfig.condition_evidence_mode === 'harness_evidence'
+                ? 'applied'
+                : 'not applied'}
+              ) · table <code>{CONDITION_EVIDENCE_EQUIVALENCE_TABLE_VERSION}</code>
+            </div>
+            <div className="small">
+              Driver <code>{simulatorConfig.state_driver}</code> · release{' '}
+              <code>{simulatorConfig.simulator_release}</code> · transactional prefetch{' '}
+              <strong>
+                {simulatorConfig.feature_flags.transactional_prefetch_enabled ? 'On' : 'Off'}
+              </strong>
+            </div>
+          </div>
           <p className="small muted" style={{ marginBottom: 0 }}>
-            Release <code>{simulatorConfig.simulator_release}</code> ·{' '}
             {simulatorConfig.backend === 'gemini_live_native'
-              ? '2 Live connections per trial. Naturalistic timing may increase variance and cost.'
+              ? '2 persistent Live connections per trial. This same-family model-claim lane is exploratory and cannot support headline comparisons.'
               : '1 Live connection per trial. Retained as the reproducibility control.'}{' '}
             Selected noise, telephony, and barge-in perturbations above are still applied to caller
             audio in both modes.
@@ -572,7 +600,9 @@ export function RunDesigner() {
           disabled={!matrixValid || naturalisticUnqualified || createRun.isPending}
           onClick={() => launch(true)}
         >
-          Launch run
+          {simulatorConfig.backend === 'gemini_live_native'
+            ? 'Launch experimental run'
+            : 'Launch control run'}
         </button>
         {!matrixValid && (
           <span className="small muted">
@@ -580,7 +610,9 @@ export function RunDesigner() {
           </span>
         )}
         {matrixValid && naturalisticUnqualified && (
-          <span className="small muted">Switch to Controlled mode to launch a qualified run.</span>
+          <span className="small muted">
+            Switch to Controlled mode to launch this experimental Live run.
+          </span>
         )}
       </div>
 

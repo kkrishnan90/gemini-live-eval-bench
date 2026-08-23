@@ -213,6 +213,22 @@ is never a valid end or scoreable user abandonment: Gate 1 reruns it, and the
 existing rerun cap eventually records `failed_infra` while preserving the
 distinct end reason for candidate invalid-rate reporting.
 
+The ordinary Run Designer is intentionally not a headline-qualification
+surface. Gemini TTS remains its default legacy control. Its Live-native option
+always creates a fresh, isolated experimental configuration: persistent
+`function_tool`, `model_claim_experimental` / `model-claim-v1`, explicit VAD in
+controlled mode, and transactional prefetch disabled. The UI cannot select
+`harness_context` or `harness_evidence`; deliberate candidate qualification
+continues through the separately reviewed scripts and API gates. Naturalistic
+Live configurations may be saved for inspection but cannot be launched from
+the designer.
+
+There is currently no persisted Run Designer draft. The designer nevertheless
+normalizes initialization and every backend switch through one pure default
+constructor so a future draft loader cannot replay a stale harness/prefetch
+payload. Any future local, session, or server draft restoration must use that
+same normalization boundary.
+
 ---
 
 ## 4. Quota governance (spec §13.2)

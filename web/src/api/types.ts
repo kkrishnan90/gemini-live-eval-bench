@@ -78,6 +78,18 @@ export type SimulatorBackend = 'gemini_tts' | 'gemini_live_native'
 export type SimulatorInteractionMode = 'controlled' | 'naturalistic'
 export type SimulatorVadMode = 'explicit' | 'automatic'
 
+// CONDITION_EVIDENCE_UI_CONTRACT_START — parsed by the Python drift-lock test.
+export const CONDITION_EVIDENCE_CONTRACT_VERSIONS = {
+  legacy_unclassified: 'legacy-v1',
+  harness_evidence: 'harness-evidence-v1',
+  model_claim_experimental: 'model-claim-v1',
+} as const
+export const CONDITION_EVIDENCE_MATCHER_VERSION = 'deterministic-speech-v1' as const
+export const CONDITION_EVIDENCE_EQUIVALENCE_TABLE_VERSION = 'hi-en-core-v1' as const
+// CONDITION_EVIDENCE_UI_CONTRACT_END
+
+export type ConditionEvidenceMode = keyof typeof CONDITION_EVIDENCE_CONTRACT_VERSIONS
+
 export const SIMULATOR_LIVE_MODEL = 'gemini-live-2.5-flash-native-audio' as const
 
 export const VERTEX_LIVE_VOICES = [
@@ -132,6 +144,8 @@ export interface SimulatorConfig {
   interaction_mode: SimulatorInteractionMode
   vad_mode: SimulatorVadMode
   state_driver: 'function_tool' | 'harness_context'
+  condition_evidence_mode: ConditionEvidenceMode
+  evidence_contract_version: string
   affective_dialog: boolean
   proactive_audio: boolean
   temperature: number | null
@@ -149,6 +163,8 @@ export const DEFAULT_SIMULATOR_CONFIG: SimulatorConfig = {
   interaction_mode: 'controlled',
   vad_mode: 'explicit',
   state_driver: 'function_tool',
+  condition_evidence_mode: 'legacy_unclassified',
+  evidence_contract_version: CONDITION_EVIDENCE_CONTRACT_VERSIONS.legacy_unclassified,
   affective_dialog: false,
   proactive_audio: false,
   temperature: null,

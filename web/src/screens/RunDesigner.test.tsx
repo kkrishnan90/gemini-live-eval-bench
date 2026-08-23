@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { VERTEX_LIVE_VOICES } from '../api/types'
 import {
   freshRunId,
+  normalizeSimulatorConfigForDesigner,
   RunDesigner,
   simulatorConfigForBackend,
   withInteractionMode,
@@ -65,10 +66,45 @@ describe('caller simulator config', () => {
     expect(VERTEX_LIVE_VOICES).toHaveLength(30)
     const live = simulatorConfigForBackend('gemini_live_native')
     expect(live.feature_flags.live_native_enabled).toBe(true)
-    expect(live.state_driver).toBe('harness_context')
-    expect(live.simulator_release).toBe('vertex-live-native-v4-prefetched-transactional')
-    expect(live.feature_flags.transactional_prefetch_enabled).toBe(true)
+    expect(live).toMatchObject({
+      interaction_mode: 'controlled',
+      vad_mode: 'explicit',
+      state_driver: 'function_tool',
+      condition_evidence_mode: 'model_claim_experimental',
+      evidence_contract_version: 'model-claim-v1',
+      simulator_release: 'vertex-live-native-v1',
+      feature_flags: {
+        live_native_enabled: true,
+        transactional_prefetch_enabled: false,
+      },
+    })
     expect(withInteractionMode(live, 'naturalistic').vad_mode).toBe('automatic')
+  })
+
+  it('normalizes stale drafts and resets both backend directions from exact defaults', () => {
+    const staleLive = {
+      ...simulatorConfigForBackend('gemini_live_native'),
+      state_driver: 'harness_context' as const,
+      condition_evidence_mode: 'harness_evidence' as const,
+      evidence_contract_version: 'harness-evidence-v1',
+      simulator_release: 'vertex-live-native-v4-prefetched-transactional',
+      feature_flags: {
+        ...simulatorConfigForBackend('gemini_live_native').feature_flags,
+        transactional_prefetch_enabled: true,
+      },
+    }
+    expect(normalizeSimulatorConfigForDesigner(staleLive)).toEqual(
+      simulatorConfigForBackend('gemini_live_native'),
+    )
+    expect(normalizeSimulatorConfigForDesigner({ ...staleLive, backend: 'gemini_tts' })).toEqual(
+      simulatorConfigForBackend('gemini_tts'),
+    )
+    expect(
+      normalizeSimulatorConfigForDesigner({
+        ...simulatorConfigForBackend('gemini_tts'),
+        backend: 'gemini_live_native',
+      }),
+    ).toEqual(simulatorConfigForBackend('gemini_live_native'))
   })
 
   it('renders controls and snapshots the selected Live-native config in create payload', async () => {
@@ -86,6 +122,15 @@ describe('caller simulator config', () => {
     expect(screen.getByLabelText('Caller voice').querySelectorAll('option')).toHaveLength(30)
 
     await user.selectOptions(screen.getByLabelText('Simulator backend'), 'gemini_live_native')
+    const instrument = screen.getByLabelText('Simulator instrument status')
+    expect(instrument).toHaveTextContent('Experimental Live-native candidate')
+    expect(instrument).toHaveTextContent('zero release authority')
+    expect(instrument).toHaveTextContent('model_claim_experimental')
+    expect(instrument).toHaveTextContent('model-claim-v1')
+    expect(instrument).toHaveTextContent('deterministic-speech-v1')
+    expect(instrument).toHaveTextContent('hi-en-core-v1')
+    expect(instrument).toHaveTextContent('transactional prefetch Off')
+    expect(screen.queryByLabelText('Simulator state driver')).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Caller voice'), 'Aoede')
     await user.clear(screen.getByLabelText('Caller language'))
     await user.type(screen.getByLabelText('Caller language'), 'hi-IN')
@@ -107,13 +152,28 @@ describe('caller simulator config', () => {
       interaction_mode: 'naturalistic',
       vad_mode: 'automatic',
       affective_dialog: true,
-      state_driver: 'harness_context',
-      simulator_release: 'vertex-live-native-v4-prefetched-transactional',
+      state_driver: 'function_tool',
+      condition_evidence_mode: 'model_claim_experimental',
+      evidence_contract_version: 'model-claim-v1',
+      simulator_release: 'vertex-live-native-v1',
       feature_flags: {
         live_native_enabled: true,
         affective_dialog_enabled: true,
-        transactional_prefetch_enabled: true,
+        transactional_prefetch_enabled: false,
       },
     })
+  })
+
+  it('does not expose headline controls or misleading qualification copy', () => {
+    render(
+      <MemoryRouter>
+        <RunDesigner />
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByText(/Harness context/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/reliable/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/qualified run/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /prefetch/i })).not.toBeInTheDocument()
   })
 })
