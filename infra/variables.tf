@@ -26,3 +26,9 @@ variable "allow_unauthenticated" {
   type        = bool
   default     = false
 }
+
+variable "simulator_live_enabled" {
+  description = "Enable the second Vertex Gemini Live session used by the native caller simulator."
+  type        = bool
+  default     = false
+}

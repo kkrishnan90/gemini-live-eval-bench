@@ -213,8 +213,26 @@ resource "google_cloud_run_v2_service" "orchestrator" {
         value = var.region
       }
       env {
-        name  = "GOVERNOR_LIVE_CAP"
+        # google-genai Vertex Live regional endpoint. Authentication is ADC
+        # from the Cloud Run service account; no AI Studio API key is used.
+        name  = "LIVE_API_LOCATION"
+        value = var.region
+      }
+      env {
+        name  = "SIMULATOR_LIVE_ENABLED"
+        value = tostring(var.simulator_live_enabled)
+      }
+      env {
+        # CPU-heavy trial concurrency remains one; Live connection occupancy
+        # is governed separately below.
+        name  = "GOVERNOR_TRIAL_CAP"
         value = "1"
+      }
+      env {
+        # A native caller trial owns the evaluated-agent and primary-caller
+        # sessions and may temporarily own one serialized prefetch session.
+        name  = "GOVERNOR_LIVE_CAP"
+        value = "3"
       }
 
       resources {
