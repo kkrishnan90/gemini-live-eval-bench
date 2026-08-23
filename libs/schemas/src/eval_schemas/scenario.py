@@ -2,12 +2,14 @@
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ._base import StrictModel
 
 IntentType = Literal["single", "multi", "adversarial"]
 ReviewStatus = Literal["pending", "approved", "rejected", "needs_edit"]
+EvidenceKind = Literal["legacy_unclassified", "speech_prompt", "tool_fulfillment"]
+ToolAttemptOutcome = Literal["any", "success", "error"]
 
 
 class EntitySpec(StrictModel):
@@ -41,6 +43,7 @@ class ToolResultPredicate(StrictModel):
     model-under-test tool exchange; they are never delegated to the caller LLM.
     """
 
+    expectation_id: str | None = None
     tool_name: str
     result_path: str | None = None
     expected_value: Any = True
@@ -50,6 +53,50 @@ class AgentTextPredicate(StrictModel):
     """One of these phrases must occur in the latest evaluated-agent turn."""
 
     any_of: list[str]
+
+
+class SpeechConceptVariant(StrictModel):
+    """One bounded, auditable wording variant for a required concept."""
+
+    variant_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class SpeechConceptGroup(StrictModel):
+    """One required concept, expressed by any one of its bounded variants."""
+
+    concept_id: str = Field(min_length=1)
+    variants: list[SpeechConceptVariant] = Field(min_length=1)
+
+
+class AgentSpeechPredicate(StrictModel):
+    """Deterministic speech-act evidence for an uninterrupted agent turn.
+
+    Required concept groups are ANDed; variants within a group are ORed. The
+    shared evidence matcher, rather than schema code, owns normalization and
+    polarity evaluation.
+    """
+
+    predicate_id: str = Field(min_length=1)
+    required_concepts: list[SpeechConceptGroup] = Field(min_length=1)
+    forbidden_cues: list[str] = Field(default_factory=list)
+    negation_cues: list[str] = Field(default_factory=list)
+    negation_window_tokens: int = Field(default=3, ge=0, le=12)
+
+
+class ToolAttemptPredicate(StrictModel):
+    """Attempt-count or outcome evidence bound to an expected tool call."""
+
+    expectation_id: str = Field(min_length=1)
+    outcome: ToolAttemptOutcome = "any"
+    min_attempts: int = Field(default=1, ge=1)
+    max_attempts: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_attempt_range(self) -> "ToolAttemptPredicate":
+        if self.max_attempts is not None and self.max_attempts < self.min_attempts:
+            raise ValueError("max_attempts must be greater than or equal to min_attempts")
+        return self
 
 
 class DecisionNode(StrictModel):
@@ -63,7 +110,10 @@ class DecisionNode(StrictModel):
     node_id: str
     condition: str
     action: str
+    evidence_kind: EvidenceKind = "legacy_unclassified"
     required_tool_results: list[ToolResultPredicate] = Field(default_factory=list)
+    required_tool_attempts: list[ToolAttemptPredicate] = Field(default_factory=list)
+    required_agent_speech: list[AgentSpeechPredicate] = Field(default_factory=list)
     required_agent_text: list[AgentTextPredicate] = Field(default_factory=list)
     children: list["DecisionNode"] = Field(default_factory=list)
 
@@ -71,6 +121,7 @@ class DecisionNode(StrictModel):
 class ExpectedToolCall(StrictModel):
     """One entry of the expected tool-call set (ground truth)."""
 
+    expectation_id: str | None = None
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     order: int | None = None  # optional position constraint

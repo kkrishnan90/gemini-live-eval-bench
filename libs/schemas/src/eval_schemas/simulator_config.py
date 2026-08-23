@@ -11,6 +11,9 @@ SIMULATOR_LIVE_MODEL = "gemini-live-2.5-flash-native-audio"
 SimulatorBackend = Literal["gemini_tts", "gemini_live_native"]
 SimulatorInteractionMode = Literal["controlled", "naturalistic"]
 SimulatorVadMode = Literal["explicit", "automatic"]
+ConditionEvidenceMode = Literal[
+    "legacy_unclassified", "harness_evidence", "model_claim_experimental"
+]
 
 # The 30 prebuilt voices documented for Gemini Live on Vertex AI. Keep this
 # closed so a run cannot silently depend on an unqualified or misspelled voice.
@@ -75,6 +78,8 @@ class SimulatorConfig(StrictModel):
     interaction_mode: SimulatorInteractionMode = "controlled"
     vad_mode: SimulatorVadMode = "explicit"
     state_driver: Literal["function_tool", "harness_context"] = "function_tool"
+    condition_evidence_mode: ConditionEvidenceMode = "legacy_unclassified"
+    evidence_contract_version: str = Field(default="legacy-v1", min_length=1)
     affective_dialog: bool = False
     proactive_audio: bool = False
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)

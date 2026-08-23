@@ -49,6 +49,8 @@ async def test_create_run_snapshots_live_native_simulator(client, stored_configs
         "interaction_mode": "naturalistic",
         "vad_mode": "automatic",
         "state_driver": "function_tool",
+        "condition_evidence_mode": "model_claim_experimental",
+        "evidence_contract_version": "model-claim-v1",
         "affective_dialog": True,
         "proactive_audio": False,
         "temperature": None,
