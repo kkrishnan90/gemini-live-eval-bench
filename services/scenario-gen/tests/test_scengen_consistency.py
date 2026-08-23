@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from conftest import make_single_scenario
 from eval_mocks.airline import AIRLINE_IGNORE_FIELDS, airline_scenarios, airline_toolset
-from eval_schemas import DecisionNode, EntitySpec
+from eval_schemas import (
+    DecisionNode,
+    EntitySpec,
+    ExpectedToolCall,
+    ToolAttemptPredicate,
+)
 from scenario_gen.consistency import check_scenario, reconcile_ground_truth
 
 
@@ -83,3 +88,88 @@ async def test_airline_scenarios_pass_all_checks_golden_control():
     for scenario in airline_scenarios():
         report = await check_scenario(scenario, toolset, ignore_fields=AIRLINE_IGNORE_FIELDS)
         assert report.passed, f"{scenario.scenario_id}: {[v.detail for v in report.violations]}"
+
+
+async def test_typed_evidence_passes_shared_validation_and_mock_replay(telco_toolset):
+    scenario = make_single_scenario("AC001")
+
+    report = await check_scenario(
+        scenario,
+        telco_toolset,
+        require_harness_evidence=True,
+    )
+
+    assert report.passed, [violation.detail for violation in report.violations]
+
+
+async def test_result_predicate_must_match_real_replayed_value(telco_toolset):
+    scenario = make_single_scenario("AC001")
+    predicate = scenario.decision_tree[1].required_tool_results[0]
+    predicate.expected_value = 1  # bool True and integer 1 must not compare equal
+
+    report = await check_scenario(
+        scenario,
+        telco_toolset,
+        require_harness_evidence=True,
+    )
+
+    assert any(
+        violation.check == "condition_evidence_invalid"
+        and "result_value_mismatch" in violation.detail
+        for violation in report.violations
+    )
+
+
+async def test_result_predicate_must_resolve_real_path(telco_toolset):
+    scenario = make_single_scenario("AC001")
+    scenario.decision_tree[1].required_tool_results[0].result_path = "success"
+
+    report = await check_scenario(
+        scenario,
+        telco_toolset,
+        require_harness_evidence=True,
+    )
+
+    assert any("result_path_not_found" in violation.detail for violation in report.violations)
+
+
+async def test_deliberate_error_attempt_must_be_optional_and_runtime_valid(telco_toolset):
+    scenario = make_single_scenario("AC001")
+    scenario.expected_tool_calls.append(
+        ExpectedToolCall(
+            expectation_id="missing-account-lookup",
+            name="lookup_account",
+            arguments={"account_id": "AC404"},
+            order=99,
+            required=False,
+        )
+    )
+    scenario.decision_tree.append(
+        DecisionNode(
+            node_id="lookup-failed",
+            condition="The lookup reports a missing account",
+            action="Correct the account identifier",
+            evidence_kind="tool_fulfillment",
+            required_tool_attempts=[
+                ToolAttemptPredicate(
+                    expectation_id="missing-account-lookup",
+                    outcome="error",
+                )
+            ],
+        )
+    )
+
+    report = await check_scenario(
+        scenario,
+        telco_toolset,
+        require_harness_evidence=True,
+    )
+    assert report.passed, [violation.detail for violation in report.violations]
+
+    scenario.expected_tool_calls[-1].arguments = {}
+    report = await check_scenario(
+        scenario,
+        telco_toolset,
+        require_harness_evidence=True,
+    )
+    assert any("schema_invalid" in violation.detail for violation in report.violations)

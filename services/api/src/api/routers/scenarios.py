@@ -5,6 +5,11 @@ from __future__ import annotations
 from eval_schemas import Scenario
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from ..evidence_gate import (
+    approval_validation_report,
+    is_typed_evidence_candidate,
+    validation_detail,
+)
 from ..models import ReviewRequest, ScenarioEnvelope
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
@@ -27,6 +32,7 @@ async def list_scenarios(request: Request, status: str | None = None) -> list[Sc
 @router.post("", response_model=ScenarioEnvelope, status_code=201)
 async def create_scenario(request: Request, scenario: Scenario) -> ScenarioEnvelope:
     api_store = request.app.state.api_store
+    scenario = _reset_review(scenario, status="pending")
     created = await api_store.upsert_scenario(scenario, create_only=True)
     if not created:
         raise HTTPException(
@@ -50,6 +56,9 @@ async def update_scenario(
     if scenario.scenario_id != scenario_id:
         raise HTTPException(status_code=422, detail="scenario_id mismatch between path and body")
     api_store = request.app.state.api_store
+    if await api_store.get_scenario(scenario_id) is None:
+        raise HTTPException(status_code=404, detail=f"scenario {scenario_id!r} not found")
+    scenario = _reset_review(scenario, status="needs_edit")
     await api_store.upsert_scenario(scenario)
     return _envelope(await api_store.get_scenario(scenario_id))
 
@@ -68,7 +77,30 @@ async def review_scenario(
 ) -> ScenarioEnvelope:
     """approve → ``approved``, discard → ``rejected`` — the
     ``scenario_gen.mark_reviewed`` semantics, persisted (see api.db_ext)."""
-    row = await request.app.state.api_store.review_scenario(
+    api_store = request.app.state.api_store
+    current = await api_store.get_scenario(scenario_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail=f"scenario {scenario_id!r} not found")
+
+    scenario = Scenario.model_validate(current["payload"])
+    if body.action == "approve" and is_typed_evidence_candidate(scenario):
+        report = approval_validation_report(scenario)
+        if not report.ok:
+            await api_store.mark_scenario_needs_edit(
+                scenario_id,
+                reviewer=body.reviewer,
+                comments=body.comments,
+            )
+            raise HTTPException(
+                status_code=422,
+                detail=validation_detail(
+                    {scenario_id: report},
+                    mode="harness_evidence",
+                    message="scenario evidence is not eligible for approval",
+                ),
+            )
+
+    row = await api_store.review_scenario(
         scenario_id,
         approved=body.action == "approve",
         reviewer=body.reviewer,
@@ -77,3 +109,15 @@ async def review_scenario(
     if row is None:
         raise HTTPException(status_code=404, detail=f"scenario {scenario_id!r} not found")
     return _envelope(row)
+
+
+def _reset_review(scenario: Scenario, *, status: str) -> Scenario:
+    """Treat client-authored content as unreviewed and invalidate stale reviews."""
+
+    updated = scenario.model_copy(deep=True)
+    updated.review.status = status
+    updated.review.reviewer = None
+    updated.review.reviewed_at = None
+    updated.review.stress_test = None
+    updated.review.comments = None
+    return updated

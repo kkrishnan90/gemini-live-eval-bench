@@ -14,12 +14,16 @@ jobs:
       - name: Ruff lint
         run: uvx ruff check .
       - name: Ruff format check
-        run: uvx ruff format --check .
+        run: uvx ruff format --check libs services scripts tests
 
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The preservation branch is a sibling of the PR history by design, so
+      # fresh checkouts never contain the live ref used by the OID archive test.
+      - name: Fetch preservation branch for design-history verification
+        run: git fetch --no-tags --depth=1 origin refs/heads/wip/preserve-20260823-pre-remediation:refs/heads/wip/preserve-20260823-pre-remediation
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"

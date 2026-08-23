@@ -6,6 +6,7 @@ import httpx
 import pytest
 from api import create_app
 from api_fixtures import sample_api_run
+from eval_evidence import evidence_instrument_identity, evidence_instrument_series_key
 
 pytestmark = pytest.mark.usefixtures("stored_scenarios")
 
@@ -117,6 +118,19 @@ async def test_republish_flag_republishes_queued_duplicate(store, stored_configs
         "agent_config_id",
         "perturbation_id",
         "trial_index",
+        "seed",
+        "condition_evidence_instrument",
+        "simulator_config",
+        "simulator_config_hash",
+    }
+    assert sample["simulator_config"] == run.simulator_config.model_dump(mode="json")
+    assert sample["simulator_config_hash"] == run.simulator_config_hash
+    assert sample["condition_evidence_instrument"] == evidence_instrument_identity(
+        run.simulator_config
+    ) | {
+        "series_key": evidence_instrument_series_key(
+            str(run.simulator_config_hash), run.simulator_config
+        )
     }
 
 

@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from eval_aggregation import ThresholdSet, estimate_run, recompute
-from eval_schemas import Run
+from eval_schemas import Run, Scenario
 from fastapi import APIRouter, HTTPException, Request
 from orchestrator import plan_trials, resolve_perturbation
 from sqlalchemy.exc import IntegrityError
 
-from ..aggregate import build_results
+from ..aggregate import SeriesIdentityError, build_results
+from ..evidence_gate import (
+    EvidenceInstrumentError,
+    snapshot_evidence_instrument,
+    validate_run_scenarios,
+    validation_detail,
+    verified_run_series_key,
+)
 from ..models import (
     CostEstimateModel,
     RecomputeRequest,
@@ -77,6 +84,23 @@ async def create_run(
             detail=f"unknown or unapproved scenario ids: {invalid_scenarios}",
         )
 
+    resolved_scenarios = [
+        Scenario.model_validate(row["payload"]) for row in scenario_rows if row is not None
+    ]
+    invalid_evidence = validate_run_scenarios(
+        resolved_scenarios,
+        run.simulator_config,
+    )
+    if invalid_evidence:
+        raise HTTPException(
+            status_code=422,
+            detail=validation_detail(
+                invalid_evidence,
+                mode=run.simulator_config.condition_evidence_mode,
+                message="run scenarios violate the selected condition-evidence contract",
+            ),
+        )
+
     inline_ids = {config.config_id for config in extra_configs}
     missing_configs = [
         config_id
@@ -95,6 +119,8 @@ async def create_run(
             ),
         )
 
+    snapshot_evidence_instrument(run)
+
     estimate = estimate_run(
         n_scenarios=len(run.scenario_set),
         k_clean=run.k_clean,
@@ -102,6 +128,7 @@ async def create_run(
         k_pert=run.k_perturbed,
         avg_minutes=avg_minutes,
         n_configs=len(run.agent_config_ids),
+        simulator_backend=run.simulator_config.backend,
     )
     run.estimates.trials = estimate.trials
     run.estimates.cost_usd = estimate.total_usd
@@ -159,17 +186,13 @@ async def _queued_messages_or_409(request: Request, run_id: str, exc: Exception)
                 f"(states: {sorted(states)}) — republish refused"
             ),
         ) from exc
-    return [
-        {
-            "trial_id": r["trial_id"],
-            "run_id": r["run_id"],
-            "scenario_id": r["scenario_id"],
-            "agent_config_id": r["agent_config_id"],
-            "perturbation_id": r["perturbation_id"],
-            "trial_index": r["trial_index"],
-        }
-        for r in rows
-    ]
+    run_row = await request.app.state.api_store.get_run(run_id)
+    if run_row is None:  # defensive: trials cannot legitimately outlive the run row
+        raise HTTPException(status_code=409, detail=f"run {run_id!r} payload vanished") from exc
+    # Re-plan from the immutable stored Run instead of reconstructing a
+    # legacy six-field message from trial rows. This preserves the simulator
+    # snapshot/hash and deterministic per-trial seed on publish retries.
+    return plan_trials(Run.model_validate(run_row["payload"]))
 
 
 @router.get("", response_model=list[RunSummary])
@@ -230,7 +253,17 @@ async def recompute_thresholds(
     trial_rows = await api_store.list_trials(run_id)
     scored = [t for t in trial_rows if t.get("scores") is not None]
     per_trial = recompute(scored, tset)
-    cells = build_results(trial_rows, tset, resamples=body.resamples, seed=body.seed)
+    try:
+        expected_series_key = verified_run_series_key(run)
+        cells = build_results(
+            trial_rows,
+            tset,
+            resamples=body.resamples,
+            seed=body.seed,
+            expected_series_key=expected_series_key,
+        )
+    except (EvidenceInstrumentError, SeriesIdentityError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     persisted = False
     if body.persist:
@@ -239,6 +272,7 @@ async def recompute_thresholds(
         persisted = True
     return RecomputeResponse(
         run_id=run_id,
+        instrument_series_key=expected_series_key,
         thresholds=dict(tset.values),
         persisted=persisted,
         per_trial=per_trial,

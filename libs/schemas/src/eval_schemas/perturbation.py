@@ -1,4 +1,4 @@
-"""Perturbation specs (axes: accent, noise, degradation, behavior, barge-in)."""
+"""Perturbation specs (accent, noise, degradation, echo, behavior, barge-in)."""
 
 from pydantic import Field
 
@@ -10,6 +10,7 @@ class NoiseSpec(StrictModel):
 
     bed: str  # e.g. "cafe", "street"
     snr_db: float
+    dynamic_events: bool = False  # C2/F2: Poisson event bursts over an >=8 min stitched base
 
 
 class DegradationSpec(StrictModel):
@@ -18,6 +19,7 @@ class DegradationSpec(StrictModel):
     mulaw_8k: bool = False
     drop_pct: float = 0.0  # stochastic chunk drops, e.g. 0.5-2.0
     jitter_ms: float = 0.0  # +/- jitter, e.g. 20-60
+    volume_fluctuation: bool = False  # G1: slow seeded gain wander within +/-3 dB
 
 
 class BargeInSpec(StrictModel):
@@ -26,6 +28,10 @@ class BargeInSpec(StrictModel):
     prob: float = 0.0  # probability of interrupting an agent turn
     min_frac: float = 0.0  # earliest interruption point (fraction of turn)
     max_frac: float = 1.0  # latest interruption point (fraction of turn)
+    # None preserves the historical stress-test behavior. Realistic presets
+    # cap interruptions so a single call does not become a sequence of
+    # permanently truncated agent turns.
+    max_per_call: int | None = Field(default=None, ge=1)
 
 
 class PerturbationSpec(StrictModel):
@@ -35,6 +41,10 @@ class PerturbationSpec(StrictModel):
     accent: str | None = None  # TTS voice/accent profile
     noise: NoiseSpec | None = None
     degradation: DegradationSpec | None = None
+    # Acoustic feedback is explicit: enabling it in clean cells can make
+    # Vertex VAD hear the model's own downlink and cancel otherwise complete
+    # responses. The feedback renderer itself remains fixed and seeded.
+    acoustic_echo: bool = False
     behavior: str | None = Field(default=None, description="persona_id override")
     barge_in: BargeInSpec | None = None
     seed: int | None = None  # seeded RNG per trial for reproducibility

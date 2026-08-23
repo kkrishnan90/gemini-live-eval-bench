@@ -305,7 +305,12 @@ async def _generate_single(
             stage_toolset,
             ignore_fields=stage_ignore,
         )
-        check = await check_scenario(scenario, stage_toolset, ignore_fields=stage_ignore)
+        check = await check_scenario(
+            scenario,
+            stage_toolset,
+            ignore_fields=stage_ignore,
+            require_harness_evidence=True,
+        )
         if check.passed:
             scenario.review.comments = STAGE_CHECKS_PASSED
             report.counts.passed_consistency += 1
@@ -336,7 +341,12 @@ async def _admit_or_discard(
             stage_toolset,
             ignore_fields=stage_ignore,
         )
-    check = await check_scenario(scenario, stage_toolset, ignore_fields=stage_ignore)
+    check = await check_scenario(
+        scenario,
+        stage_toolset,
+        ignore_fields=stage_ignore,
+        require_harness_evidence=True,
+    )
     if check.passed:
         scenario.review.comments = STAGE_CHECKS_PASSED
         report.counts.passed_consistency += 1

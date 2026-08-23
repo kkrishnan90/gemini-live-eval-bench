@@ -100,7 +100,12 @@ class AdversarialDesign(StrictModel):
 
 
 class CheckViolation(StrictModel):
-    check: Literal["entity_missing", "ground_truth_unreachable", "decision_tree_not_total"]
+    check: Literal[
+        "entity_missing",
+        "ground_truth_unreachable",
+        "decision_tree_not_total",
+        "condition_evidence_invalid",
+    ]
     detail: str
 
 

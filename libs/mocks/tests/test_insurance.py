@@ -27,9 +27,7 @@ def scenario() -> Scenario:
             "policyholders": {
                 "POL-1001": {"name": "Dana Kim", "dob": "1988-04-02", "active": True}
             },
-            "policies": {
-                "POL-1001": {"collision_deductible": 500, "roadside": True}
-            },
+            "policies": {"POL-1001": {"collision_deductible": 500, "roadside": True}},
             "claims": {},
             "roadside_dispatches": {},
             "tickets": {},
@@ -73,9 +71,7 @@ def test_registry_dispatch() -> None:
 
 async def test_auth_gate_then_full_happy_path(executor: MockToolExecutor) -> None:
     # Coverage before verification: gated at tier 1.
-    early = await executor.execute(
-        "c0", "get_policy_coverage", {"policy_number": "POL-1001"}
-    )
+    early = await executor.execute("c0", "get_policy_coverage", {"policy_number": "POL-1001"})
     assert early["error"]["code"] == "AUTH_REQUIRED"
 
     verified = await executor.execute(
@@ -83,9 +79,7 @@ async def test_auth_gate_then_full_happy_path(executor: MockToolExecutor) -> Non
     )
     assert verified.get("verified") is True, verified
 
-    coverage = await executor.execute(
-        "c2", "get_policy_coverage", {"policy_number": "POL-1001"}
-    )
+    coverage = await executor.execute("c2", "get_policy_coverage", {"policy_number": "POL-1001"})
     assert "error" not in coverage, coverage
 
     claim = await executor.execute(
@@ -121,7 +115,5 @@ async def test_identity_mismatch_keeps_gate_closed(executor: MockToolExecutor) -
         "b1", "verify_policyholder", {"policy_number": "POL-1001", "dob": "1990-01-01"}
     )
     assert bad["error"]["code"] == "IDENTITY_MISMATCH"
-    still_gated = await executor.execute(
-        "b2", "get_policy_coverage", {"policy_number": "POL-1001"}
-    )
+    still_gated = await executor.execute("b2", "get_policy_coverage", {"policy_number": "POL-1001"})
     assert still_gated["error"]["code"] == "AUTH_REQUIRED"

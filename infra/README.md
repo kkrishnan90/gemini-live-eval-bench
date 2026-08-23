@@ -56,10 +56,15 @@ smoke) lives in `docs/runbook.md`. Short form:
 
 ```sh
 terraform apply                                             # skeleton only
-# push images tagged v0.1.0 to gemini-live-eval-images ...
-terraform apply -var enable_services=true -var image_tag=v0.3.4 \
+# The canonical release workflow writes release.tfvars.json from the four
+# image digests produced by its own build. Never hand-enter mutable tags.
+terraform apply -var-file=release.tfvars.json \
   -var allow_unauthenticated=true
 ```
+
+`release.tfvars.json` contains `enable_services=true` and the exact
+`sha256:<64 hex>` digest for `api`, `orchestrator`, `scenario_gen`, and `web`.
+Terraform rejects service enablement if any digest is absent or malformed.
 
 **Manual prerequisite for the LB/IAP** (`enable_lb = true`): the project
 needs an OAuth consent screen ("brand") — Console → APIs & Services → OAuth
@@ -71,6 +76,9 @@ the `lb_ip` output.
 ## Prerequisites
 
 - Terraform >= 1.7
+- A pre-created, versioned GCS backend bucket named
+  `gemini-live-eval-tfstate-account-pocs`; `infra/backend.tf` deliberately
+  does not bootstrap the bucket that stores its own state.
 - An identity with access to `account-pocs` (Owner or at minimum Project IAM
   Admin + Service Usage Admin + the various resource admins):
 
@@ -79,6 +87,14 @@ the `lb_ip` output.
   gcloud auth application-default login
   gcloud config set project account-pocs
   ```
+
+Verify the state safety invariant before any production plan:
+
+```sh
+gcloud storage buckets describe gs://gemini-live-eval-tfstate-account-pocs \
+  --format='value(versioning.enabled)'
+# required output: True
+```
 
 ## Apply order
 

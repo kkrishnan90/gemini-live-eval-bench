@@ -10,6 +10,7 @@ dependencies = [
     "eval-aggregation",
     "eval-schemas",
     "eval-gate",
+    "eval-evidence",
     "scenario-gen",
     "python-multipart>=0.0.9",
     "google-cloud-run>=0.10",
@@ -24,6 +25,7 @@ orchestrator = { workspace = true }
 eval-aggregation = { workspace = true }
 eval-schemas = { workspace = true }
 eval-gate = { workspace = true }
+eval-evidence = { workspace = true }
 scenario-gen = { workspace = true }
 
 [build-system]

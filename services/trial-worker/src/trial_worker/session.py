@@ -293,6 +293,17 @@ class AgentLeg:
             )
         )
 
+    async def end_audio_stream(self) -> None:
+        """Flush Vertex's cached realtime input when the synthetic mic pauses.
+
+        The Live session remains open.  This is the automatic-VAD transport
+        boundary for an intermittent microphone, not an end-of-session signal.
+        Omitting it can let delayed input detection cancel a response after
+        playout has already begun.
+        """
+        await self._send(lambda: self._session.send_realtime_input(audio_stream_end=True))
+        self._audit.emit("input_audio_stream_end", turn=self._turn)
+
     async def send_text_client_content(
         self, text: str, *, role: str = "user", turn_complete: bool = True
     ) -> None:
@@ -352,7 +363,8 @@ class AgentLeg:
                         },
                     )
                     return
-            msg = f"reconnect failed after {self._max_reconnect_attempts} attempts (reason: {reason})"
+            attempts = self._max_reconnect_attempts
+            msg = f"reconnect failed after {attempts} attempts (reason: {reason})"
             raise AgentLegError(msg) from last_error
 
     def _connect_config(self) -> types.LiveConnectConfig:

@@ -2,8 +2,9 @@
 
 Stage 1 (free, deterministic): :func:`eval_gate.valid_end.check_valid_end`.
 Stage 2 (LLM): Behavioral Fidelity judge over the §7.5 conversation trace.
-Stage 3 (LALM): User Speech Fidelity judge per user turn, on the user-channel
-WAV sliced by the bus ``user_speech_start``/``user_speech_end`` timestamps.
+Stage 3 (LALM): User Speech Fidelity judge per user turn, on the simulator's
+pre-perturbation ``user_dry.wav`` when present (legacy fallback: ``user.wav``),
+sliced by the bus ``user_speech_start``/``user_speech_end`` timestamps.
 
 Any failure ⇒ ``GateReport(verdict="rerun", stage, detail)`` and later stages
 never run (no judge tokens are spent on invalid samples). All-pass ⇒
@@ -157,6 +158,7 @@ class GateReport:
     valid_end: dict[str, str] | None = None
     behavioral_fidelity: dict[str, Any] | None = None
     speech_fidelity: dict[str, Any] | None = None
+    instrument_series_key: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -167,6 +169,7 @@ class GateReport:
             "valid_end": self.valid_end,
             "behavioral_fidelity": self.behavioral_fidelity,
             "speech_fidelity": self.speech_fidelity,
+            "instrument_series_key": self.instrument_series_key,
         }
 
 
@@ -211,6 +214,15 @@ async def run_gate(
     """
     artifacts_dir = Path(artifacts_dir)
     trial_result = json.loads((artifacts_dir / "trial_result.json").read_text(encoding="utf-8"))
+    raw_usage = trial_result.get("usage")
+    evidence_usage = raw_usage.get("condition_evidence", {}) if isinstance(raw_usage, dict) else {}
+    instrument_series_key = (
+        evidence_usage.get("instrument_series_key") if isinstance(evidence_usage, dict) else None
+    )
+
+    def report(**kwargs: Any) -> GateReport:
+        return GateReport(instrument_series_key=instrument_series_key, **kwargs)
+
     bus_events = load_bus_events(artifacts_dir / "bus_events.jsonl")
     audit_events = load_audit_events(artifacts_dir / "audit_log.jsonl")
 
@@ -222,12 +234,12 @@ async def run_gate(
     if outcome.verdict == "rerun":
         return _persist(
             artifacts_dir,
-            GateReport(verdict="rerun", stage=1, detail=outcome.reason, valid_end=valid_end_dict),
+            report(verdict="rerun", stage=1, detail=outcome.reason, valid_end=valid_end_dict),
         )
     if outcome.verdict == "proceed_as_agent_failure":
         return _persist(
             artifacts_dir,
-            GateReport(
+            report(
                 verdict="score",
                 stage=1,
                 detail=outcome.reason,
@@ -236,8 +248,12 @@ async def run_gate(
             ),
         )
 
-    # Stage 2 — Behavioral Fidelity (LLM judge on the derived trace).
-    trace = build_trace(bus_events, audit_events)
+    # Stage 2 — Behavioral Fidelity judges whether the simulator followed its
+    # authored decision tree. Use its pre-perturbation bus text for caller
+    # turns, not the benchmarked agent's input transcription. The latter is
+    # deliberately degraded by noise/codec perturbations and remains the
+    # correct source for downstream agent scoring.
+    trace = build_trace(bus_events, audit_events, user_text_source="authored")
     bf = await bf_judge.judge(
         goal=scenario.user_goal,
         decision_tree=_render_decision_tree(scenario),
@@ -253,7 +269,7 @@ async def run_gate(
         flagged = ", ".join(sorted(t for t, v in bf.flags.items() if v)) or "overall_valid=false"
         return _persist(
             artifacts_dir,
-            GateReport(
+            report(
                 verdict="rerun",
                 stage=2,
                 detail=f"behavioral fidelity corruption: {flagged}",
@@ -262,8 +278,12 @@ async def run_gate(
             ),
         )
 
-    # Stage 3 — User Speech Fidelity (LALM judge on per-turn WAV slices).
-    wav = user_wav_reader(artifacts_dir / "user.wav")
+    # Stage 3 — User Speech Fidelity validates the simulator's rendition, not
+    # the deliberately degraded channel presented to the agent under test.
+    # Format-v3 artifacts carry both. Legacy trials have only user.wav.
+    dry_path = artifacts_dir / "user_dry.wav"
+    speech_path = dry_path if dry_path.exists() else artifacts_dir / "user.wav"
+    wav = user_wav_reader(speech_path)
     timeline_origin_ms = 0.0
     manifest_path = artifacts_dir / "manifest.json"
     if manifest_path.exists():
@@ -276,6 +296,7 @@ async def run_gate(
         [(text, [(audio, "audio/wav")]) for _, text, audio, _ in sliced]
     )
     usf_dict = {
+        "audio_source": speech_path.name,
         "min_rating": batch.min_rating,
         "per_turn": [
             {"turn": turn_no, "rating": rating.rating, "entity_issues": rating.entity_issues}
@@ -286,7 +307,7 @@ async def run_gate(
         bad = [t["turn"] for t in usf_dict["per_turn"] if t["rating"] <= 1]
         return _persist(
             artifacts_dir,
-            GateReport(
+            report(
                 verdict="rerun",
                 stage=3,
                 detail=f"user speech fidelity rating 1 on turn(s) {bad}",
@@ -298,7 +319,7 @@ async def run_gate(
 
     return _persist(
         artifacts_dir,
-        GateReport(
+        report(
             verdict="score",
             stage=None,
             detail="all gates passed",

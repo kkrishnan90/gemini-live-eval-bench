@@ -21,7 +21,9 @@ resource "google_storage_bucket" "artifacts" {
   }
 
   versioning {
-    enabled = false
+    # Evidence bundles retain generations so overwrites stay detectable until
+    # the artifact lifecycle expires them. Release records live separately.
+    enabled = true
   }
 
   lifecycle_rule {
@@ -41,6 +43,24 @@ resource "google_storage_bucket" "artifacts" {
     action {
       type = "Delete"
     }
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+# Release provenance is not trial debris. Keep it in a separate, versioned
+# bucket with no age-based deletion rule so rollback links cannot rot when the
+# 180-day artifact-retention policy runs.
+resource "google_storage_bucket" "release_records" {
+  name     = "${var.prefix}-releases-${var.project_id}"
+  project  = var.project_id
+  location = var.region
+
+  uniform_bucket_level_access = true
+  force_destroy               = false
+
+  versioning {
+    enabled = true
   }
 
   depends_on = [google_project_service.services]

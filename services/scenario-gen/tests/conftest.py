@@ -136,7 +136,50 @@ def single_payload(
                 "node_id": "confirm-upgrade",
                 "condition": "Agent asks to confirm the premium upgrade",
                 "action": "Confirm the upgrade",
-            }
+                "evidence_kind": "speech_prompt",
+                "required_agent_speech": [
+                    {
+                        "predicate_id": "ask-confirm-premium-v1",
+                        "required_concepts": [
+                            {
+                                "concept_id": "confirm",
+                                "variants": [
+                                    {"variant_id": "en-confirm", "text": "confirm"},
+                                    {"variant_id": "hi-confirm", "text": "पुष्टि"},
+                                ],
+                            },
+                            {
+                                "concept_id": "premium",
+                                "variants": [
+                                    {"variant_id": "en-premium", "text": "premium"},
+                                    {"variant_id": "hi-premium", "text": "प्रीमियम"},
+                                ],
+                            },
+                        ],
+                        "forbidden_cues": ["unable"],
+                        "negation_cues": ["not", "नहीं"],
+                        "negation_window_tokens": 3,
+                    }
+                ],
+                "required_tool_results": [],
+                "required_tool_attempts": [],
+            },
+            {
+                "node_id": "upgrade-complete",
+                "condition": "The premium upgrade succeeds",
+                "action": "Acknowledge completion",
+                "evidence_kind": "tool_fulfillment",
+                "required_agent_speech": [],
+                "required_tool_results": [
+                    {
+                        "expectation_id": "update-plan-1",
+                        "tool_name": "update_plan",
+                        "result_path": "updated",
+                        "expected_value_json": "true",
+                    }
+                ],
+                "required_tool_attempts": [],
+            },
         ],
         "entities": [
             {
@@ -149,6 +192,7 @@ def single_payload(
         "ground_truth_db_json": json.dumps(ground_truth),
         "expected_tool_calls": [
             {
+                "expectation_id": "update-plan-1",
                 "name": "update_plan",
                 "args_json": json.dumps({"account_id": account_id, "plan": "premium"}),
                 "order": 0,

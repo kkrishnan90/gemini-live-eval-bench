@@ -184,8 +184,7 @@ def insurance_toolset() -> list[MockTool]:
         MockTool(
             name="file_insurance_claim",
             description=(
-                "File a new insurance claim for a verified policyholder; returns "
-                "the new claim id."
+                "File a new insurance claim for a verified policyholder; returns the new claim id."
             ),
             parameters_schema={
                 "type": "object",
@@ -206,9 +205,7 @@ def insurance_toolset() -> list[MockTool]:
             description="Look up an existing claim by claim id.",
             parameters_schema={
                 "type": "object",
-                "properties": {
-                    "claim_id": {"type": "string", "description": "e.g. CLM-000001"}
-                },
+                "properties": {"claim_id": {"type": "string", "description": "e.g. CLM-000001"}},
                 "required": ["claim_id"],
             },
             fn=_get_claim_status,

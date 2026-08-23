@@ -29,11 +29,11 @@ const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
 
 /** Suffix label for the user lane — version-aware, extensible by Task 5.
- *  Returns immediately for formatVersion===2; falls through to userAlignment
- *  when formatVersion is not 2 (legacy bundles where Task 5 may have
+ *  Returns immediately for formatVersion>=2; falls through to userAlignment
+ *  for pre-v2 bundles (legacy bundles where Task 5 may have
  *  re-anchored the user-WAV from the event log). */
 function userLaneSuffix(model: TimelineModel): string {
-  if (model.formatVersion === 2) return 'aligned to bus time'
+  if ((model.formatVersion ?? 0) >= 2) return 'aligned to bus time'
   if (
     model.userAlignment === 'origin' ||
     model.userAlignment === 'concat' ||
@@ -46,7 +46,7 @@ function userLaneSuffix(model: TimelineModel): string {
 /** Full text label for the agent lane — version-aware. */
 function agentLaneLabel(model: TimelineModel): string {
   const suffix =
-    model.formatVersion === 2
+    (model.formatVersion ?? 0) >= 2
       ? 'as-played (hatched = generated but never heard)'
       : 're-scheduled from event log (hatched = generated but never heard)'
   return `▼ agent · 24 kHz · ${suffix}`
@@ -237,7 +237,9 @@ export function WaveformTimeline({
         if (peaks) drawLane(g, peaks, xOf(slice.busStartMs), agentMid, colors.agent)
       })
     } else if (agentPeaks) {
-      const agentOriginX = xOf(model.formatVersion === 2 ? (model.timelineOriginMs ?? 0) : 0)
+      const agentOriginX = xOf(
+        (model.formatVersion ?? 0) >= 2 ? (model.timelineOriginMs ?? 0) : 0,
+      )
       drawLane(g, agentPeaks, agentOriginX, agentMid, colors.agent)
     } else {
       g.fillStyle = colors.agent

@@ -40,6 +40,22 @@ describe('estimateRun — client mirror of §15 costmodel.estimate_run', () => {
     expect(e.total_usd).toBeCloseTo(12.474, 6)
   })
 
+  it('prices the Live-native caller as a second independently metered Live leg', () => {
+    const e = estimateRun({
+      nScenarios: 3,
+      kClean: 2,
+      nPerturbations: 1,
+      kPert: 1,
+      avgMinutes: 5,
+      nConfigs: 1,
+      simulatorBackend: 'gemini_live_native',
+    })
+    expect(e.simulator_backend).toBe('gemini_live_native')
+    expect(e.simulator_billed_input_tokens_per_trial).toBeCloseTo(79_375, 6)
+    expect(e.simulator_output_tokens_per_trial).toBeCloseTo(3_750, 6)
+    expect(e.sim_usd).toBeCloseTo(10.35 * ((79_375 / 1e6) * 3 + (3_750 / 1e6) * 12), 6)
+  })
+
   it('per-trial token model: triangular context growth + per-turn system re-billing', () => {
     const [billedInput, output] = perTrialTokens(4, DEFAULT_RATES)
     // fresh = 25 * 60 * 4 = 6000; n_turns = 16; triangular = 8.5

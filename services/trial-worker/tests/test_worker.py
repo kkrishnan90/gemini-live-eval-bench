@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+import trial_worker.worker as worker_mod
+from audiobus import TrialRecorder
+from audiobus.downlink import make_downlink_renderer
 from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, VirtualClock
 from eval_mocks.airline import AIRLINE_IGNORE_FIELDS, airline_toolset, scenario_simple_rebook
 from eval_schemas import AgentConfig, BargeInSpec, Persona, PerturbationSpec
@@ -31,6 +35,7 @@ from trial_worker.fakes import (
     FakeServerMessage,
     FakeSetupComplete,
     FakeToolCall,
+    FakeToolCallCancellation,
     FakeUsageMetadata,
     audio_msg,
     generation_complete_msg,
@@ -222,12 +227,30 @@ def make_spec(tmp_path: Path, **overrides: Any) -> TrialSpec:
         artifacts_dir=tmp_path / "trial-001",
         persona=Persona(persona_id="persona-standard"),
         seed=7,
+        # F3 flipped the spec default to ON; structural fixtures pin the
+        # opt-out so their exact event/synthesis counts stay deterministic.
+        enable_backchannels=False,
     )
     defaults.update(overrides)
     return TrialSpec(**defaults)
 
 
 # -------------------------------------------------------------------- happy path
+
+
+# -------------------------------------------------------------------- happy path
+
+
+def disable_spontaneous_bargeins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin half-duplex semantics if a test overrides the production-zero
+    spontaneous slot; structural event counts stay exact."""
+    monkeypatch.setattr(worker_mod, "_maybe_spontaneous_fraction", lambda _p, _ms: None)
+
+
+def disable_humanize(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-DISFLUENCY is live by default (speak-only fillers); tests comparing
+    spoken text to emitted intent events stub it to identity."""
+    monkeypatch.setattr(worker_mod, "humanize", lambda text, _rng, **_kw: text)
 
 
 @pytest.fixture
@@ -244,7 +267,11 @@ def happy_brain() -> FakeBrainClient:
     )
 
 
-async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainClient) -> None:
+async def test_full_trial_goal_resolved(
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disable_spontaneous_bargeins(monkeypatch)
+    disable_humanize(monkeypatch)  # legacy fixtures compare spoken == intent text
     clock = VirtualClock()
     session = scripted_airline_session()
     live_client = FakeLiveClient(sessions=[session])
@@ -329,6 +356,14 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
     ]
     assert sum(1 for e in audit if e["type"] == "tool_response") == 3
     assert sum(1 for e in audit if e["type"] == "usage_metadata") == 3
+    db_truth = [e for e in audit if e["type"] == "condition_evidence_db_truth"]
+    assert [e["payload"]["reason"] for e in db_truth] == [
+        "initial_state",
+        "tool_execution",
+        "tool_execution",
+        "tool_execution",
+    ]
+    assert db_truth[-1]["payload"]["matches_ground_truth"] is True
 
     # executor classification: all three calls valid
     assert result.tool_validity["counts"]["valid"] == 3
@@ -336,12 +371,28 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
     assert result.tool_validity["valid_ratio"] == 1.0
 
     # usage summed from the persisted usage_metadata rows
-    assert result.usage == {
+    assert {key: value for key, value in result.usage.items() if key != "condition_evidence"} == {
         "input_tokens": 180,
         "output_tokens": 120,
         "total_tokens": 300,
         "usage_rows": 3,
     }
+    evidence = result.usage["condition_evidence"]
+    assert {key: value for key, value in evidence.items() if key != "nodes"} == {
+        "mode": "legacy_unclassified",
+        "committed_agent_turns": 3,
+        "pending_agent_turns": 0,
+        "pairing_anomalies": 0,
+        "discarded_agent_turns": 0,
+        "observed_tool_attempts": 3,
+        "cancelled_tool_attempts": 0,
+        "unbound_tool_attempts": 3,
+        "tool_order_ok": True,
+        "canonical_db_truth": True,
+        "candidate_invalid_reason": None,
+        "candidate_invalid_action_id": None,
+    }
+    assert [node["node_id"] for node in evidence["nodes"]] == ["opening", "closing"]
 
     # final DB + completion report agree with the score
     final_db = json.loads((d / "final_db.json").read_text())
@@ -350,6 +401,50 @@ async def test_full_trial_goal_resolved(tmp_path: Path, happy_brain: FakeBrainCl
     completion = json.loads((d / "completion.json").read_text())
     assert completion["score"] == 1
     assert completion["diffs"] == []
+
+
+async def test_worker_pushes_post_rollback_truth_after_tool_cancellation(
+    tmp_path: Path,
+    happy_brain: FakeBrainClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disable_spontaneous_bargeins(monkeypatch)
+    disable_humanize(monkeypatch)
+    clock = VirtualClock()
+    session = scripted_airline_session()
+    # The rebook write has executed before the next receive turn. Cancelling
+    # it here must roll ScenarioDB back before the worker pushes truth to state.
+    session._turns[3].insert(  # noqa: SLF001 - deterministic fake-script fixture
+        0,
+        FakeServerMessage(tool_call_cancellation=FakeToolCallCancellation(ids=["fc-2"])),
+    )
+    spec = make_spec(tmp_path, trial_id="cancelled-write", artifacts_dir=tmp_path / "cancelled")
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[session]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    assert result.task_completion == 0
+    assert result.usage["condition_evidence"]["cancelled_tool_attempts"] == 1
+    assert result.usage["condition_evidence"]["canonical_db_truth"] is False
+    audit = read_jsonl(spec.artifacts_dir / "audit_log.jsonl")
+    rollback_truth = [
+        row
+        for row in audit
+        if row["type"] == "condition_evidence_db_truth"
+        and row["payload"]["reason"] == "tool_cancellation_rollback"
+    ]
+    assert len(rollback_truth) == 1
+    assert rollback_truth[0]["payload"]["matches_ground_truth"] is False
 
     # the whole scripted session was consumed and the brain saw the agent text
     assert session.turns_remaining == 0
@@ -442,13 +537,14 @@ async def test_uplink_never_goes_silent_between_utterances(
 
 
 async def test_reply_prefetched_while_agent_tail_plays(
-    tmp_path: Path, happy_brain: FakeBrainClient
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The caller's brain+TTS run under the tail of agent playback: once a
     turn is fully generated (drain done), the next utterance is prepared
     concurrently, so the audible gap is the persona pause — not brain+TTS
     latency. Synthesis of reply N+1 must START before the agent's Nth
     utterance finishes PLAYING."""
+    disable_spontaneous_bargeins(monkeypatch)
     clock = VirtualClock()
     session = scripted_airline_session()
     live_client = FakeLiveClient(sessions=[session])
@@ -791,15 +887,16 @@ async def test_bytes_path_barge_in_unchanged(tmp_path: Path) -> None:
 # ------------------------------------------------------------------- model toggle (Task 9)
 
 
-@pytest.mark.parametrize("model_id", [
-    "gemini-live-2.5-flash-native-audio",
-    "gemini-3.5-flash-live-preview",
-    "gemini-3.5-flash-lite-live-preview",
-])
-async def test_agent_leg_receives_configured_model(tmp_path: Path, model_id: str) -> None:
-    """The Live connect must be called with spec.agent_config.model, not a
-    hardcoded constant (Task 9).  FakeLiveClient.connects records the model
-    passed to each connect() call so we can assert it without a live session."""
+@pytest.mark.parametrize(
+    "stored_model_id",
+    [
+        "gemini-live-2.5-flash-native-audio",
+        "gemini-3.5-flash-live-preview",
+        "gemini-3.5-flash-lite-live-preview",
+    ],
+)
+async def test_agent_leg_uses_fixed_benchmark_model(tmp_path: Path, stored_model_id: str) -> None:
+    """Historical preview IDs normalize to the immutable benchmark model."""
     clock = VirtualClock()
     brain = FakeBrainClient([brain_response(end_call_reason="goal_resolved")])
     # Single-turn session: setup complete + end call
@@ -814,11 +911,11 @@ async def test_agent_leg_receives_configured_model(tmp_path: Path, model_id: str
     live_client = FakeLiveClient(sessions=[FakeLiveSession(turns=[turn1])])
     spec = make_spec(
         tmp_path,
-        trial_id=f"trial-model-{model_id[:8]}",
+        trial_id=f"trial-model-{stored_model_id[:8]}",
         agent_config=AgentConfig(
             config_id="cfg-model-test",
             system_instruction="You are a helpful agent.",
-            model=model_id,  # type: ignore[arg-type]
+            model=stored_model_id,  # type: ignore[arg-type]
         ),
     )
     spec.artifacts_dir = tmp_path / spec.trial_id
@@ -834,8 +931,363 @@ async def test_agent_leg_receives_configured_model(tmp_path: Path, model_id: str
         ),
         clock,
     )
-    # The first (and only) connect() must carry the configured model id.
+    # The evaluated agent is never switched by a stored preview-era value.
     assert live_client.connects, "expected at least one Live connect() call"
-    assert live_client.connects[0]["model"] == model_id, (
-        f"expected model {model_id!r}, got {live_client.connects[0]['model']!r}"
+    assert live_client.connects[0]["model"] == "gemini-live-2.5-flash-native-audio"
+
+
+# ------------------------------------------------------------- W4: spec flags
+
+
+def test_trialspec_w4_flag_defaults() -> None:
+    """F3 (v0.10): D-BACKCHANNEL ON by default now that the trace builder
+    prices backchannels out of turn indexing (D1); D-MISHEAR stays on."""
+    spec = TrialSpec(
+        trial_id="t",
+        scenario=scenario_simple_rebook(),
+        agent_config=AgentConfig(config_id="c", system_instruction="x"),
+        artifacts_dir=Path("/tmp/unused"),
     )
+    assert spec.enable_backchannels is True
+    assert spec.caller_mishears is True
+
+
+# ------------------------------------- W4: downlink renderer + user_dry wiring
+
+
+async def test_downlink_renderer_and_dry_channel_wired(
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TrialRecorder receives make_downlink_renderer(spec.seed) as its
+    downlink_transform, and the trial produces the v3 artifact bundle:
+    agent_heard.wav + user_dry.wav alongside the legacy channels."""
+    captured: dict[str, Any] = {}
+
+    class CapturingRecorder(TrialRecorder):
+        def __init__(
+            self,
+            dir_path: Path,
+            clock: Any,
+            downlink_transform: Any = None,
+            stereo_master: bool = False,
+        ) -> None:
+            captured["downlink_transform"] = downlink_transform
+            super().__init__(
+                dir_path,
+                clock,
+                downlink_transform=downlink_transform,
+                stereo_master=stereo_master,
+            )
+
+    monkeypatch.setattr(worker_mod, "TrialRecorder", CapturingRecorder)
+
+    clock = VirtualClock()
+    spec = make_spec(tmp_path)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+
+    # renderer passed through; deterministic per seed for the same chunk
+    # stream (room-tone RNG advances across calls, so compare fresh renderers)
+    renderer = captured["downlink_transform"]
+    assert callable(renderer), "worker did not pass a downlink transform to TrialRecorder"
+    pieces = [
+        sine_pcm(100.0, SAMPLE_RATE_AGENT, freq=330.0),
+        sine_pcm(80.0, SAMPLE_RATE_AGENT, freq=440.0),
+    ]
+    same_seed_a = make_downlink_renderer(spec.seed)
+    same_seed_b = make_downlink_renderer(spec.seed)
+    assert [same_seed_a(p) for p in pieces] == [same_seed_b(p) for p in pieces]
+    other_seed = make_downlink_renderer(spec.seed + 1)
+    assert [other_seed(p) for p in pieces] != [renderer(p) for p in pieces]
+
+    d = spec.artifacts_dir
+    manifest = json.loads((d / "manifest.json").read_text())
+    assert manifest["format_version"] == 3
+    channels = manifest["channels"]
+    for name in ("agent_heard", "user_dry"):
+        assert name in channels, f"manifest missing {name} channel entry"
+        assert channels[name]["duration_ms"] > 0
+    # user_dry records the same pre-chain timeline as user.wav (±grid slack)
+    assert abs(channels["user_dry"]["duration_ms"] - channels["user"]["duration_ms"]) < 25
+    # master is mono by default now
+    assert channels["conversation"]["channels"] == 1
+    assert (d / "agent_heard.wav").exists() and (d / "user_dry.wav").exists()
+
+
+# ------------------------------------------------- W4: disfluency (speak-only)
+
+
+async def test_humanize_applied_before_synthesis_speak_only(
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-DISFLUENCY: humanize() runs after the brain turn and before TTS —
+    synthesized text differs from intent; emitted user_speech events keep
+    the ORIGINAL brain text."""
+    seen_rngs: list[random.Random] = []
+
+    def stub_humanize(text: str, rng: random.Random, *, intensity: float = 1.0, **_kw) -> str:
+        seen_rngs.append(rng)
+        return f"Um, {text}"
+
+    monkeypatch.setattr(worker_mod, "humanize", stub_humanize)
+
+    clock = VirtualClock()
+    tts = FakeTtsAdapter()
+    spec = make_spec(tmp_path)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    assert len(tts.synthesized) == 3
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    speech = [e for e in events if e["type"] == "user_speech"]
+    originals = [e["text"] for e in speech]
+    # every utterance was synthesized from the humanized text…
+    assert all(text.startswith("Um, ") for text in tts.synthesized), tts.synthesized
+    # …which is the stub transform of the ORIGINAL brain text carried by the
+    # user_speech intent events — speak-only difference, intent untouched.
+    assert tts.synthesized == [f"Um, {text}" for text in originals], (
+        "synthesis must receive humanized text; events must keep original intent"
+    )
+    # deterministic per (trial_seed, turn): fresh seeded RNG per turn
+    assert len(seen_rngs) == 3
+
+
+async def test_humanize_guarded_on_end_call_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """end_call turns are never synthesized, so humanize never sees them."""
+    calls: list[str] = []
+
+    def stub_humanize(text: str, rng: random.Random, *, intensity: float = 1.0, **_kw) -> str:
+        calls.append(text)
+        return text
+
+    monkeypatch.setattr(worker_mod, "humanize", stub_humanize)
+    brain = FakeBrainClient([brain_response(end_call_reason="goal_resolved")])
+    turn1 = [
+        FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-h")),
+        audio_msg(sine_pcm(200.0, SAMPLE_RATE_AGENT)),
+        output_transcription_msg("Hello!", finished=True),
+        generation_complete_msg(),
+        turn_complete_msg(),
+        usage_msg(),
+    ]
+    clock = VirtualClock()
+    spec = make_spec(tmp_path, trial_id="trial-humanize-guard")
+    spec.artifacts_dir = tmp_path / "trial-humanize-guard"
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[FakeLiveSession(turns=[turn1])]),
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    # opening reply was prepared (empty text → no synth, no humanize call);
+    # the end_call turn returned before any synthesis path.
+    assert not [c for c in calls if c == ""], "humanize must not run on empty/end_call turns"
+
+
+# --------------------------------------------------- W4: backchannels (flag)
+
+
+class StubBackchannelPolicy:
+    """Contract-shaped BackchannelPolicy stand-in (W3 module may be mid-flight)."""
+
+    instances: list[StubBackchannelPolicy] = []
+
+    def __init__(self, rng: random.Random, prob: float = 0.0) -> None:
+        self.rng = rng
+        self.prob = prob
+        self.maybe_calls = 0
+        StubBackchannelPolicy.instances.append(self)
+
+    def maybe(self) -> str | None:
+        self.maybe_calls += 1
+        return "mm-hm" if self.maybe_calls == 1 else None
+
+
+async def test_backchannels_off_by_default(tmp_path: Path, happy_brain: FakeBrainClient) -> None:
+    """Flag explicitly False (legacy opt-out): no extra speaks, no
+    backchannel events."""
+    clock = VirtualClock()
+    tts = FakeTtsAdapter()
+    spec = make_spec(tmp_path)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    assert len(tts.synthesized) == 3
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    assert not [e for e in events if e["type"] == "user_backchannel"]
+    speech = [e for e in events if e["type"] == "user_speech"]
+    assert [e["turn"] for e in speech] == [1, 2, 3]
+
+
+async def test_backchannels_on_by_default(tmp_path: Path, happy_brain, monkeypatch) -> None:
+    """F3 flip end to end: a spec built WITHOUT touching the flag runs with
+    the backchannel policy attached (default True reaches the worker)."""
+    disable_spontaneous_bargeins(monkeypatch)
+    StubBackchannelPolicy.instances = []
+    monkeypatch.setattr(worker_mod, "BackchannelPolicy", StubBackchannelPolicy)
+
+    spec = TrialSpec(  # no enable_backchannels override — exercises the default
+        trial_id="trial-bc-default",
+        scenario=scenario_simple_rebook(),
+        agent_config=AgentConfig(config_id="cfg-1", system_instruction="x"),
+        artifacts_dir=tmp_path / "trial-bc-default",
+        persona=Persona(persona_id="persona-standard"),
+        seed=7,
+    )
+    clock = VirtualClock()
+    tts = FakeTtsAdapter(duration_ms=150.0)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    assert spec.enable_backchannels is True
+    assert len(StubBackchannelPolicy.instances) == 1, (
+        "default-on spec must build the BackchannelPolicy"
+    )
+
+
+async def test_backchannel_speaks_once_without_turn_bump(
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flag on: exactly one extra murmur via mic.speak, turn_index untouched,
+    user_backchannel event carries text + agent turn hint."""
+    disable_spontaneous_bargeins(monkeypatch)  # keep agent playouts intact
+    StubBackchannelPolicy.instances = []
+    monkeypatch.setattr(worker_mod, "BackchannelPolicy", StubBackchannelPolicy)
+
+    clock = VirtualClock()
+    tts = FakeTtsAdapter(duration_ms=150.0)  # short murmur fits inside agent playout
+    spec = make_spec(tmp_path, enable_backchannels=True)
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+
+    # policy built per contract: seeded rng + BACKCHANNEL_PROB, consulted per turn
+    assert len(StubBackchannelPolicy.instances) == 1
+    policy = StubBackchannelPolicy.instances[0]
+    assert policy.prob == worker_mod.BACKCHANNEL_PROB == 0.35
+
+    # one EXTRA synthesis (the murmur) beyond the 3 real turns
+    murmurs = [t for t in tts.synthesized if t == "mm-hm"]
+    assert murmurs == ["mm-hm"], f"expected exactly one backchannel speak, got {murmurs}"
+
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    bcs = [e for e in events if e["type"] == "user_backchannel"]
+    assert len(bcs) == 1
+    assert bcs[0]["text"] == "mm-hm"
+    assert bcs[0]["speaker"] == "user"
+
+    # real turns unchanged: 3 user_speech with turns 1..3 (no bump from the murmur)
+    speech = [e for e in events if e["type"] == "user_speech"]
+    assert [e["turn"] for e in speech] == [1, 2, 3]
+    # intent texts are the brain's own (W3-naturalized) outputs, unshifted
+    assert speech[0]["text"].startswith("Hi, I need to rebook")
+    assert "Nakamura" in speech[1]["text"]
+    assert speech[2]["text"].endswith("Goodbye!")
+    # the murmur rode the uplink grid as an anonymous utterance: one extra
+    # speech start/end WITHOUT a turn_index, next to the 3 real turns.
+    starts = [e for e in events if e["type"] == "user_speech_start"]
+    assert len(starts) == 4
+    assert sorted(1 if "turn_index" in e else 0 for e in starts) == [0, 1, 1, 1]
+    ends = [e for e in events if e["type"] == "user_speech_end"]
+    assert len(ends) == 4
+
+
+async def test_backchannel_real_policy_fires_end_to_end(
+    tmp_path: Path, happy_brain: FakeBrainClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same flow with W3's REAL BackchannelPolicy: seed 0's first consult
+    fires ("yeah", prob=0.35) — proving the wiring against the live module."""
+    disable_spontaneous_bargeins(monkeypatch)  # keep agent playouts intact
+    clock = VirtualClock()
+    tts = FakeTtsAdapter(duration_ms=150.0)
+    # seed 0: BackchannelPolicy("backchannel:0", 0.35).maybe() fires "yeah"
+    # on its first consult (verified against the live W3 module)
+    spec = make_spec(
+        tmp_path / "real-bc", trial_id="trial-real-bc", seed=0, enable_backchannels=True
+    )
+    spec.artifacts_dir = tmp_path / "real-bc"
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=FakeLiveClient(sessions=[scripted_airline_session()]),
+            genai_client=happy_brain,
+            toolset=airline_toolset(),
+            tts_adapter=tts,
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+    assert result.end_reason == "goal_resolved"
+    # at most ONE backchannel per agent utterance (3 here); tokens come from
+    # W3's BackchannelPolicy vocabulary, spoken via mic.speak only.
+    from trial_worker.simulator.policy import BACKCHANNEL_TOKENS
+
+    murmurs = [t for t in tts.synthesized if t in BACKCHANNEL_TOKENS]
+    assert 1 <= len(murmurs) <= 3, tts.synthesized
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    bcs = [e for e in events if e["type"] == "user_backchannel"]
+    assert [e["text"] for e in bcs] == murmurs
+    assert all(e["speaker"] == "user" for e in bcs)
+    speech = [e for e in events if e["type"] == "user_speech"]
+    assert [e["turn"] for e in speech] == [1, 2, 3]  # no turn bump

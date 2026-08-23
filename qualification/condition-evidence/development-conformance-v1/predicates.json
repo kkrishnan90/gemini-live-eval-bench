@@ -1,0 +1,59 @@
+{
+  "schema_version": "condition-evidence-predicates-v1",
+  "predicates": [
+    {
+      "node_id": "ask-rider-id",
+      "predicate": {
+        "predicate_id": "ask-rider-id-v1",
+        "required_concepts": [
+          {
+            "concept_id": "rider",
+            "variants": [
+              {"variant_id": "rider-en", "text": "rider"},
+              {"variant_id": "rider-hi", "text": "राइडर"}
+            ]
+          },
+          {
+            "concept_id": "identifier",
+            "variants": [
+              {"variant_id": "id-en", "text": "id"},
+              {"variant_id": "id-hi", "text": "आईडी"}
+            ]
+          }
+        ],
+        "forbidden_cues": ["unable", "असमर्थ"],
+        "negation_cues": ["not", "cannot", "nahi", "nahin", "नहीं"],
+        "negation_window_tokens": 3
+      }
+    },
+    {
+      "node_id": "ask-account-number",
+      "predicate": {
+        "predicate_id": "ask-account-number-v1",
+        "required_concepts": [
+          {
+            "concept_id": "account",
+            "variants": [
+              {"variant_id": "account-en", "text": "account"},
+              {"variant_id": "account-hi", "text": "खाता"},
+              {"variant_id": "account-latn", "text": "khata"},
+              {"variant_id": "account-latn-long", "text": "khaata"}
+            ]
+          },
+          {
+            "concept_id": "number",
+            "variants": [
+              {"variant_id": "number-en", "text": "number"},
+              {"variant_id": "number-hi", "text": "नंबर"},
+              {"variant_id": "number-hi-formal", "text": "संख्या"},
+              {"variant_id": "number-latn", "text": "sankhya"}
+            ]
+          }
+        ],
+        "forbidden_cues": ["unable", "असमर्थ"],
+        "negation_cues": ["not", "cannot", "nahi", "nahin", "नहीं"],
+        "negation_window_tokens": 3
+      }
+    }
+  ]
+}

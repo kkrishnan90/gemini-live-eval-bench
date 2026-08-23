@@ -3,12 +3,13 @@ name = "eval-mocks"
 version = "0.0.1"
 description = "Deterministic mock tool executor + Task Completion metric (spec §6.2, §9.1, §9.7)"
 requires-python = ">=3.12"
-dependencies = ["eval-schemas"]
+dependencies = ["eval-evidence", "eval-schemas"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 
 [tool.uv.sources]
+eval-evidence = { workspace = true }
 eval-schemas = { workspace = true }
 
 [build-system]

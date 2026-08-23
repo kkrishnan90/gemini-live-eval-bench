@@ -9,8 +9,15 @@ prefix     = "gemini-live-eval"
 
 # --- Phase 12 runtime: keep false until images exist in Artifact Registry ---
 # enable_services            = true
-# image_tag                  = "v0.1.0"
 # orchestrator_min_instances = 1 # set 0 between runs to save cost
+# orchestrator_max_instances = 1 # aggregate Live cap = instances × 3
+# simulator_live_enabled      = true # second Vertex Live caller session
+# image_digests = {
+#   api          = "sha256:<64 lowercase hex characters>"
+#   orchestrator = "sha256:<64 lowercase hex characters>"
+#   scenario_gen = "sha256:<64 lowercase hex characters>"
+#   web          = "sha256:<64 lowercase hex characters>"
+# }
 
 # --- LB + IAP: requires enable_services AND the manual OAuth consent screen
 #     (see infra/README.md / docs/runbook.md) ---

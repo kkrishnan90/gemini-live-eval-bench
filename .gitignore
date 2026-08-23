@@ -21,6 +21,7 @@ key.json
 *-key.json
 *.pem
 service-account*.json
+credentials.json
 .env.*
 !.env.example
 

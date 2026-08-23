@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from eval_evidence import evidence_instrument_identity
 from orchestrator import plan_trials
 
 
@@ -27,14 +28,46 @@ def test_fanout_ids_deterministic_and_unique(sample_run):
 
 def test_fanout_message_shape(sample_run):
     msg = plan_trials(sample_run)[0]
-    assert msg == {
+    expected = {
         "trial_id": "run-1-cfgA-scn1-clean-t0",
         "run_id": "run-1",
         "scenario_id": "scn1",
         "agent_config_id": "cfgA",
         "perturbation_id": None,
         "trial_index": 0,
+        "seed": 9638605877418549018,
+        "simulator_config": sample_run.simulator_config.model_dump(mode="json"),
+        "simulator_config_hash": sample_run.simulator_config_hash,
     }
+    assert msg == expected
+
+
+def test_fanout_copies_simulator_snapshot_per_message(sample_run):
+    first, second = plan_trials(sample_run)[:2]
+    assert first["simulator_config"] == second["simulator_config"]
+    assert first["simulator_config"] is not second["simulator_config"]
+    first["simulator_config"]["voice"] = "Puck"
+    assert second["simulator_config"]["voice"] == "Kore"
+
+
+def test_fanout_copies_condition_evidence_identity_per_message(sample_run):
+    run = sample_run.model_copy(deep=True)
+    identity = evidence_instrument_identity(run.simulator_config)
+    run.metadata["condition_evidence_instrument"] = identity
+
+    first, second = plan_trials(run)[:2]
+
+    assert first["condition_evidence_instrument"] == identity
+    assert first["condition_evidence_instrument"] is not second["condition_evidence_instrument"]
+    first["condition_evidence_instrument"]["matcher_version"] = "tampered"
+    assert second["condition_evidence_instrument"]["matcher_version"] == identity["matcher_version"]
+
+
+def test_fanout_seeds_are_stable_and_independent(sample_run):
+    first = plan_trials(sample_run)
+    second = plan_trials(sample_run)
+    assert [m["seed"] for m in first] == [m["seed"] for m in second]
+    assert len({m["seed"] for m in first}) == len(first)
 
 
 def test_fanout_override_subsets(sample_run):

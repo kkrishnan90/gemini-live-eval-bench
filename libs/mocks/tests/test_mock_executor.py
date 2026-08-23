@@ -1,5 +1,6 @@
 """MockToolExecutor: classification paths, auth flow, cancellation, injection."""
 
+import pytest
 from eval_mocks.executor import FailureRule
 
 
@@ -50,11 +51,52 @@ class TestClassifications:
         assert db.get("flights", "FL200")["seats"] == 0
         assert db.canonical_hash() != hash_after_first
 
-    async def test_duplicate_detection_canonicalizes_args(self, airline):
+    @pytest.mark.parametrize(
+        ("first_extra", "second_extra", "expected_classification"),
+        [
+            (
+                {"city": "दिल्ली", "postal": {"1": "Mumbai—400001", "2": "मुंबई"}},
+                {"postal": {"2": "मुंबई", "1": "Mumbai—400001"}, "city": "दिल्ली"},
+                "duplicate",
+            ),
+            ({"amount": 200.0}, {"amount": 200}, "valid"),
+            ({"note": "QF7HK2"}, {"note": "QF7HK2 "}, "valid"),
+            ({"count": 5}, {"count": "5"}, "valid"),
+        ],
+    )
+    async def test_duplicate_detection_uses_exact_evidence_argument_shape(
+        self,
+        airline,
+        first_extra,
+        second_extra,
+        expected_classification,
+    ):
         executor, _, _ = airline
-        await executor.execute("r1", "lookup_booking", {"confirmation_code": "QF7HK2"})
-        await executor.execute("r2", "lookup_booking", {"confirmation_code": "QF7HK2 "})
-        assert executor.call_log[-1].classification == "duplicate"
+        first = {"confirmation_code": "QF7HK2", "metadata": first_extra}
+        second = {"metadata": second_extra, "confirmation_code": "QF7HK2"}
+
+        await executor.execute("r1", "lookup_booking", first)
+        await executor.execute("r2", "lookup_booking", second)
+
+        # Harness evidence binds exact argument shapes. In particular, trailing
+        # whitespace and integral floats are not leniently collapsed by the
+        # ScenarioDB canonicalizer used for ground-truth comparisons.
+        assert executor.call_log[-1].classification == expected_classification
+
+    async def test_unserializable_arguments_fail_closed_without_execution(self, airline):
+        executor, _, _ = airline
+        circular: dict[str, object] = {}
+        circular["self"] = circular
+
+        result = await executor.execute(
+            "r1",
+            "lookup_booking",
+            {"confirmation_code": "QF7HK2", "metadata": circular},
+        )
+
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
+        assert executor.call_log[-1].classification == "schema_invalid"
+        assert executor.validity_summary().get("valid", 0) == 0
 
     async def test_failed_call_is_not_duplicate_basis(self, airline):
         executor, _, _ = airline

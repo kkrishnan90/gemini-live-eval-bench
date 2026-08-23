@@ -23,9 +23,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from eval_evidence import canonical_json
 from eval_schemas.scenario import Scenario
 
-from .db import ScenarioDB, canonical_json
+from .db import ScenarioDB
 
 Classification = Literal["valid", "schema_invalid", "spurious", "duplicate", "premature"]
 
@@ -178,6 +179,15 @@ class MockToolExecutor:
             self._record(tool_call_id, name, args, result, "premature", ordinal)
             return result
 
+        # Tool identity must use the same exact-shape canonicalizer as harness
+        # evidence binding. ScenarioDB has a separate, intentionally lenient
+        # canonicalizer for ground-truth hashing and rollback comparisons.
+        canonical_args = canonical_json(args)
+        if canonical_args is None:
+            result = _error("INVALID_ARGUMENTS", "arguments are not JSON-serializable")
+            self._record(tool_call_id, name, args, result, "schema_invalid", ordinal)
+            return result
+
         # Failure injection: the tool (not the agent) fails -> classification 'valid'.
         self._attempts[name] += 1
         rule = self.failure_overrides.get(name)
@@ -186,7 +196,7 @@ class MockToolExecutor:
             self._record(tool_call_id, name, args, result, "valid", ordinal)
             return result
 
-        args_key = (name, canonical_json(args))
+        args_key = (name, canonical_args)
         classification: Classification = "duplicate" if args_key in self._succeeded else "valid"
 
         # Execute (duplicates too — a second write corrupting state is the point).

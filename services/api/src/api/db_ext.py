@@ -315,11 +315,7 @@ class ApiStore:
             return dict(row) if row is not None else None
 
     async def list_generation_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
-        stmt = (
-            sa.select(generation_jobs)
-            .order_by(generation_jobs.c.created_at.desc())
-            .limit(limit)
-        )
+        stmt = sa.select(generation_jobs).order_by(generation_jobs.c.created_at.desc()).limit(limit)
         async with self._session() as session:
             return [dict(r) for r in (await session.execute(stmt)).mappings().all()]
 
@@ -337,6 +333,27 @@ class ApiStore:
             return None
         scenario = Scenario.model_validate(row["payload"])
         scenario.review.status = "approved" if approved else "rejected"
+        scenario.review.reviewer = reviewer
+        scenario.review.reviewed_at = _now().isoformat()
+        if comments is not None:
+            scenario.review.comments = comments
+        await self.upsert_scenario(scenario)
+        return await self.get_scenario(scenario_id)
+
+    async def mark_scenario_needs_edit(
+        self,
+        scenario_id: str,
+        *,
+        reviewer: str,
+        comments: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist a failed approval attempt without granting approval."""
+
+        row = await self.get_scenario(scenario_id)
+        if row is None:
+            return None
+        scenario = Scenario.model_validate(row["payload"])
+        scenario.review.status = "needs_edit"
         scenario.review.reviewer = reviewer
         scenario.review.reviewed_at = _now().isoformat()
         if comments is not None:

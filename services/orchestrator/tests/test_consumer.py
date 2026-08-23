@@ -3,15 +3,23 @@ duplicate-execution races (CAS losses) and serve-loop containment."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from eval_schemas import TrialState
-from orch_fixtures import RecordingRepublisher, RecordingRunner, ScriptedGateRunner
-from orchestrator import Governor, TrialConsumer
-from orchestrator.consumer import execution_artifacts_dir
+from eval_evidence import evidence_instrument_identity, evidence_instrument_series_key
+from eval_mocks.airline import scenario_simple_rebook
+from eval_schemas import SimulatorConfig, TrialState
+from orch_fixtures import (
+    RecordingRepublisher,
+    RecordingRunner,
+    ScriptedGateRunner,
+    make_trial_result,
+)
+from orchestrator import Governor, TrialConsumer, default_trial_runner
+from orchestrator.consumer import execution_artifacts_dir, live_connection_weight
 from orchestrator.db import IllegalTransition
 
 
@@ -28,6 +36,40 @@ def make_consumer(store, governor, runner, gate, republisher) -> TrialConsumer:
         gate_runner=gate,
         republish=republisher,
     )
+
+
+def test_live_connection_weight_uses_resolved_backend():
+    assert live_connection_weight({}) == 1
+    assert live_connection_weight({"simulator_config": {"backend": "gemini_tts"}}) == 1
+    assert live_connection_weight({"simulator_config": {"backend": "gemini_live_native"}}) == 2
+
+
+async def test_consumer_separates_trial_and_live_connection_capacity(seeded_store):
+    store, msgs = seeded_store
+    msg = {
+        **msgs[0],
+        "simulator_config": {"backend": "gemini_live_native"},
+    }
+    governor = Governor({"trials": 1, "live_sessions": 2})
+    base_runner = RecordingRunner()
+
+    async def asserting_runner(payload):
+        assert governor.headroom()["trials"]["in_use"] == 1
+        assert governor.headroom()["live_sessions"]["in_use"] == 2
+        return await base_runner(payload)
+
+    consumer = TrialConsumer(
+        store,
+        governor,
+        trial_runner=asserting_runner,
+        gate_runner=ScriptedGateRunner(),
+        republish=RecordingRepublisher(),
+        governor_pool="trials",
+        live_connection_pool="live_sessions",
+    )
+    assert await consumer.handle_message(msg) == "ack"
+    assert governor.headroom()["trials"]["in_use"] == 0
+    assert governor.headroom()["live_sessions"]["in_use"] == 0
 
 
 async def test_happy_path_scored_and_acked(seeded_store, governor):
@@ -78,6 +120,29 @@ async def test_rerun_cap_hits_failed_infra(seeded_store, governor):
     assert TrialState(row["state"]) == TrialState.FAILED_INFRA
     assert row["rerun_count"] == 3  # cap
     assert len(repub.messages) == 3  # no republish on the failed_infra attempt
+
+
+async def test_condition_evidence_exhaustion_hits_existing_cap_without_relabeling(
+    seeded_store, governor
+):
+    store, msgs = seeded_store
+    trial_id = msgs[0]["trial_id"]
+
+    async def exhausted_runner(msg):
+        return make_trial_result(msg["trial_id"], "condition_evidence_exhausted")
+
+    gate = ScriptedGateRunner({trial_id: ["rerun"] * 10})
+    repub = RecordingRepublisher()
+    consumer = make_consumer(store, governor, exhausted_runner, gate, repub)
+
+    for _ in range(4):
+        assert await consumer.handle_message(msgs[0]) == "ack"
+    row = await store.get_trial(trial_id)
+    assert TrialState(row["state"]) == TrialState.FAILED_INFRA
+    assert row["rerun_count"] == 3
+    assert row["end_reason"] == "condition_evidence_exhausted"
+    assert row["end_reason"] != "user_abandoned"
+    assert len(repub.messages) == 3
 
 
 async def test_idempotent_redelivery_of_terminal_trial(seeded_store, governor):
@@ -142,6 +207,58 @@ async def test_lookup_failure_is_nonrecoverable_on_first_attempt(seeded_store, g
     row = await store.get_trial(msgs[0]["trial_id"])
     assert TrialState(row["state"]) == TrialState.FAILED_INFRA
     assert row["end_reason"] == "nonrecoverable_configuration"
+
+
+async def test_evidence_failure_remains_visible_without_requeue_or_rerun(
+    seeded_store, governor, tmp_path
+):
+    store, msgs = seeded_store
+    config = SimulatorConfig(
+        condition_evidence_mode="harness_evidence",
+        evidence_contract_version="harness-evidence-v1",
+    )
+    snapshot = config.model_dump(mode="json")
+    digest = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    msg = {
+        **msgs[0],
+        "simulator_config": snapshot,
+        "simulator_config_hash": digest,
+        "condition_evidence_instrument": evidence_instrument_identity(config)
+        | {"series_key": evidence_instrument_series_key(digest, config)},
+    }
+    artifacts_root = tmp_path / "artifacts"
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: (_ for _ in ()).throw(AssertionError("toolset created")),
+        artifacts_root=artifacts_root,
+        live_client=object(),
+        genai_client=object(),
+    )
+    republisher = RecordingRepublisher()
+    consumer = make_consumer(
+        store,
+        governor,
+        runner,
+        ScriptedGateRunner(),
+        republisher,
+    )
+
+    assert await consumer.handle_message(msg) == "ack"
+
+    row = await store.get_trial(msg["trial_id"])
+    assert TrialState(row["state"]) == TrialState.FAILED_INFRA
+    assert row["end_reason"] == "nonrecoverable_configuration"
+    assert row["rerun_count"] == 0
+    assert "legacy_scenario_in_harness" in row["gate"]["detail"]
+    assert republisher.messages == []
+    assert not artifacts_root.exists()
+    counters = await store.run_counters(msg["run_id"])
+    assert counters["failed_infra"] == 1
 
 
 # ------------------------------------------------- duplicate-execution races

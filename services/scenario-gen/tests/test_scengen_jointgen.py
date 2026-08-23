@@ -32,7 +32,11 @@ async def test_generate_scenario_coerces_full_object(telco_use_case):
         "plan": "premium",
     }
     assert scenario.entities[0].value == "AC123"
-    assert scenario.decision_tree[0].condition
+    assert scenario.decision_tree[0].evidence_kind == "speech_prompt"
+    assert scenario.decision_tree[0].required_agent_speech[0].predicate_id
+    assert scenario.decision_tree[1].evidence_kind == "tool_fulfillment"
+    assert scenario.decision_tree[1].required_tool_results[0].expectation_id == "update-plan-1"
+    assert scenario.expected_tool_calls[0].expectation_id == "update-plan-1"
     assert scenario.review.status == "pending"
 
 
@@ -91,3 +95,29 @@ async def test_malformed_db_string_raises(telco_use_case):
     client.queue_json(payload)
     with pytest.raises(GenerationError):
         await generate_scenario(client, telco_use_case, WORKFLOW, entity_stress=0.5, seed=3)
+
+
+async def test_malformed_result_value_string_raises(telco_use_case):
+    import pytest
+    from scenario_gen.llm import GenerationError
+
+    payload = single_payload("AC123")
+    payload["decision_tree"][1]["required_tool_results"][0]["expected_value_json"] = "not-json"
+    client = FakeGenAIClient()
+    client.queue_json(payload)
+
+    with pytest.raises(GenerationError, match="expected_value_json"):
+        await generate_scenario(client, telco_use_case, WORKFLOW, entity_stress=0.5, seed=4)
+
+
+async def test_invalid_typed_evidence_becomes_regenerable_generation_error(telco_use_case):
+    import pytest
+    from scenario_gen.llm import GenerationError
+
+    payload = single_payload("AC123")
+    payload["decision_tree"][0]["required_agent_speech"][0]["negation_window_tokens"] = 99
+    client = FakeGenAIClient()
+    client.queue_json(payload)
+
+    with pytest.raises(GenerationError, match="typed condition evidence"):
+        await generate_scenario(client, telco_use_case, WORKFLOW, entity_stress=0.5, seed=5)

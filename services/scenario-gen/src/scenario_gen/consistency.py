@@ -12,6 +12,9 @@ Three deterministic checks per scenario:
    reproduces the ground-truth canonical hash.
 3. **Decision-tree totality** — every node covers its choice point: non-empty
    condition, non-empty action (leaves must have actions), unique node ids.
+4. **Condition evidence** — when requested by the generation pipeline, the
+   shared headline contract validates typed nodes and exact expected results
+   are replayed through the same registered mocks used by trials.
 
 Scenarios with violations are marked for regeneration by the pipeline
 (max attempts, then discard-with-reason).
@@ -22,6 +25,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from eval_evidence import (
+    EVIDENCE_CONTRACT_VERSION,
+    match_tool_result_predicate,
+    validate_scenario_evidence,
+)
 from eval_mocks import (
     MockTool,
     MockToolExecutor,
@@ -30,9 +38,14 @@ from eval_mocks import (
     ignore_fields_for,
     toolset_for,
 )
-from eval_schemas import DecisionNode, Scenario
+from eval_schemas import DecisionNode, Scenario, SimulatorConfig
 
 from .models import CheckReport, CheckViolation
+
+_HARNESS_EVIDENCE_CONFIG = SimulatorConfig(
+    condition_evidence_mode="harness_evidence",
+    evidence_contract_version=EVIDENCE_CONTRACT_VERSION,
+)
 
 
 def resolve_runtime_toolset(
@@ -164,6 +177,133 @@ async def reconcile_ground_truth(
     return True
 
 
+async def _check_evidence_replay(
+    scenario: Scenario,
+    toolset: list[MockTool],
+    ignore_fields: Iterable[str],
+) -> list[CheckViolation]:
+    """Replay authored expectations and verify exact result/attempt evidence."""
+
+    nodes = list(_walk_tree(scenario.decision_tree))
+    referenced_ids = {
+        predicate.expectation_id
+        for node in nodes
+        for predicate in (*node.required_tool_results, *node.required_tool_attempts)
+        if predicate.expectation_id
+    }
+    calls = sorted(
+        (
+            call
+            for call in scenario.expected_tool_calls
+            if call.required or call.expectation_id in referenced_ids
+        ),
+        key=lambda call: call.order if call.order is not None else 1_000_000,
+    )
+    db = ScenarioDB(scenario, ignore_fields=ignore_fields)
+    executor = MockToolExecutor(toolset, db, scenario)
+    results: dict[str, dict[str, Any]] = {}
+    classifications: dict[str, str] = {}
+    for index, call in enumerate(calls):
+        if not call.expectation_id:
+            continue
+        result = await executor.execute(
+            f"evidence-replay-{index}",
+            call.name,
+            call.arguments,
+        )
+        results[call.expectation_id] = result
+        classifications[call.expectation_id] = executor.call_log[-1].classification
+
+    violations: list[CheckViolation] = []
+    for node in nodes:
+        for predicate in node.required_tool_results:
+            expectation_id = predicate.expectation_id or ""
+            result = results.get(expectation_id)
+            if result is None:
+                violations.append(
+                    CheckViolation(
+                        check="condition_evidence_invalid",
+                        detail=(
+                            f"node {node.node_id!r} result predicate references "
+                            f"unreplayed expectation {expectation_id!r}"
+                        ),
+                    )
+                )
+                continue
+            matched = match_tool_result_predicate(result, predicate)
+            if not matched.matched:
+                violations.append(
+                    CheckViolation(
+                        check="condition_evidence_invalid",
+                        detail=(
+                            f"node {node.node_id!r} expectation {expectation_id!r} "
+                            f"failed exact result predicate {predicate.result_path!r}: "
+                            f"{matched.rejection_reason}; actual={matched.actual_value!r}"
+                        ),
+                    )
+                )
+        for predicate in node.required_tool_attempts:
+            expectation_id = predicate.expectation_id
+            result = results.get(expectation_id)
+            if result is None:
+                violations.append(
+                    CheckViolation(
+                        check="condition_evidence_invalid",
+                        detail=(
+                            f"node {node.node_id!r} attempt predicate references "
+                            f"unreplayed expectation {expectation_id!r}"
+                        ),
+                    )
+                )
+                continue
+            classification = classifications[expectation_id]
+            if classification not in {"valid", "duplicate"}:
+                violations.append(
+                    CheckViolation(
+                        check="condition_evidence_invalid",
+                        detail=(
+                            f"expectation {expectation_id!r} produced {classification!r}, "
+                            "so its error is an authoring/schema failure rather than "
+                            "a valid deliberate tool outcome"
+                        ),
+                    )
+                )
+                continue
+            observed_outcome = "error" if "error" in result else "success"
+            if predicate.outcome != "any" and predicate.outcome != observed_outcome:
+                violations.append(
+                    CheckViolation(
+                        check="condition_evidence_invalid",
+                        detail=(
+                            f"expectation {expectation_id!r} declares outcome "
+                            f"{predicate.outcome!r} but replay observed {observed_outcome!r}"
+                        ),
+                    )
+                )
+    return violations
+
+
+async def _check_condition_evidence(
+    scenario: Scenario,
+    toolset: list[MockTool],
+    ignore_fields: Iterable[str],
+) -> list[CheckViolation]:
+    report = validate_scenario_evidence(scenario, _HARNESS_EVIDENCE_CONFIG)
+    if not report.ok:
+        return [
+            CheckViolation(
+                check="condition_evidence_invalid",
+                detail=(
+                    f"{violation.code}"
+                    f"{f' at node {violation.node_id!r}' if violation.node_id else ''}: "
+                    f"{violation.detail}"
+                ),
+            )
+            for violation in report.violations
+        ]
+    return await _check_evidence_replay(scenario, toolset, ignore_fields)
+
+
 def _check_tree_total(scenario: Scenario) -> list[CheckViolation]:
     violations: list[CheckViolation] = []
     seen_ids: set[str] = set()
@@ -198,6 +338,7 @@ async def check_scenario(
     toolset: list[MockTool],
     *,
     ignore_fields: Iterable[str] = (),
+    require_harness_evidence: bool = False,
 ) -> CheckReport:
     """Run all stage-6 consistency checks; empty violations == pass."""
     violations = [
@@ -205,4 +346,6 @@ async def check_scenario(
         *(await _check_reachability(scenario, toolset, ignore_fields)),
         *_check_tree_total(scenario),
     ]
+    if require_harness_evidence:
+        violations.extend(await _check_condition_evidence(scenario, toolset, ignore_fields))
     return CheckReport(scenario_id=scenario.scenario_id, violations=violations)

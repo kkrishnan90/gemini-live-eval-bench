@@ -1,0 +1,20 @@
+{
+  "schema_version": "condition-evidence-corpus-manifest-v1",
+  "corpus_version": "development-conformance-hi-en-v1",
+  "evidence_grade": "development_conformance",
+  "release_verdict_authority": false,
+  "matcher_version": "deterministic-speech-v1",
+  "equivalence_table_version": "hi-en-core-v1",
+  "files": {
+    "predicates.json": {
+      "sha256": "a5bf88a8f8033875d77151ecde5bac4b4497cc2bc222fea6bc97e37bd499db8b"
+    },
+    "cases.jsonl": {
+      "sha256": "d1d295d3308e4e3b53a2548657337215b9e929b30d434e5f1c9f015c09d84185"
+    },
+    "labels.jsonl": {
+      "sha256": "29968f6cf030c0749030c54db7d5914acd423954c6892321eaf39fb89114911a"
+    }
+  },
+  "corpus_sha256": "a0bbdc70ce5adc07629bf63b2c650373d9db74032a9f184829dd3babcab0e024"
+}

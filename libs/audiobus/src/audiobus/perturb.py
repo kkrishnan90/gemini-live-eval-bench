@@ -6,9 +6,16 @@ session, so the user-channel recording reflects what the model actually heard.
 
 Phase 11: the real acoustic stages live here.
 
-Stage order (spec §11 diagram): TTS output → NOISE (acoustic environment)
-→ DEGRADATION (the line: μ-law round-trip, chunk drops, jitter) → pacer.
-Noise comes first because the environment exists before the channel.
+Stage order: ROOM (matched-IR convolution of the voice, C3 — or legacy
+early-reflection taps) → NOISE (fixed-level acoustic bed; optionally the C2
+dynamic event scene) → AGC (ONE single-channel gain over voice + bed, like a
+real phone) → MIC_CHANNEL (band-limiting + room-tone floor) → DEGRADATION
+(the line: μ-law round-trip, chunk drops with PLC, jitter, optional ±3 dB
+volume fluctuation G1 last) → pacer. The AGC sits
+after the noise because a caller's phone AGC only ever sees the whole mix;
+its noise-floor-adaptive gate keeps it from chasing the bed, so vocal effort
+(Lombard) now measurably changes the delivered SNR instead of being
+renormalized away before mixing.
 
 The chain-level axes are noise + degradation. The remaining spec axes are
 *directives*, not audio transforms — accent (a TTS voice profile), behavior
@@ -24,6 +31,7 @@ import wave
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from zlib import crc32
 
 import numpy as np
 from eval_schemas import BargeInSpec, PerturbationSpec
@@ -94,92 +102,249 @@ class GainStage:
 # ---------------------------------------------------------- capture scene
 
 
-class AgcStage:
-    """Speech-referenced mic gain (the caller's phone AGC).
+class NoiseFloorTracker:
+    """Slow minimum-statistics estimate of the ambient floor from chunk RMS.
 
-    Nudges utterance level toward −20 dBFS: at most ±0.5 dB per chunk,
-    bounded to ±12 dB total, adapting ONLY on chunks whose input RMS clears
-    a speech gate — the gain is frozen through silence so the scene's noise
-    floor never pumps. Placed FIRST in the chain, this makes the NoiseStage
-    fixed −20 dBFS SNR reference true by construction for every TTS voice.
+    Falls instantly onto any quieter chunk (min-tracking attack) and rises
+    back toward louder chunks with a ~``RELEASE_S`` time constant (release),
+    so speech bursts lift the estimate only slightly while pauses pin it to
+    the bed/silence level. Fully deterministic; ``reset()`` unprimes it.
+    """
+
+    RELEASE_S = 2.0
+
+    def __init__(self, sample_rate: int = 16_000) -> None:
+        self._sample_rate = float(sample_rate)
+        self.reset()
+
+    @property
+    def floor_rms(self) -> float:
+        """Current floor estimate in linear int16 units."""
+        return self._floor_rms
+
+    def gate_rms(self) -> float:
+        """Adaptation gate level: chunk RMS must exceed floor + GATE_MARGIN_DB."""
+        return self._floor_rms * 10.0 ** (AgcStage.GATE_MARGIN_DB / 20.0)
+
+    def observe(self, rms_value: float, n_samples: int) -> float:
+        if not self._primed or rms_value < self._floor_rms:
+            self._floor_rms = rms_value
+            self._primed = True
+        else:
+            alpha = min(1.0, n_samples / (self.RELEASE_S * self._sample_rate))
+            self._floor_rms += (rms_value - self._floor_rms) * alpha
+        return self._floor_rms
+
+    def reset(self) -> None:
+        self._floor_rms = 0.0
+        self._primed = False
+
+
+class AgcStage:
+    """Speech-referenced mic gain — ONE single-channel AGC over voice+world.
+
+    Sits AFTER RoomStage/NoiseStage in the chain (a phone's AGC sees only the
+    whole mix). Nudges gated chunks toward −20 dBFS: at most ±0.5 dB per
+    chunk, bounded to ±12 dB total. Adaptation runs ONLY on chunks whose RMS
+    clears the :class:`NoiseFloorTracker` floor + ``GATE_MARGIN_DB`` — through
+    bed-only chunks the gain is frozen, so the AGC cannot chase the noise bed
+    and the fixed-reference bed SNR survives; a quieter or louder caller
+    therefore reaches the model at correspondingly lower/higher SNR (Lombard
+    vocal effort is no longer renormalized away before mixing).
     """
 
     TARGET_RMS = 32768.0 * 10.0 ** (-20.0 / 20.0)
-    GATE_RMS = 32768.0 * 10.0 ** (-45.0 / 20.0)
+    GATE_MARGIN_DB = 6.0
     MAX_GAIN_DB = 12.0
     STEP_DB = 0.5
 
-    def __init__(self) -> None:
+    def __init__(self, sample_rate: int = 16_000) -> None:
+        self._tracker = NoiseFloorTracker(sample_rate)
         self._gain_db = 0.0
+
+    @property
+    def gain_db(self) -> float:
+        """Current applied gain in dB (bounded to ±MAX_GAIN_DB)."""
+        return self._gain_db
 
     def transform(self, chunk: bytes) -> bytes:
         if not chunk:
             return chunk
         x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
         rms = float(np.sqrt(np.mean(x**2)))
-        if rms > self.GATE_RMS:
+        self._tracker.observe(rms, x.size)
+        if rms > self._tracker.gate_rms():
             applied = rms * 10.0 ** (self._gain_db / 20.0)
             err_db = 20.0 * np.log10(self.TARGET_RMS / max(applied, 1e-9))
             step = float(np.clip(err_db, -self.STEP_DB, self.STEP_DB))
-            self._gain_db = float(np.clip(self._gain_db + step, -self.MAX_GAIN_DB, self.MAX_GAIN_DB))
+            self._gain_db = float(
+                np.clip(self._gain_db + step, -self.MAX_GAIN_DB, self.MAX_GAIN_DB)
+            )
         out = np.clip(np.rint(x * 10.0 ** (self._gain_db / 20.0)), _INT16_MIN, _INT16_MAX)
         return out.astype(np.int16).tobytes()
 
     def reset(self) -> None:
+        self._tracker.reset()
         self._gain_db = 0.0
 
 
 class RoomStage:
-    """Sparse early reflections: the caller's voice exists in a small space.
+    """The caller's voice exists in a small space around the mic.
 
-    Three FIR taps (13/23/37 ms at −13/−18/−23 dB) with history carried
-    across chunks — bit-identical to one-shot filtering, so chunking adds
-    no seams. The noise bed is NOT run through this stage (it sits before
-    NoiseStage in the chain): beds are real room recordings already.
+    Two modes, selected by how the stage is constructed:
+
+    - **Matched-IR convolution (C3)**: when the chain builder passes both a
+      known ``environment`` and an ``ir_wet_mix`` in [0.10, 0.30] (drawn from
+      the chain seed — the "proximity persona": a higher wet mix reads as a
+      caller sitting farther back), the voice is convolved with a synthesized
+      environment-matched impulse response: exponentially decaying filtered
+      noise whose RT60 follows :attr:`RT60_S` (cafe 0.35 s, crowd-chatter
+      0.45 s, street/traffic-india 0.6 s, office 0.3 s). The IR seed derives
+      deterministically from the chain seed + environment name. Streaming uses
+      scipy's transposed-direct-form state carry, so chunked filtering is
+      bit-identical to one-shot filtering.
+    - **Legacy sparse taps**: any construction without ``ir_wet_mix`` keeps
+      the original FIR early-reflection taps (per-environment tap tables),
+      and unknown environments always fall back to them.
+
+    The noise bed is NOT run through this stage (beds are real room
+    recordings already); only the voice is.
     """
 
     TAPS_MS = (13.0, 23.0, 37.0)
     GAINS = (0.22, 0.13, 0.07)
 
-    def __init__(self, sample_rate: int = 16_000) -> None:
-        self._delays = [int(sample_rate * t / 1000.0) for t in self.TAPS_MS]
+    #: environment → (tap delays ms, tap gains); deterministic constants.
+    ENVIRONMENTS: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
+        "cafe": ((8.0, 15.0, 24.0, 36.0, 52.0), (0.20, 0.16, 0.11, 0.06, 0.03)),
+        "crowd-chatter": ((7.0, 13.0, 20.0, 30.0, 44.0), (0.21, 0.17, 0.12, 0.07, 0.04)),
+        "office": ((11.0, 21.0, 39.0, 61.0), (0.19, 0.12, 0.07, 0.04)),
+        "street": ((14.0, 31.0, 63.0, 99.0), (0.20, 0.12, 0.06, 0.03)),
+        "traffic-india": ((17.0, 35.0, 73.0, 117.0), (0.21, 0.13, 0.07, 0.03)),
+    }
+
+    #: environment → RT60 seconds of the synthesized matched reverb IR (C3).
+    RT60_S: dict[str, float] = {
+        "cafe": 0.35,
+        "crowd-chatter": 0.45,
+        "street": 0.6,
+        "traffic-india": 0.6,
+        "office": 0.3,
+    }
+
+    def __init__(
+        self,
+        sample_rate: int = 16_000,
+        environment: str | None = None,
+        *,
+        ir_wet_mix: float | None = None,
+        ir_seed: int = 0,
+    ) -> None:
+        if environment is not None and environment not in self.ENVIRONMENTS:
+            known = ", ".join(sorted(self.ENVIRONMENTS))
+            raise ValueError(f"unknown room environment {environment!r} (known: {known})")
+        self.environment = environment
+        taps_ms, gains = self.ENVIRONMENTS.get(environment, (self.TAPS_MS, self.GAINS))
+        self._delays = [int(sample_rate * t / 1000.0) for t in taps_ms]
+        self._gains = gains
         self._max_delay = max(self._delays)
         self._hist = np.zeros(self._max_delay, dtype=np.float64)
+        self._wet_mix = float(ir_wet_mix) if ir_wet_mix is not None else None
+        self._ir: np.ndarray | None = None
+        self._zi_ir = np.zeros(0)
+        if self._wet_mix is not None and environment in self.RT60_S:
+            # env-name salt keeps environments distinct under one trial seed;
+            # crc32 (not hash()) so derivation is stable across interpreter runs.
+            ir_seed_env = int(ir_seed) ^ crc32(environment.encode("utf-8"))
+            self._ir = _synthesize_room_ir(self.RT60_S[environment], sample_rate, ir_seed_env)
+            self._zi_ir = np.zeros(self._ir.size - 1)
 
     def transform(self, chunk: bytes) -> bytes:
         if not chunk:
             return chunk
         x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
-        buf = np.concatenate([self._hist, x])
-        y = x.copy()
-        for d, g in zip(self._delays, self.GAINS, strict=True):
-            y += g * buf[len(buf) - len(x) - d : len(buf) - d]
-        self._hist = buf[-self._max_delay :]
+        if self._ir is not None:
+            from scipy.signal import lfilter
+
+            wet, self._zi_ir = lfilter(self._ir, np.array([1.0]), x, zi=self._zi_ir)
+            y = (1.0 - self._wet_mix) * x + self._wet_mix * wet
+        else:
+            buf = np.concatenate([self._hist, x])
+            y = x.copy()
+            for d, g in zip(self._delays, self._gains, strict=True):
+                y += g * buf[len(buf) - len(x) - d : len(buf) - d]
+            self._hist = buf[-self._max_delay :]
         out = np.clip(np.rint(y), _INT16_MIN, _INT16_MAX)
         return out.astype(np.int16).tobytes()
 
     def reset(self) -> None:
         self._hist = np.zeros(self._max_delay, dtype=np.float64)
+        if self._ir is not None:
+            self._zi_ir = np.zeros(self._ir.size - 1)
+
+
+def _synthesize_room_ir(rt60_s: float, sample_rate: int, seed: int) -> np.ndarray:
+    """Environment-matched reverb IR: exponentially decaying filtered noise.
+
+    White noise is low-passed (~4 kHz spectral tilt, diffuse-field like),
+    multiplied by an exponential decay reaching −60 dB exactly at ``rt60_s``
+    (the RT60 definition), and power-normalized to unit L2 norm so the wet
+    path carries roughly the dry level regardless of IR length.
+    """
+    from scipy.signal import butter, lfilter
+
+    rng = np.random.default_rng(seed)
+    n = max(int(sample_rate * rt60_s), 2)
+    noise = rng.standard_normal(n)
+    b, a = butter(2, min(4000.0 / (sample_rate / 2.0), 0.9), "lowpass")
+    x = lfilter(b, a, noise)
+    t = np.arange(n) / sample_rate
+    x *= np.exp(-(np.log(1000.0) / rt60_s) * t)
+    norm = float(np.sqrt(np.sum(x * x)))
+    return x / norm if norm > 0.0 else x
 
 
 class MicChannelStage:
     """One shared capture channel for voice + environment.
 
-    2nd-order Butterworth high-pass (90 Hz) and low-pass (7 kHz) with filter
-    state carried across chunks (no per-chunk edge artifacts), plus a faint
-    seeded comfort floor (−60 dBFS gaussian) so 'silence' is room-quiet, not
-    digital black. Placed AFTER NoiseStage: voice and bed leave the chain
-    wearing the same microphone fingerprint — the glue that makes the bed
-    read as the caller's environment instead of an overlaid track.
+    Band-limiting via Butterworth IIRs with filter state carried across
+    chunks (no per-chunk edge artifacts):
+
+    - ``band="telephony"`` (default): 4th-order high-pass 300 Hz + low-pass
+      3400 Hz — the classic phone channel.
+    - ``band="wideband"``: the original 2nd-order 90 Hz–7 kHz response.
+
+    A faint seeded comfort floor of LOW-PASSED ROOM-TONE-SHAPED noise at
+    −60 dBFS (one-pole lowpass on the RNG output, level-normalized per
+    chunk, added after the band filters so its level is exact) replaces the
+    old white-gaussian hiss: 'silence' now reads as room-quiet air, not
+    digital black or tape hiss. Placed AFTER NoiseStage: voice and bed leave
+    the chain wearing the same microphone fingerprint — the glue that makes
+    the bed read as the caller's environment instead of an overlaid track.
     """
 
     COMFORT_DBFS = -60.0
 
-    def __init__(self, seed: int = 0, sample_rate: int = 16_000) -> None:
+    def __init__(
+        self,
+        seed: int = 0,
+        sample_rate: int = 16_000,
+        band: str = "telephony",
+    ) -> None:
         from scipy.signal import butter
 
-        self._b_hp, self._a_hp = butter(2, 90.0 / (sample_rate / 2.0), "highpass")
-        self._b_lp, self._a_lp = butter(2, 7000.0 / (sample_rate / 2.0), "lowpass")
+        if band == "telephony":
+            self._b_hp, self._a_hp = butter(4, 300.0 / (sample_rate / 2.0), "highpass")
+            self._b_lp, self._a_lp = butter(4, 3400.0 / (sample_rate / 2.0), "lowpass")
+        elif band == "wideband":
+            self._b_hp, self._a_hp = butter(2, 90.0 / (sample_rate / 2.0), "highpass")
+            self._b_lp, self._a_lp = butter(2, 7000.0 / (sample_rate / 2.0), "lowpass")
+        else:
+            raise ValueError(f"band must be 'telephony' or 'wideband', got {band!r}")
+        # one-pole lowpass (~250 Hz) shaping white RNG output into room tone
+        alpha = 1.0 - float(np.exp(-2.0 * np.pi * 250.0 / sample_rate))
+        self._tone_b = np.array([alpha])
+        self._tone_a = np.array([1.0, -(1.0 - alpha)])
         self._seed = seed
         self._comfort = 32768.0 * 10.0 ** (self.COMFORT_DBFS / 20.0)
         self.reset()
@@ -190,15 +355,18 @@ class MicChannelStage:
         if not chunk:
             return chunk
         x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
-        x = x + self._rng.standard_normal(x.size) * self._comfort
         y, self._zi_hp = lfilter(self._b_hp, self._a_hp, x, zi=self._zi_hp)
         y, self._zi_lp = lfilter(self._b_lp, self._a_lp, y, zi=self._zi_lp)
-        out = np.clip(np.rint(y), _INT16_MIN, _INT16_MAX)
+        raw = self._rng.standard_normal(x.size)
+        tone, self._zi_tone = lfilter(self._tone_b, self._tone_a, raw, zi=self._zi_tone)
+        tone *= self._comfort / max(float(np.sqrt(np.mean(tone**2))), 1e-12)
+        out = np.clip(np.rint(y + tone), _INT16_MIN, _INT16_MAX)
         return out.astype(np.int16).tobytes()
 
     def reset(self) -> None:
         self._zi_hp = np.zeros(max(len(self._a_hp), len(self._b_hp)) - 1)
         self._zi_lp = np.zeros(max(len(self._a_lp), len(self._b_lp)) - 1)
+        self._zi_tone = np.zeros(max(len(self._tone_a), len(self._tone_b)) - 1)
         self._rng = np.random.default_rng(self._seed)
 
 
@@ -224,8 +392,144 @@ def load_bed(path: str | Path) -> bytes:
     return resample_to_16k(pcm, rate)
 
 
+def _near_field_process(bed: np.ndarray, sample_rate: int, rng: np.random.Generator) -> np.ndarray:
+    """Near-field bed coloration (C3): presence shelf + pre-delay.
+
+    A gentle boost of +2..4 dB (seeded) restricted to the 1–4 kHz presence
+    band (bandpassed copy added back), then an 8 ms pre-delay so the bed
+    reads as arriving from slightly beyond the mic instead of in-head.
+    """
+    from scipy.signal import butter, lfilter
+
+    shelf_db = float(rng.uniform(2.0, 4.0))
+    nyq = sample_rate / 2.0
+    b, a = butter(2, [1000.0 / nyq, 4000.0 / nyq], "bandpass")
+    shaped = bed + lfilter(b, a, bed) * (10.0 ** (shelf_db / 20.0))
+    predelay = int(round(NoiseStage.PREDELAY_S * sample_rate))
+    return np.concatenate([np.zeros(predelay), shaped[: shaped.size - predelay]])
+
+
+def _stitch_nonrepeating_base(
+    source: np.ndarray, sample_rate: int, rng: np.random.Generator
+) -> np.ndarray:
+    """≥8-minute base stitched from randomly ordered crossfaded segments (C2).
+
+    Segment starts/lengths are drawn seeded-uniform; adjacent segments are
+    forced apart by at least half a segment so the stitch never repeats the
+    same material back-to-back, and consecutive pieces overlap through a
+    linear crossfade — no loop point exists anywhere in the result.
+    """
+    xf = int(round(NoiseStage.XFADE_S * sample_rate))
+    min_len = min(int(NoiseStage.SEGMENT_MIN_S * sample_rate), source.size)
+    max_len = min(int(NoiseStage.SEGMENT_MAX_S * sample_rate), source.size)
+    target = int(round((NoiseStage.MIN_BASE_S + NoiseStage.XFADE_S) * sample_rate))
+    pieces: list[tuple[int, int]] = []
+    total = 0
+    prev_start = -(10**9)
+    while total < target:
+        length = int(rng.integers(min_len, max_len + 1))
+        start = prev_start
+        for _ in range(12):  # bounded re-draw: avoid back-to-back repetition
+            start = int(rng.integers(0, source.size - length + 1))
+            if abs(start - prev_start) >= max(length // 2, 1):
+                break
+        pieces.append((start, length))
+        total += length - (xf if len(pieces) > 1 else 0)
+        prev_start = start
+    out_len = sum(length for _, length in pieces) - xf * (len(pieces) - 1)
+    out = np.zeros(out_len, dtype=np.float64)
+    pos = 0
+    for k, (start, length) in enumerate(pieces):
+        seg = source[start : start + length]
+        if k == 0:
+            out[:length] = seg
+            pos = length
+            continue
+        # the new segment's head crossfades OVER the previous segment's tail
+        ov = min(xf, length)
+        out[pos - ov : pos] *= np.linspace(1.0, 0.0, ov)
+        out[pos - ov : pos] += seg[:ov] * np.linspace(0.0, 1.0, ov)
+        rest = length - ov
+        out[pos : pos + rest] += seg[ov:]
+        pos += rest
+    return out
+
+
+def _extract_event_bursts(bed: np.ndarray, sample_rate: int) -> list[np.ndarray]:
+    """Top ~12 highest-crest-factor bursts from the source bed (C2 events).
+
+    A 20 ms-frame analysis flags frames whose peak exceeds the local median
+    RMS (±5 s window) by ≥10 dB; contiguous flagged frames are bridged into
+    bursts, ranked by crest factor (burst peak / burst RMS) with mild
+    non-maximum suppression against already-picked spans, and edge-faded to
+    click-safe event samples.
+    """
+    from scipy.ndimage import median_filter
+
+    hop = int(round(NoiseStage.FRAME_S * sample_rate))
+    n_frames = bed.size // hop
+    if n_frames == 0:
+        return []
+    frames = bed[: n_frames * hop].reshape(n_frames, hop)
+    frame_rms = np.sqrt(np.mean(frames**2, axis=1))
+    frame_peak = np.max(np.abs(frames), axis=1)
+    win = 2 * int(round(NoiseStage.MEDIAN_WIN_S / NoiseStage.FRAME_S)) + 1
+    floor = np.maximum(median_filter(frame_rms, size=win, mode="nearest"), 1e-9)
+    mask = frame_peak > floor * 10.0 ** (NoiseStage.EVENT_THRESHOLD_DB / 20.0)
+    idx = np.flatnonzero(mask)
+    if idx.size == 0:
+        return []
+    bridge = int(round(NoiseStage.BRIDGE_S / NoiseStage.FRAME_S))
+    runs: list[tuple[int, int]] = []
+    start = prev = int(idx[0])
+    for i in idx[1:]:
+        i = int(i)
+        if i - prev <= bridge + 1:
+            prev = i
+        else:
+            runs.append((start, prev))
+            start = prev = i
+    runs.append((start, prev))
+    candidates: list[tuple[float, int, int]] = []
+    for f_start, f_end in runs:
+        s = f_start * hop
+        e = min((f_end + 1) * hop, bed.size)
+        dur = e - s
+        if not (
+            int(NoiseStage.EVENT_MIN_S * sample_rate)
+            <= dur
+            <= int(NoiseStage.EVENT_MAX_S * sample_rate)
+        ):
+            continue
+        seg = bed[s:e]
+        seg_rms = float(np.sqrt(np.mean(seg**2)))
+        if seg_rms <= 0.0:
+            continue
+        crest = float(frame_peak[f_start : f_end + 1].max()) / seg_rms
+        candidates.append((crest, s, e))
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    picked: list[tuple[int, int]] = []
+    for _, s, e in candidates:
+        if len(picked) >= NoiseStage.EVENT_TOP_N:
+            break
+        span = max(e - s, 1)
+        if any(max(0, min(e, pe) - max(s, ps)) / max(span, pe - ps, 1) > 0.3 for ps, pe in picked):
+            continue
+        picked.append((s, e))
+    fade = int(round(NoiseStage.EVENT_FADE_S * sample_rate))
+    events: list[np.ndarray] = []
+    for s, e in picked:
+        wave_ = bed[s:e].copy()
+        f = min(fade, wave_.size // 2)
+        ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(f) / f)) if f > 0 else np.zeros(0)
+        wave_[:f] *= ramp
+        wave_[wave_.size - f :] *= ramp[::-1]
+        events.append(wave_)
+    return events
+
+
 class NoiseStage:
-    """Continuous looped noise bed mixed under the user channel (spec §11.2).
+    """Continuous noise bed mixed under the user channel (spec §11.2).
 
     SNR reference choice: the bed gain is computed ONCE against a FIXED
     reference speech RMS (default −20 dBFS, or the caller-measured RMS of the
@@ -238,8 +542,40 @@ class NoiseStage:
 
     The bed position persists across ``transform()`` calls (the bed continues
     seamlessly from chunk to chunk, looping); ``reset()`` rewinds to the
-    start of the bed.
+    stage's start position. ``start_offset_samples`` gives the trial its own
+    bed phase — the chain builder derives it deterministically from
+    ``spec.seed``, so same-seed replays are identical while different trials
+    no longer all start from bed sample 0.
+
+    **Dynamic event beds** (``dynamic_events=True``, C2/F2): instead of the
+    short looped source, the stage builds a ≥8-minute non-repeating base by
+    concatenating randomly-ordered crossfaded segments of the source, colors
+    it with near-field processing (presence shelf + 8 ms pre-delay), and
+    schedules the top ~12 highest-crest bursts detected in the source as
+    Poisson-style replay events (mean one per 25 s). Each event's gain puts
+    its peak within [speech_ref_rms × 1.0 … ×0.5] — momentarily louder than
+    or comparable to speech, i.e. VAD-provocative (F2). Everything derives
+    from ``seed``: same seed → identical audio; ``reset()`` rewinds both the
+    base position and the event timeline cleanly.
     """
+
+    SAMPLE_RATE = 16_000
+
+    #: dynamic-bed construction constants (C2/F2).
+    MIN_BASE_S = 480.0  # ≥8 minutes of non-repeating base
+    SEGMENT_MIN_S = 15.0
+    SEGMENT_MAX_S = 25.0
+    XFADE_S = 0.5
+    PREDELAY_S = 0.008
+    FRAME_S = 0.020  # burst-analysis frame (also the chunk granularity)
+    MEDIAN_WIN_S = 5.0  # local-median window for the crest threshold
+    BRIDGE_S = 0.06  # gaps ≤ this between flagged frames merge into one burst
+    EVENT_THRESHOLD_DB = 10.0  # frame peak over local median RMS
+    EVENT_TOP_N = 12
+    EVENT_MIN_S = 0.08
+    EVENT_MAX_S = 1.5
+    EVENT_FADE_S = 0.010
+    EVENT_MEAN_INTERVAL_S = 25.0  # Poisson mean inter-arrival time
 
     def __init__(
         self,
@@ -247,6 +583,9 @@ class NoiseStage:
         snr_db: float,
         *,
         speech_ref_rms: float | None = None,
+        start_offset_samples: int = 0,
+        dynamic_events: bool = False,
+        seed: int = 0,
     ) -> None:
         bed = np.frombuffer(bed_pcm_16k, dtype=np.int16).astype(np.float64)
         if bed.size == 0:
@@ -256,21 +595,86 @@ class NoiseStage:
             raise ValueError("noise bed is pure silence (zero RMS)")
         self.snr_db = snr_db
         ref = SPEECH_REF_RMS_DEFAULT if speech_ref_rms is None else float(speech_ref_rms)
-        # target bed RMS so that ref / bed_rms == snr_db
-        self._bed = bed * (ref / (10.0 ** (snr_db / 20.0)) / bed_rms)
-        self._pos = 0
+        self._ref_rms = ref
+        self._dynamic = bool(dynamic_events)
+        self._events: list[tuple[int, np.ndarray]] = []
+        self._t_abs = 0
+        self._ev_i = 0
+        if not self._dynamic:
+            # target bed RMS so that ref / bed_rms == snr_db (legacy path)
+            self._bed = bed * (ref / (10.0 ** (snr_db / 20.0)) / bed_rms)
+            self._start = int(start_offset_samples) % self._bed.size
+            self._pos = self._start
+            return
+        rng_stitch, rng_sched, rng_shelf = (
+            np.random.default_rng(s) for s in np.random.SeedSequence(int(seed)).spawn(3)
+        )
+        processed = _near_field_process(bed, self.SAMPLE_RATE, rng_shelf)
+        base = _stitch_nonrepeating_base(processed, self.SAMPLE_RATE, rng_stitch)
+        base_rms = float(np.sqrt(np.mean(base**2)))
+        self._bed = base * (ref / (10.0 ** (snr_db / 20.0)) / base_rms)
+        self._start = int(start_offset_samples) % self._bed.size
+        self._pos = self._start
+        bursts = _extract_event_bursts(bed, self.SAMPLE_RATE)
+        peaks = [float(np.max(np.abs(w))) for w in bursts]
+        t_samples = 0.0
+        while bursts:
+            t_samples += float(rng_sched.exponential(self.EVENT_MEAN_INTERVAL_S)) * self.SAMPLE_RATE
+            if t_samples >= self._bed.size:
+                break
+            k = int(rng_sched.integers(0, len(bursts)))
+            # F2: event peak within [ref × 1.0 … ×0.5] (≈ VAD-provocative),
+            # plus a small seeded jitter on the target before clamping.
+            target = ref * 10.0 ** (rng_sched.uniform(-6.0, 0.0) / 20.0)
+            target *= 10.0 ** (rng_sched.uniform(-0.5, 0.5) / 20.0)
+            target = float(np.clip(target, ref * 0.5, ref * 1.05))
+            self._events.append((int(t_samples), bursts[k] * (target / max(peaks[k], 1.0))))
+
+    @property
+    def base_duration_s(self) -> float:
+        """Duration of the mixed bed (stitched base when dynamic), seconds."""
+        return self._bed.size / self.SAMPLE_RATE
+
+    @property
+    def scheduled_events(self) -> list[tuple[int, float]]:
+        """Dynamic mode: [(timeline sample, event peak)] for inspection/tests."""
+        return [(start, float(np.max(np.abs(w)))) for start, w in self._events]
 
     def transform(self, chunk: bytes) -> bytes:
         if not chunk:
             return chunk
         samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
-        idx = (self._pos + np.arange(samples.size)) % self._bed.size
-        self._pos = int((self._pos + samples.size) % self._bed.size)
-        mixed = np.clip(np.rint(samples + self._bed[idx]), _INT16_MIN, _INT16_MAX)
-        return mixed.astype(np.int16).tobytes()
+        if self._dynamic:
+            n = samples.size
+            t0 = self._t_abs
+            idx = (self._start + t0 + np.arange(n)) % self._bed.size
+            mix = samples + self._bed[idx]
+            t1 = t0 + n
+            while self._ev_i < len(self._events):
+                start, wave_ = self._events[self._ev_i]
+                if start + wave_.size > t0:
+                    break
+                self._ev_i += 1
+            for j in range(self._ev_i, len(self._events)):
+                start, wave_ = self._events[j]
+                if start >= t1:
+                    break
+                lo = max(start, t0)
+                hi = min(start + wave_.size, t1)
+                mix[lo - t0 : hi - t0] += wave_[lo - start : hi - start]
+            self._t_abs = t1
+        else:
+            idx = (self._pos + np.arange(samples.size)) % self._bed.size
+            self._pos = int((self._pos + samples.size) % self._bed.size)
+            mix = samples + self._bed[idx]
+        return np.clip(np.rint(mix), _INT16_MIN, _INT16_MAX).astype(np.int16).tobytes()
 
     def reset(self) -> None:
-        self._pos = 0
+        if self._dynamic:
+            self._t_abs = 0
+            self._ev_i = 0
+        else:
+            self._pos = self._start
 
 
 # --------------------------------------------------------- degradation axis
@@ -336,13 +740,21 @@ class MuLawStage:
 
 
 class DropStage:
-    """Stochastic whole-chunk drops (spec §11.3, e.g. 0.5–2%).
+    """Stochastic whole-chunk drops with G.711-PLC-style concealment (§11.3).
 
-    A dropped chunk is replaced with an equal-length silence chunk (the
-    packet never arrived; the playout side of a real receiver would render
-    silence), so stream timing and byte counts are preserved. The RNG is
-    seeded per trial for reproducibility; ``reset()`` re-seeds.
+    A dropped chunk is NOT rendered as digital zeros: the receiver-side
+    packet-loss concealment of a real phone repeats the last good chunk,
+    attenuated 50% per consecutive lost chunk (first drop ×0.5, second
+    consecutive drop ×0.25, …) — a honest approximation of G.711 PLC wave
+    repetition without a full pitch-synchronous overlap-add. The very first
+    drop before any previous audio has nothing to repeat and stays zeros.
+    Stream timing and byte counts are always preserved (the replacement is
+    exactly ``len(chunk)`` bytes). The RNG is seeded per trial for
+    reproducibility; ``reset()`` re-seeds and clears the PLC history.
     """
+
+    #: attenuation per consecutive dropped chunk (G.711-PLC approximation).
+    PLC_DECAY = 0.5
 
     def __init__(self, drop_pct: float, seed: int) -> None:
         if not 0.0 <= drop_pct <= 100.0:
@@ -350,14 +762,31 @@ class DropStage:
         self.drop_pct = drop_pct
         self._seed = seed
         self._rng = random.Random(seed)
+        self._prev = np.zeros(0, dtype=np.float64)
+        self._consec = 0
 
     def transform(self, chunk: bytes) -> bytes:
-        if chunk and self._rng.random() * 100.0 < self.drop_pct:
-            return b"\x00" * len(chunk)
+        if not chunk:
+            return chunk
+        if self._rng.random() * 100.0 < self.drop_pct:
+            n = len(chunk) // 2
+            tail = b"\x00" if len(chunk) % 2 else b""
+            if self._prev.size == 0:
+                return b"\x00" * len(chunk)
+            self._consec += 1
+            ref = self._prev[:n]
+            if ref.size < n:
+                ref = np.concatenate([ref, np.zeros(n - ref.size)])
+            out = np.clip(np.rint(ref * self.PLC_DECAY**self._consec), _INT16_MIN, _INT16_MAX)
+            return out.astype(np.int16).tobytes() + tail
+        self._prev = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        self._consec = 0
         return chunk
 
     def reset(self) -> None:
         self._rng = random.Random(self._seed)
+        self._prev = np.zeros(0, dtype=np.float64)
+        self._consec = 0
 
 
 class JitterStage:
@@ -404,6 +833,56 @@ class JitterStage:
     def reset(self) -> None:
         self._rng = random.Random(self._seed)
         self._held = None
+
+
+class VolumeFluctuationStage:
+    """Slow seeded gain wander within ±3 dB on the degraded line (G1).
+
+    Models the paper's connection-degradation axis (App G.1): a real mobile
+    connection's level drifts as AGC/handoffs retarget gain. Implemented as
+    an Ornstein-Uhlenbeck-style first-order smoothed random walk: white
+    noise through a one-pole lowpass with time constant τ ≈ 2 s, hard-clamped
+    to ±3 dB so the total excursion bound is structural. Filter state carries
+    across chunks (chunked output equals one-shot output); the gain is applied
+    multiplicatively with clip-safe int16 rounding. Seeded per trial;
+    ``reset()`` re-seeds and clears the filter state.
+    """
+
+    MAX_WANDER_DB = 3.0
+    TAU_S = 2.0
+    WANDER_STD_DB = 1.2  # stationary σ of the unclamped walk: rarely hits the clamp
+
+    def __init__(self, seed: int, sample_rate: int = 16_000) -> None:
+        self._seed = seed
+        self._sample_rate = float(sample_rate)
+        alpha = 1.0 - float(np.exp(-1.0 / (self.TAU_S * self._sample_rate)))
+        self._b = np.array([alpha])
+        self._a = np.array([1.0, -(1.0 - alpha)])
+        self._sigma = self.WANDER_STD_DB * float(np.sqrt((2.0 - alpha) / alpha))
+        self.reset()
+
+    @property
+    def gain_db(self) -> float:
+        """Most recently applied gain in dB (bounded to ±MAX_WANDER_DB)."""
+        return self._gain_last
+
+    def transform(self, chunk: bytes) -> bytes:
+        from scipy.signal import lfilter
+
+        if not chunk:
+            return chunk
+        x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        eps = self._rng.standard_normal(x.size) * self._sigma
+        y, self._zi = lfilter(self._b, self._a, eps, zi=self._zi)
+        y = np.clip(y, -self.MAX_WANDER_DB, self.MAX_WANDER_DB)
+        self._gain_last = float(y[-1])
+        out = np.clip(np.rint(x * 10.0 ** (y / 20.0)), _INT16_MIN, _INT16_MAX)
+        return out.astype(np.int16).tobytes()
+
+    def reset(self) -> None:
+        self._zi = np.zeros(max(len(self._a), len(self._b)) - 1)
+        self._rng = np.random.default_rng(self._seed)
+        self._gain_last = 0.0
 
 
 # ------------------------------------------------------------- chain builder
@@ -464,15 +943,29 @@ def chain_and_directives(
 ) -> tuple[PerturbationChain, Directives]:
     """PerturbationSpec → (audio chain, worker directives).
 
-    Chain order: SCENE (AGC → Room) → NOISE → MIC_CHANNEL → DEGRADATION.
+    Chain order: SCENE (Room → [Noise] → AGC → MicChannel) → DEGRADATION.
 
     Scene stages wrap all trials (spec=None included) when ``scene=True``
     (the default): the model always hears the caller through a mic channel
-    with AGC and early reflections. Pass ``scene=False`` in tests that need
-    to assert the bare noise/degradation stage list.
+    with a single-channel AGC. The AGC deliberately sits AFTER NoiseStage
+    (a phone's one AGC over voice+bed); its floor-adaptive gate freezes gain
+    through bed-only chunks so vocal effort survives as delivered SNR.
+
+    When the noise spec's bed names a known room environment the RoomStage
+    matches it: with a spec seed present the voice is convolved with a
+    synthesized environment IR at a wet mix drawn uniform(0.10, 0.30) from
+    the chain seed (C3 proximity persona); unknown environments keep the
+    legacy taps. A present ``spec.seed`` also deterministically offsets the
+    bed phase (per-trial bed position). Pass ``scene=False`` in tests that
+    need to assert the bare noise/degradation stage list.
+
+    NoiseSpec.dynamic_events=True upgrades the bed to the C2 dynamic event
+    scene (≥8 min stitched base + Poisson burst events); DegradationSpec.
+    volume_fluctuation=True appends VolumeFluctuationStage LAST on the line.
 
     Degradation internal order: μ-law (the codec) → drops (lost packets of
-    the *coded* stream) → jitter (delayed delivery of whatever survived).
+    the *coded* stream, PLC-concealed) → jitter (delayed delivery of
+    whatever survived) → [volume fluctuation].
 
     The accent / behavior / barge-in axes produce no chain stage; they are
     returned as :class:`Directives` for the trial worker (TTS profile,
@@ -480,13 +973,41 @@ def chain_and_directives(
     """
     stages: list[PerturbationStage] = []
     seed = spec.seed if spec is not None and spec.seed is not None else 0
+    seed_seq = np.random.SeedSequence(seed)
+    room_seq, vf_seq = seed_seq.spawn(2)
+    environment = (
+        spec.noise.bed
+        if spec is not None and spec.noise is not None and spec.noise.bed in RoomStage.ENVIRONMENTS
+        else None
+    )
     if scene:
-        stages.append(AgcStage())
-        stages.append(RoomStage())
+        if environment is not None:
+            # C3 proximity persona: wet mix from the chain seed; ir_seed is a
+            # spawned-child state so the IR stream never correlates with other
+            # consumers of the same trial seed (RoomStage salts it per env).
+            room_rng = np.random.default_rng(room_seq)
+            wet_mix = float(room_rng.uniform(0.10, 0.30))
+            ir_seed = int(room_seq.generate_state(1, dtype=np.uint32)[0])
+            stages.append(RoomStage(environment=environment, ir_wet_mix=wet_mix, ir_seed=ir_seed))
+        else:
+            stages.append(RoomStage())
     if spec is not None and spec.noise is not None:
         bed_pcm = load_bed(resolve_bed_path(spec.noise.bed, bed_dir))
-        stages.append(NoiseStage(bed_pcm, spec.noise.snr_db, speech_ref_rms=speech_ref_rms))
+        # deterministic per-trial bed phase from the spec seed (even-aligned)
+        offset = (seed * 7919) % max(len(bed_pcm) // 2, 1)
+        offset -= offset % 2
+        stages.append(
+            NoiseStage(
+                bed_pcm,
+                spec.noise.snr_db,
+                speech_ref_rms=speech_ref_rms,
+                start_offset_samples=offset,
+                dynamic_events=spec.noise.dynamic_events,
+                seed=seed,
+            )
+        )
     if scene:
+        stages.append(AgcStage())
         stages.append(MicChannelStage(seed=seed))
     if spec is not None and spec.degradation is not None:
         deg = spec.degradation
@@ -496,6 +1017,9 @@ def chain_and_directives(
             stages.append(DropStage(deg.drop_pct, seed))
         if deg.jitter_ms > 0.0:
             stages.append(JitterStage(deg.jitter_ms, seed))
+        if deg.volume_fluctuation:
+            vf_seed = int(vf_seq.generate_state(1, dtype=np.uint32)[0])
+            stages.append(VolumeFluctuationStage(vf_seed))
     directives = (
         Directives()
         if spec is None

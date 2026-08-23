@@ -28,6 +28,20 @@ S2S rules implemented exactly per §7.5:
   a ``user_speech_end`` with ``cancelled: true`` while an agent segment
   started during the user's speech yields ``[assistant interrupts]`` /
   ``[likely cut off by assistant]`` (flag ``likely_cut_off_by_assistant``).
+* **Backchannels** (realism plan D1): caller utterances whose
+  ``user_speech_start`` carries no explicit ``turn_index`` are not
+  conversational turns — they are excluded from turn indexing and from the
+  linear trace entirely, and listed on ``Trace.backchannels``
+  (timestamp + duration [+ text]) instead. A span qualifies as a
+  backchannel when it has recognized text or pairs with a ``user_backchannel``
+  bus event; an un-indexed span with neither stays on the noise-only
+  rollback path (legacy behavior, byte-deterministic on old fixtures).
+* **Self-truncation** (realism plan G4 / EVA App E.1/M.1.1): an utterance
+  ending <150 ms after its start, or flushed with no opposite-side speech
+  inside it (agent ``interrupted`` with no barging user segment; user
+  ``cancelled`` with no barging agent segment), was likely cut off by its
+  own speaker — decorated ``[speaker likely cut itself off]``, completing
+  the five-tag EVA interruption set (``INTERRUPTION_TAGS``).
 * **Late-fragment hold** (§7.5 edge case b): output-transcription fragments
   are grouped into utterances split on ``finished: true`` and paired with
   agent playout segments *in order*, so fragments that arrive after a
@@ -51,24 +65,60 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from eval_schemas import AuditEvent, AuditEventType, BusEvent, BusEventType
 
 __all__ = [
     "AgentSegment",
+    "Backchannel",
+    "INTERRUPTION_TAGS",
+    "SELF_TRUNCATION_MS",
     "ToolCallRecord",
     "Trace",
     "TraceEntry",
     "TurnRecord",
     "UserSegment",
     "build_trace",
+    "has_turn_index",
     "load_audit_events",
     "load_bus_events",
 ]
 
 # ---------------------------------------------------------------------------
+# Interruption tag set (realism plan G4, EVA App E.1/M.1.1)
+# ---------------------------------------------------------------------------
+
+#: The complete EVA interruption-tag vocabulary emitted into transcripts.
+INTERRUPTION_TAGS: tuple[str, ...] = (
+    "[user interrupts]",  # barging caller entry (prefix)
+    "[assistant interrupts]",  # barging agent entry (prefix)
+    "[likely cut off by user]",  # agent utterance cut by the caller (suffix)
+    "[likely cut off by assistant]",  # caller utterance cut by the agent (suffix)
+    "[speaker likely cut itself off]",  # self-truncation, no opposite side
+)
+
+#: An utterance ending within this window of its start was likely truncated
+#: by its own speaker (endpointing artifact / TTS flush), not completed.
+SELF_TRUNCATION_MS = 150.0
+
+#: Max distance from a ``user_backchannel`` event to a span boundary for the
+#: two to pair as one murmur (worker emits the marker right after speaking).
+BACKCHANNEL_PAIRING_WINDOW_MS = 2000.0
+
+# ---------------------------------------------------------------------------
 # Loaders
 # ---------------------------------------------------------------------------
+
+
+def has_turn_index(event: BusEvent) -> bool:
+    """True when a bus event carries an explicit conversational turn index.
+
+    Backchannel utterances (D1) are spoken without ``turn_index``; this is
+    the shared predicate separating them from turn-indexed caller speech.
+    """
+    extra = event.__pydantic_extra__ or {}
+    return "turn_index" in extra or event.turn is not None
 
 
 def load_bus_events(path: str | Path) -> list[BusEvent]:
@@ -110,6 +160,7 @@ class AgentSegment:
     text: str = ""  # paired output_transcription utterance
     turn_index: int | None = None
     cut_by_user: bool = False  # interrupted AND a user segment opened mid-playout
+    self_cut_off: bool = False  # flushed with no barger, or ended < SELF_TRUNCATION_MS
 
 
 @dataclass
@@ -120,16 +171,37 @@ class UserSegment:
     end_ms: float | None = None
     cancelled: bool = False
     turn_hint: int | None = None  # emitter's ``turn_index`` field (advisory only)
+    indexed: bool = True  # False: no explicit turn_index on start (backchannel)
     intended_text: str = ""  # bus ``user_speech`` text
     transcript_text: str = ""  # concatenated input_transcription fragments
     noise_only: bool = False
     merged: bool = False
     turn_index: int | None = None
     cut_by_agent: bool = False  # cancelled AND an agent segment started mid-speech
+    self_cut_off: bool = False  # cancelled with no barger, or ended < SELF_TRUNCATION_MS
 
     @property
     def text(self) -> str:
         return self.transcript_text or self.intended_text
+
+
+@dataclass
+class Backchannel:
+    """A caller murmur priced out of the conversation (realism plan D1).
+
+    Spoken without a ``turn_index`` while the agent holds the floor; kept
+    here (timestamp + duration + recognized text) instead of the turn table.
+    """
+
+    start_ms: float
+    end_ms: float | None = None
+    text: str = ""
+
+    @property
+    def duration_ms(self) -> float | None:
+        if self.end_ms is None:
+            return None
+        return self.end_ms - self.start_ms
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +282,7 @@ class Trace:
     entries: list[TraceEntry] = field(default_factory=list)
     turns: list[TurnRecord] = field(default_factory=list)
     rolled_back_user_segments: list[UserSegment] = field(default_factory=list)
+    backchannels: list[Backchannel] = field(default_factory=list)
 
     def turn(self, index: int) -> TurnRecord:
         for t in self.turns:
@@ -243,6 +316,9 @@ def _segment_bus(
             open_user = UserSegment(
                 start_ms=e.timestamp_ms,
                 turn_hint=extra.get("turn_index", e.turn),
+                # Backchannels are spoken WITHOUT turn_index (D1); its absence
+                # is the marker that this span must not index a turn.
+                indexed=has_turn_index(e),
             )
             user_segments.append(open_user)
         elif e.type == BusEventType.USER_SPEECH_END:
@@ -365,6 +441,80 @@ def _mark_interruptions(
     for u in user_segments:
         if u.cancelled and u.end_ms is not None:
             u.cut_by_agent = any(u.start_ms < a.start_ms < u.end_ms for a in agent_segments)
+    # Self-truncation (G4): a flush with no opposite-side speech inside the
+    # utterance, or an utterance ending almost immediately after it started.
+    for a in agent_segments:
+        duration = a.end_ms - a.start_ms if a.end_ms is not None else None
+        a.self_cut_off = (a.interrupted and not a.cut_by_user) or (
+            duration is not None and duration < SELF_TRUNCATION_MS
+        )
+    for u in user_segments:
+        if u.noise_only:
+            continue  # no acoustic content to truncate; stays on the rollback path
+        duration = u.end_ms - u.start_ms if u.end_ms is not None else None
+        u.self_cut_off = (u.cancelled and not u.cut_by_agent) or (
+            duration is not None and duration < SELF_TRUNCATION_MS
+        )
+
+
+# ---------------------------------------------------------------------------
+# Backchannels (realism plan D1)
+# ---------------------------------------------------------------------------
+
+
+def _distance_to_span(event_ts: float, start_ms: float, end_ms: float | None) -> float:
+    """Distance from ``event_ts`` to the [start, end] span (0 when inside)."""
+    if event_ts < start_ms:
+        return start_ms - event_ts
+    if end_ms is None or event_ts <= end_ms:
+        return 0.0
+    return event_ts - end_ms
+
+
+def _collect_backchannels(
+    user_segments: list[UserSegment], bus_events: list[BusEvent]
+) -> tuple[list[UserSegment], list[UserSegment], list[BusEvent]]:
+    """Partition un-indexed user spans into backchannels vs noise rollbacks.
+
+    A span whose ``user_speech_start`` carried no explicit ``turn_index`` is
+    a backchannel iff it has recognized text (input transcription) or pairs
+    with a ``user_backchannel`` bus event within
+    :data:`BACKCHANNEL_PAIRING_WINDOW_MS`; otherwise it keeps the legacy
+    noise-only rollback path. Marker tokens fill spans with no transcript.
+    Returns ``(backchannel_spans, rollback_spans, unmatched_markers)`` in
+    chronological order; an unmatched marker found no span to pair with.
+    """
+    markers = sorted(
+        (e for e in bus_events if e.type == "user_backchannel"),
+        key=lambda e: e.timestamp_ms,
+    )
+    candidates = [u for u in user_segments if not u.indexed]
+    unmatched: list[BusEvent] = []
+
+    for marker in markers:
+        best: UserSegment | None = None
+        best_distance = BACKCHANNEL_PAIRING_WINDOW_MS
+        for span in candidates:
+            distance = _distance_to_span(marker.timestamp_ms, span.start_ms, span.end_ms)
+            if distance < best_distance:
+                best, best_distance = span, distance
+        if best is None:
+            unmatched.append(marker)
+        elif (token := marker.text or "") and not best.text.strip():
+            best.transcript_text = token  # murmur token fills an unrecognized span
+
+    # Single chronological pass keeps all output lists timestamp-ordered.
+    backchannels: list[UserSegment] = []
+    rolled_back: list[UserSegment] = []
+    for u in user_segments:
+        if u.indexed:
+            if u.noise_only:
+                rolled_back.append(u)
+        elif u.text.strip():
+            backchannels.append(u)
+        else:
+            rolled_back.append(u)
+    return backchannels, rolled_back, unmatched
 
 
 # ---------------------------------------------------------------------------
@@ -374,22 +524,57 @@ def _mark_interruptions(
 _PRIO = {"user": 0, "tool_call": 1, "tool_response": 2, "agent": 3}
 
 
-def build_trace(bus_events: list[BusEvent], audit_events: list[AuditEvent]) -> Trace:
-    """Build the derived conversation trace from the two log streams."""
+def build_trace(
+    bus_events: list[BusEvent],
+    audit_events: list[AuditEvent],
+    *,
+    user_text_source: Literal["as_heard", "authored"] = "as_heard",
+) -> Trace:
+    """Build the derived conversation trace from the two log streams.
+
+    ``as_heard`` (the default) renders caller text from the benchmarked
+    agent's input transcription, falling back to the simulator-authored bus
+    text. This remains the scoring view: perturbations are expected to affect
+    what the agent hears.
+
+    ``authored`` renders caller text from the simulator's pre-perturbation
+    ``user_speech`` event, falling back to input transcription only when an
+    authored event is unavailable. The validation gate uses this view when
+    deciding whether the simulator followed its decision tree; otherwise an
+    intentional noisy channel can be mistaken for simulator corruption.
+    Agent text and all timing, tool, and interruption evidence are identical
+    in both views.
+    """
+    if user_text_source not in {"as_heard", "authored"}:
+        raise ValueError(f"unsupported user_text_source: {user_text_source}")
+
+    def rendered_user_text(segment: UserSegment) -> str:
+        if user_text_source == "authored":
+            return segment.intended_text or segment.transcript_text
+        return segment.transcript_text or segment.intended_text
+
     user_segments, agent_segments, speech_texts = _segment_bus(bus_events)
     _attach_intended_text(user_segments, speech_texts)
     _attach_transcripts(user_segments, agent_segments, audit_events)
     for u in user_segments:
-        u.noise_only = not u.text.strip()
+        u.noise_only = not rendered_user_text(u).strip()
     _mark_interruptions(user_segments, agent_segments)
 
     trace = Trace()
-    trace.rolled_back_user_segments = [u for u in user_segments if u.noise_only]
+    backchannel_spans, rolled_back, unmatched_markers = _collect_backchannels(
+        user_segments, bus_events
+    )
+    trace.backchannels = sorted(
+        [Backchannel(u.start_ms, u.end_ms, u.text) for u in backchannel_spans]
+        + [Backchannel(e.timestamp_ms, None, e.text or "") for e in unmatched_markers],
+        key=lambda b: b.start_ms,
+    )
+    trace.rolled_back_user_segments = rolled_back
 
     # Chronological walk items: (ts, priority, kind, obj)
     items: list[tuple[float, int, str, object]] = []
     for u in user_segments:
-        if not u.noise_only:
+        if not u.noise_only and u.indexed:  # D1: un-indexed spans never index a turn
             items.append((u.start_ms, _PRIO["user"], "user", u))
     for a in agent_segments:
         items.append((a.start_ms, _PRIO["agent"], "agent", a))
@@ -431,8 +616,9 @@ def build_trace(bus_events: list[BusEvent], audit_events: list[AuditEvent]) -> T
             if rec.user_start_ms is None:
                 rec.user_start_ms = u.start_ms
             rec.user_end_ms = u.end_ms if u.end_ms is not None else rec.user_end_ms
-            rec.user_text = (rec.user_text + " " + u.text).strip()
-            entry = TraceEntry(kind="user", turn_index=current, timestamp_ms=ts, text=u.text)
+            user_text = rendered_user_text(u)
+            rec.user_text = (rec.user_text + " " + user_text).strip()
+            entry = TraceEntry(kind="user", turn_index=current, timestamp_ms=ts, text=user_text)
             user_entry_by_segment[id(u)] = entry
             trace.entries.append(entry)
         elif kind == "agent":
@@ -494,6 +680,9 @@ def build_trace(bus_events: list[BusEvent], audit_events: list[AuditEvent]) -> T
     _annotate_interruptions(
         trace, turns, user_segments, agent_segments, agent_entry_by_segment, user_entry_by_segment
     )
+    _annotate_self_cutoffs(
+        agent_segments, user_segments, agent_entry_by_segment, user_entry_by_segment
+    )
 
     trace.turns = [turns[i] for i in sorted(turns)]
     return trace
@@ -551,3 +740,32 @@ def _annotate_interruptions(
                 a_entry = agent_entry_by_segment.get(id(a))
                 if a_entry is not None and "[assistant interrupts]" not in a_entry.prefix:
                     a_entry.prefix.append("[assistant interrupts]")
+
+
+def _annotate_self_cutoffs(
+    agent_segments: list[AgentSegment],
+    user_segments: list[UserSegment],
+    agent_entry_by_segment: dict[int, TraceEntry],
+    user_entry_by_segment: dict[int, TraceEntry],
+) -> None:
+    """Tag self-truncations (G4): ``[speaker likely cut itself off]``.
+
+    Fires on an utterance ending < :data:`SELF_TRUNCATION_MS` after its start
+    or flushed with no opposite-side speech inside it. Mutually exclusive
+    with the barge-in cut-off tags by construction (``_mark_interruptions``
+    only sets ``self_cut_off`` when the opposite side did not cause the cut).
+    Backchannel/noise spans have no trace entries and are skipped naturally.
+    """
+    tag = "[speaker likely cut itself off]"
+
+    def _tag(entries_by_segment: dict[int, TraceEntry], seg: AgentSegment | UserSegment) -> None:
+        if not seg.self_cut_off:
+            return
+        entry = entries_by_segment.get(id(seg))
+        if entry is not None and tag not in entry.suffix:
+            entry.suffix.append(tag)
+
+    for a in agent_segments:
+        _tag(agent_entry_by_segment, a)
+    for u in user_segments:
+        _tag(user_entry_by_segment, u)

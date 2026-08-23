@@ -74,6 +74,49 @@ def sample_api_run(run_id: str = RUN_ID) -> Run:
     )
 
 
+def typed_speech_scenario_payload(scenario_id: str = "typed-speech") -> dict[str, Any]:
+    """Small valid harness-evidence scenario for API boundary tests."""
+
+    return {
+        "scenario_id": scenario_id,
+        "domain": "zomato-rider-support",
+        "intent_type": "single",
+        "user_goal": "Get help with a delivery",
+        "persona_id": "patient",
+        "decision_tree": [
+            {
+                "node_id": "ask-rider-id",
+                "condition": "Agent asks for the rider identifier",
+                "action": "Reveal rider id RID-123",
+                "evidence_kind": "speech_prompt",
+                "required_agent_speech": [
+                    {
+                        "predicate_id": "ask-rider-id-v1",
+                        "required_concepts": [
+                            {
+                                "concept_id": "rider",
+                                "variants": [
+                                    {"variant_id": "en-rider", "text": "rider"},
+                                    {"variant_id": "hi-rider", "text": "राइडर"},
+                                ],
+                            },
+                            {
+                                "concept_id": "identifier",
+                                "variants": [
+                                    {"variant_id": "en-id", "text": "id"},
+                                    {"variant_id": "hi-id", "text": "आईडी"},
+                                ],
+                            },
+                        ],
+                        "negation_cues": ["not", "नहीं"],
+                    }
+                ],
+            }
+        ],
+        "entities": [{"type": "rider_id", "value": "RID-123"}],
+    }
+
+
 async def seed_run(store: TrialStore, run_id: str = RUN_ID) -> tuple[Run, list[dict[str, Any]]]:
     """Create the run and drive all 36 trials to ``scored`` with the
     known score patterns (via the real TrialStore state machine)."""

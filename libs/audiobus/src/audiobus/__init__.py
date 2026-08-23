@@ -24,7 +24,7 @@ from audiobus.types import (
     WallClock,
     pcm_duration_ms,
 )
-from audiobus.uplink import Pacer, chunk_pcm, resample_to_16k
+from audiobus.uplink import Pacer, StreamingResampler16k, chunk_pcm, resample_to_16k
 
 __all__ = [
     "BYTES_PER_SAMPLE",
@@ -42,6 +42,7 @@ __all__ = [
     "MicStream",
     "NoopStage",
     "Pacer",
+    "StreamingResampler16k",
     "PerturbationChain",
     "PerturbationStage",
     "PlayoutQueue",

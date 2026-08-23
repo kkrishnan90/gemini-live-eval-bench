@@ -12,6 +12,7 @@ members = [
     "api",
     "audiobus",
     "eval-aggregation",
+    "eval-evidence",
     "eval-gate",
     "eval-judges",
     "eval-metrics",
@@ -69,6 +70,7 @@ version = "0.0.1"
 source = { editable = "services/api" }
 dependencies = [
     { name = "eval-aggregation" },
+    { name = "eval-evidence" },
     { name = "eval-gate" },
     { name = "eval-schemas" },
     { name = "fastapi" },
@@ -91,6 +93,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "eval-aggregation", editable = "libs/aggregation" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-gate", editable = "libs/gate" },
     { name = "eval-schemas", editable = "libs/schemas" },
     { name = "fastapi", specifier = ">=0.115" },
@@ -442,6 +445,25 @@ dev = [
 ]
 
 [[package]]
+name = "eval-evidence"
+version = "0.0.1"
+source = { editable = "libs/evidence" }
+dependencies = [
+    { name = "eval-schemas" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "eval-schemas", editable = "libs/schemas" }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
 name = "eval-gate"
 version = "0.0.1"
 source = { editable = "libs/gate" }
@@ -525,6 +547,7 @@ name = "eval-mocks"
 version = "0.0.1"
 source = { editable = "libs/mocks" }
 dependencies = [
+    { name = "eval-evidence" },
     { name = "eval-schemas" },
 ]
 
@@ -535,7 +558,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "eval-schemas", editable = "libs/schemas" }]
+requires-dist = [
+    { name = "eval-evidence", editable = "libs/evidence" },
+    { name = "eval-schemas", editable = "libs/schemas" },
+]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1096,6 +1122,7 @@ version = "0.0.1"
 source = { editable = "services/orchestrator" }
 dependencies = [
     { name = "asyncpg" },
+    { name = "eval-evidence" },
     { name = "eval-gate" },
     { name = "eval-judges" },
     { name = "eval-metrics" },
@@ -1117,6 +1144,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-gate", editable = "libs/gate" },
     { name = "eval-judges", editable = "libs/judges" },
     { name = "eval-metrics", editable = "libs/metrics" },
@@ -1391,6 +1419,7 @@ version = "0.0.1"
 source = { editable = "services/scenario-gen" }
 dependencies = [
     { name = "asyncpg" },
+    { name = "eval-evidence" },
     { name = "eval-mocks" },
     { name = "eval-schemas" },
     { name = "google-cloud-storage" },
@@ -1408,6 +1437,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.29" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-mocks", editable = "libs/mocks" },
     { name = "eval-schemas", editable = "libs/schemas" },
     { name = "google-cloud-storage", specifier = ">=2.16" },
@@ -1556,6 +1586,7 @@ version = "0.0.1"
 source = { editable = "services/trial-worker" }
 dependencies = [
     { name = "audiobus" },
+    { name = "eval-evidence" },
     { name = "eval-mocks" },
     { name = "eval-schemas" },
     { name = "google-cloud-texttospeech" },
@@ -1571,6 +1602,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "audiobus", editable = "libs/audiobus" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-mocks", editable = "libs/mocks" },
     { name = "eval-schemas", editable = "libs/schemas" },
     { name = "google-cloud-texttospeech", specifier = ">=2.16" },

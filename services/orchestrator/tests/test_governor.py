@@ -51,8 +51,15 @@ async def test_slot_released_on_exception():
 def test_governor_from_env_defaults_and_overrides():
     g = governor_from_env({})
     assert g.pools["live_sessions"] == 3  # CPU-safe in-process default
-    g = governor_from_env({"GOVERNOR_LIVE_CAP": "2", "GOVERNOR_TTS_QPS": "1"})
-    assert g.pools == {"live_sessions": 2, "gemini_qpm": 60, "tts_qps": 1}
+    g = governor_from_env(
+        {"GOVERNOR_TRIAL_CAP": "1", "GOVERNOR_LIVE_CAP": "2", "GOVERNOR_TTS_QPS": "1"}
+    )
+    assert g.pools == {
+        "trials": 1,
+        "live_sessions": 2,
+        "gemini_qpm": 60,
+        "tts_qps": 1,
+    }
 
 
 async def test_unknown_pool_and_bad_cap():
@@ -62,3 +69,30 @@ async def test_unknown_pool_and_bad_cap():
             pass
     with pytest.raises(ValueError):
         Governor({"live_sessions": 0})
+
+
+async def test_weighted_slot_is_atomic_and_reports_connection_headroom():
+    governor = Governor({"live_sessions": 4})
+    active_trials = 0
+    observed_trials = 0
+
+    async def dual_live_trial() -> None:
+        nonlocal active_trials, observed_trials
+        async with governor.slot("live_sessions", weight=2):
+            active_trials += 1
+            observed_trials = max(observed_trials, active_trials)
+            assert governor.headroom()["live_sessions"]["in_use"] in {2, 4}
+            await asyncio.sleep(0.01)
+            active_trials -= 1
+
+    await asyncio.gather(*(dual_live_trial() for _ in range(8)))
+    assert observed_trials == 2
+    assert governor.headroom()["live_sessions"]["free"] == 4
+
+
+async def test_weight_must_fit_capacity_and_releases_after_exception():
+    governor = Governor({"live_sessions": 1})
+    with pytest.raises(ValueError, match="exceeds pool capacity"):
+        async with governor.slot("live_sessions", weight=2):
+            pass
+    assert governor.headroom()["live_sessions"]["in_use"] == 0

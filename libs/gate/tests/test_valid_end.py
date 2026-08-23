@@ -17,10 +17,22 @@ def test_end_call_reasons_are_valid(end_reason):
     assert not outcome.is_rerun
 
 
+def test_native_caller_adverse_end_reasons_are_scoreable():
+    for end_reason in ("user_abandoned", "agent_failed", "safety_stop"):
+        assert check_valid_end(end_reason, [], CONVO).verdict == "passed"
+
+
 def test_sim_error_is_rerun():
     outcome = check_valid_end("sim_error", [], CONVO)
     assert outcome.verdict == "rerun"
     assert "sim_error" in outcome.reason
+
+
+def test_condition_evidence_exhaustion_is_instrument_invalid_and_never_scoreable():
+    assert "condition_evidence_exhausted" not in END_REASONS_VALID
+    outcome = check_valid_end("condition_evidence_exhausted", [], CONVO)
+    assert outcome.verdict == "rerun"
+    assert "candidate instrument invalid" in outcome.reason
 
 
 def test_agent_never_responded_proceeds_as_agent_failure():

@@ -12,10 +12,18 @@ awaitable resolver results (and keep accepting plain sync callables, which
 tests use). ``perturbation_resolver`` is sync over a small built-in registry
 mirroring the ``scripts/run_live_trial.py`` presets — ids are stable:
 
-    noise         -> noise-cafe-10db      (cafe bed @ 10 dB SNR)
+    D-SNR realistic ladder (C1, listed first — UI order follows registration):
+    noise-cafe-6db / noise-street-4db / noise-traffic-in-4db /
+    noise-crowd-3db — the realism-critical ≤6 dB conditions.
+
+    Legacy conditions (ids preserved for run-to-run comparability):
+    noise         -> noise-cafe-6db      (C1 flip: bare alias now targets the
+                                          ladder head; the legacy 10 dB spec
+                                          stays alive under noise-cafe-10db)
     telephony     -> telephony-mulaw      (8 kHz mu-law round trip)
     combined      -> combined-cafe10-mulaw
     bargein       -> bargein-p1           (p=1.0, 0.3-0.7 of the agent turn)
+    bargein-natural -> bargein-natural-p20 (p=0.2, at most once per call)
     traffic       -> noise-traffic-in-10db (Indian street traffic/honking bed)
     crowd         -> noise-crowd-10db      (crowded-place chatter bed)
     bargein-early -> bargein-early         (p=1.0, 0.05-0.25: mid-generation)
@@ -44,34 +52,62 @@ __all__ = ["BUILTIN_PERTURBATIONS", "DbResolvers", "resolve_perturbation"]
 
 
 def _builtin_perturbations() -> dict[str, PerturbationSpec]:
-    presets = {
-        "noise": PerturbationSpec(
-            id="noise-cafe-10db", noise=NoiseSpec(bed="cafe", snr_db=10.0), seed=42
+    # C1 (v0.10): the realistic ≤6 dB ladder is registered FIRST so UI
+    # listings (which follow insertion order) lead with it; legacy ids stay
+    # alive unchanged after it. Only the bare "noise" alias re-targets.
+    ladder: list[PerturbationSpec] = [
+        # D-SNR realism-critical conditions (finding C1 — beds near real
+        # phone-mic level); alias == full id for these presets.
+        PerturbationSpec(id="noise-cafe-6db", noise=NoiseSpec(bed="cafe", snr_db=6.0), seed=42),
+        PerturbationSpec(id="noise-street-4db", noise=NoiseSpec(bed="street", snr_db=4.0), seed=42),
+        PerturbationSpec(
+            id="noise-traffic-in-4db",
+            noise=NoiseSpec(bed="traffic-india", snr_db=4.0),
+            seed=42,
         ),
-        "telephony": PerturbationSpec(
-            id="telephony-mulaw", degradation=DegradationSpec(mulaw_8k=True), seed=42
+        PerturbationSpec(
+            id="noise-crowd-3db", noise=NoiseSpec(bed="crowd-chatter", snr_db=3.0), seed=42
         ),
-        "combined": PerturbationSpec(
+        # Conversation-realism condition: occasional, semantically plausible
+        # overlap rather than a stress cut on every eligible response.
+        PerturbationSpec(
+            id="bargein-natural-p20",
+            barge_in=BargeInSpec(
+                prob=0.2,
+                min_frac=0.35,
+                max_frac=0.7,
+                max_per_call=1,
+            ),
+            seed=42,
+        ),
+        # Handset/speaker feedback is opt-in. It is a meaningful VAD stressor,
+        # but enabling it in the clean baseline causes false self-barge-ins.
+        PerturbationSpec(id="echo-handset-28db", acoustic_echo=True, seed=42),
+    ]
+    legacy: list[PerturbationSpec] = [
+        PerturbationSpec(id="noise-cafe-10db", noise=NoiseSpec(bed="cafe", snr_db=10.0), seed=42),
+        PerturbationSpec(id="telephony-mulaw", degradation=DegradationSpec(mulaw_8k=True), seed=42),
+        PerturbationSpec(
             id="combined-cafe10-mulaw",
             noise=NoiseSpec(bed="cafe", snr_db=10.0),
             degradation=DegradationSpec(mulaw_8k=True),
             seed=42,
         ),
-        "bargein": PerturbationSpec(
+        PerturbationSpec(
             id="bargein-p1",
             barge_in=BargeInSpec(prob=1.0, min_frac=0.3, max_frac=0.7),
             seed=42,
         ),
         # Indian traffic-rich street: dense multi-tone honking over road
         # rumble (real recording, datasets/noise/traffic-india.wav).
-        "traffic": PerturbationSpec(
+        PerturbationSpec(
             id="noise-traffic-in-10db",
             noise=NoiseSpec(bed="traffic-india", snr_db=10.0),
             seed=42,
         ),
         # Crowded public place: dense chatter/babble, busier than the cafe
         # walla (real recording, datasets/noise/crowd-chatter.wav).
-        "crowd": PerturbationSpec(
+        PerturbationSpec(
             id="noise-crowd-10db",
             noise=NoiseSpec(bed="crowd-chatter", snr_db=10.0),
             seed=42,
@@ -80,16 +116,31 @@ def _builtin_perturbations() -> dict[str, PerturbationSpec]:
         # the model is typically STILL GENERATING — so the server actually
         # cancels generation (a true mid-generation interruption), unlike
         # bargein-p1 whose 30-70% window usually lands after turn_complete.
-        "bargein-early": PerturbationSpec(
+        PerturbationSpec(
             id="bargein-early",
             barge_in=BargeInSpec(prob=1.0, min_frac=0.05, max_frac=0.25),
             seed=42,
         ),
+    ]
+    aliases: dict[str, PerturbationSpec] = {
+        # C1 default flip: the bare "noise" alias resolves to the ladder head
+        # (cafe @ 6 dB). The legacy 10 dB spec remains reachable via its full
+        # id — only the alias target changed.
+        "noise": ladder[0],
+        "telephony": legacy[1],
+        "combined": legacy[2],
+        "bargein": legacy[3],
+        "bargein-natural": ladder[4],
+        "echo": ladder[5],
+        "traffic": legacy[4],
+        "crowd": legacy[5],
+        "bargein-early": legacy[6],
     }
     registry: dict[str, PerturbationSpec] = {}
-    for alias, spec in presets.items():
-        registry[alias] = spec
+    for spec in (*ladder, *legacy):
         registry[spec.id] = spec
+    for alias, spec in aliases.items():
+        registry.setdefault(alias, spec)
     return registry
 
 

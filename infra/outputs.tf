@@ -3,6 +3,11 @@ output "artifacts_bucket" {
   value       = google_storage_bucket.artifacts.name
 }
 
+output "release_records_bucket" {
+  description = "Versioned, non-expiring bucket for immutable deployment provenance."
+  value       = google_storage_bucket.release_records.name
+}
+
 output "trials_topic" {
   description = "Pub/Sub trial queue topic."
   value       = google_pubsub_topic.trials.id
