@@ -24,6 +24,32 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "context_retention": 0.8,
 }
 
+# Exact SimulatorConfig surface that existed before the typed condition-
+# evidence contract. Keep this projection versioned and explicit: deriving it
+# from today's model defaults would make a future additive field silently alter
+# the historical digest calculation.
+_PRE_EVIDENCE_CONTRACT_FIELDS = (
+    "backend",
+    "model",
+    "support_tier",
+    "voice",
+    "language_code",
+    "interaction_mode",
+    "vad_mode",
+    "state_driver",
+    "affective_dialog",
+    "proactive_audio",
+    "temperature",
+    "seed",
+    "simulator_release",
+)
+_PRE_EVIDENCE_CONTRACT_FEATURE_FLAGS = (
+    "live_native_enabled",
+    "affective_dialog_enabled",
+    "proactive_audio_enabled",
+    "transactional_prefetch_enabled",
+)
+
 
 class RunEstimates(StrictModel):
     """Pre-launch estimates shown in the run designer."""
@@ -82,13 +108,39 @@ class Run(StrictModel):
 
     @model_validator(mode="after")
     def snapshot_simulator_hash(self) -> "Run":
-        canonical = json.dumps(
-            self.simulator_config.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-        digest = hashlib.sha256(canonical).hexdigest()
-        if self.simulator_config_hash is not None and self.simulator_config_hash != digest:
-            raise ValueError("simulator_config_hash does not match simulator_config")
+        config_payload = self.simulator_config.model_dump(mode="json")
+        digest = _canonical_hash(config_payload)
+        supplied = self.simulator_config_hash
+        if supplied is not None and supplied != digest:
+            # Stage 1 added the typed evidence contract to SimulatorConfig.
+            # Historical rows hashed the otherwise-identical snapshot before
+            # those two fixed legacy fields existed. Accept that exact old
+            # hash only for the legacy contract so stored runs remain readable
+            # without weakening hashes for any current evidence mode.
+            legacy_payload = {
+                field: config_payload[field] for field in _PRE_EVIDENCE_CONTRACT_FIELDS
+            }
+            legacy_payload["feature_flags"] = {
+                field: config_payload["feature_flags"][field]
+                for field in _PRE_EVIDENCE_CONTRACT_FEATURE_FLAGS
+            }
+            legacy_digest = _canonical_hash(legacy_payload)
+            legacy_contract = (
+                self.simulator_config.condition_evidence_mode == "legacy_unclassified"
+                and self.simulator_config.evidence_contract_version == "legacy-v1"
+            )
+            if not legacy_contract or supplied != legacy_digest:
+                raise ValueError("simulator_config_hash does not match simulator_config")
+            # Normalize the in-memory snapshot to the current digest. Fan-out
+            # publishes the expanded config, and the consumer independently
+            # recomputes this hash; preserving the old digest would make a
+            # readable historical run impossible to republish safely.
+            object.__setattr__(self, "simulator_config_hash", digest)
+            return self
         object.__setattr__(self, "simulator_config_hash", digest)
         return self
+
+
+def _canonical_hash(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(canonical).hexdigest()

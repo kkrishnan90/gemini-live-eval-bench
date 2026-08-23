@@ -1,6 +1,11 @@
 """/runs: create + estimate + launch stub, list/detail, threshold recompute."""
 
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
 import pytest
+import sqlalchemy as sa
 from api.evidence_gate import (
     EvidenceInstrumentError,
     snapshot_evidence_instrument,
@@ -9,8 +14,18 @@ from api.evidence_gate import (
 from api_fixtures import RUN_ID, sample_api_run, typed_speech_scenario_payload
 from eval_evidence import evidence_instrument_series_key
 from eval_schemas import SimulatorConfig
+from orchestrator.db import runs
 
 pytestmark = pytest.mark.usefixtures("stored_scenarios")
+
+HISTORICAL_RUN = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "tests"
+        / "fixtures"
+        / "historical_run_pre_evidence_contract.json"
+    ).read_text(encoding="utf-8")
+)
 
 
 def test_run_series_key_is_recomputed_from_the_immutable_snapshot() -> None:
@@ -22,6 +37,24 @@ def test_run_series_key_is_recomputed_from_the_immutable_snapshot() -> None:
     run.metadata["condition_evidence_instrument"]["series_key"] = "b" * 64
     with pytest.raises(EvidenceInstrumentError, match="series_key mismatch"):
         verified_run_series_key(run)
+
+
+async def test_historical_pre_evidence_contract_run_detail_remains_readable(client, store):
+    async with store.engine.begin() as connection:
+        await connection.execute(
+            sa.insert(runs).values(
+                run_id=HISTORICAL_RUN["run_id"],
+                payload=HISTORICAL_RUN,
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    response = await client.get(f"/runs/{HISTORICAL_RUN['run_id']}")
+
+    assert response.status_code == 200, response.text
+    payload = response.json()["payload"]
+    assert payload["simulator_config"]["condition_evidence_mode"] == "legacy_unclassified"
+    assert payload["simulator_config_hash"] != HISTORICAL_RUN["simulator_config_hash"]
 
 
 async def test_create_run_persists_estimates_and_launches(client, launched_msgs, stored_configs):
