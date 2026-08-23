@@ -9,7 +9,13 @@ from itertools import islice, product
 
 from eval_schemas import AgentSpeechPredicate, DecisionNode, Scenario, SimulatorConfig
 
-from .matcher import match_speech_predicate, normalize_text, normalize_tokens
+from .matcher import (
+    EQUIVALENCE_TABLE_VERSION,
+    MATCHER_VERSION,
+    match_speech_predicate,
+    normalize_text,
+    normalize_tokens,
+)
 
 LEGACY_CONTRACT_VERSION = "legacy-v1"
 MODEL_CLAIM_CONTRACT_VERSION = "model-claim-v1"
@@ -65,6 +71,19 @@ def is_typed_evidence_candidate(scenario: Scenario) -> bool:
         or any(predicate.expectation_id for predicate in node.required_tool_results)
         for node in nodes
     ) or any(call.expectation_id for call in scenario.expected_tool_calls)
+
+
+def evidence_instrument_identity(simulator_config: SimulatorConfig) -> dict[str, object]:
+    """Return the known, versioned instrument fields bound to a run/message."""
+
+    mode = simulator_config.condition_evidence_mode
+    return {
+        "mode": mode,
+        "contract_version": simulator_config.evidence_contract_version,
+        "matcher_applied": mode == "harness_evidence",
+        "matcher_version": MATCHER_VERSION,
+        "equivalence_table_version": EQUIVALENCE_TABLE_VERSION,
+    }
 
 
 def _synthetic_exemplars(predicate: AgentSpeechPredicate) -> tuple[str, ...]:
@@ -456,6 +475,14 @@ def validate_scenario_evidence(
             EvidenceViolation(
                 code="evidence_contract_version_mismatch",
                 detail=f"{mode} requires evidence_contract_version={expected_version!r}",
+            )
+        )
+
+    if simulator_config.backend == "gemini_live_native" and mode == "legacy_unclassified":
+        violations.append(
+            EvidenceViolation(
+                code="live_native_requires_explicit_evidence_mode",
+                detail="Gemini Live native runs require harness or experimental evidence mode",
             )
         )
 

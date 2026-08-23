@@ -1118,6 +1118,7 @@ version = "0.0.1"
 source = { editable = "services/orchestrator" }
 dependencies = [
     { name = "asyncpg" },
+    { name = "eval-evidence" },
     { name = "eval-gate" },
     { name = "eval-judges" },
     { name = "eval-metrics" },
@@ -1139,6 +1140,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg" },
+    { name = "eval-evidence", editable = "libs/evidence" },
     { name = "eval-gate", editable = "libs/gate" },
     { name = "eval-judges", editable = "libs/judges" },
     { name = "eval-metrics", editable = "libs/metrics" },

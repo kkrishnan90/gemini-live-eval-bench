@@ -4,6 +4,7 @@ version = "0.0.1"
 description = "Run orchestrator for the Live Eval Bench: trial fan-out, Pub/Sub consumer, §5.2 state machine, concurrency governor, §8 regeneration loop"
 requires-python = ">=3.12"
 dependencies = [
+    "eval-evidence",
     "eval-schemas",
     "eval-gate",
     "eval-judges",
@@ -20,6 +21,7 @@ dependencies = [
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "aiosqlite>=0.20"]
 
 [tool.uv.sources]
+eval-evidence = { workspace = true }
 eval-schemas = { workspace = true }
 eval-gate = { workspace = true }
 eval-judges = { workspace = true }

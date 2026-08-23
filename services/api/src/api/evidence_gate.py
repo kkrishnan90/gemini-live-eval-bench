@@ -5,10 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from eval_evidence import (
-    EQUIVALENCE_TABLE_VERSION,
     EVIDENCE_CONTRACT_VERSION,
-    MATCHER_VERSION,
     EvidenceValidationReport,
+    evidence_instrument_identity,
     is_typed_evidence_candidate,
     validate_scenario_evidence,
 )
@@ -78,11 +77,6 @@ def validation_detail(
 def snapshot_evidence_instrument(run: Run) -> None:
     """Bind the resolved matcher identity into the persisted run snapshot."""
 
-    mode = run.simulator_config.condition_evidence_mode
-    run.metadata["condition_evidence_instrument"] = {
-        "mode": mode,
-        "contract_version": run.simulator_config.evidence_contract_version,
-        "matcher_applied": mode == "harness_evidence",
-        "matcher_version": MATCHER_VERSION,
-        "equivalence_table_version": EQUIVALENCE_TABLE_VERSION,
-    }
+    run.metadata["condition_evidence_instrument"] = evidence_instrument_identity(
+        run.simulator_config
+    )

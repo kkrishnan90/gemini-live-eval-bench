@@ -45,6 +45,7 @@ def plan_trials(
         else simulator
     )
     simulator_hash = getattr(run, "simulator_config_hash", None)
+    evidence_identity = run.metadata.get("condition_evidence_instrument")
     messages: list[dict[str, Any]] = []
     for config_id in configs:
         for scenario_id in scenarios:
@@ -73,6 +74,8 @@ def plan_trials(
                         # mutable simulator defaults after launch.
                         message["simulator_config"] = deepcopy(simulator_snapshot)
                         message["simulator_config_hash"] = simulator_hash
+                    if evidence_identity is not None:
+                        message["condition_evidence_instrument"] = deepcopy(evidence_identity)
                     messages.append(message)
     return messages
 

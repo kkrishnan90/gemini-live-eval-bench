@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from eval_evidence import evidence_instrument_identity
 from orchestrator import plan_trials
 
 
@@ -47,6 +48,19 @@ def test_fanout_copies_simulator_snapshot_per_message(sample_run):
     assert first["simulator_config"] is not second["simulator_config"]
     first["simulator_config"]["voice"] = "Puck"
     assert second["simulator_config"]["voice"] == "Kore"
+
+
+def test_fanout_copies_condition_evidence_identity_per_message(sample_run):
+    run = sample_run.model_copy(deep=True)
+    identity = evidence_instrument_identity(run.simulator_config)
+    run.metadata["condition_evidence_instrument"] = identity
+
+    first, second = plan_trials(run)[:2]
+
+    assert first["condition_evidence_instrument"] == identity
+    assert first["condition_evidence_instrument"] is not second["condition_evidence_instrument"]
+    first["condition_evidence_instrument"]["matcher_version"] = "tampered"
+    assert second["condition_evidence_instrument"]["matcher_version"] == identity["matcher_version"]
 
 
 def test_fanout_seeds_are_stable_and_independent(sample_run):

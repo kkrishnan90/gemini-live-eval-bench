@@ -1,6 +1,10 @@
 """Fail-closed shared evidence-contract validation tests."""
 
-from eval_evidence import EVIDENCE_CONTRACT_VERSION, validate_scenario_evidence
+from eval_evidence import (
+    EVIDENCE_CONTRACT_VERSION,
+    evidence_instrument_identity,
+    validate_scenario_evidence,
+)
 from eval_schemas import (
     DecisionNode,
     ExpectedToolCall,
@@ -97,6 +101,37 @@ def test_legacy_and_experimental_series_remain_compatible():
             evidence_contract_version="model-claim-v1",
         ),
     ).ok
+
+
+def test_live_native_requires_explicit_evidence_mode():
+    scenario = Scenario(
+        scenario_id="legacy-live",
+        domain="zomato",
+        intent_type="single",
+        user_goal="Get delivery help",
+        persona_id="patient",
+    )
+    config = SimulatorConfig(
+        backend="gemini_live_native",
+        simulator_release="vertex-live-native-v1",
+        feature_flags={"live_native_enabled": True},
+    )
+
+    report = validate_scenario_evidence(scenario, config)
+
+    assert {violation.code for violation in report.violations} == {
+        "live_native_requires_explicit_evidence_mode"
+    }
+
+
+def test_instrument_identity_is_derived_from_resolved_config():
+    assert evidence_instrument_identity(harness_config()) == {
+        "mode": "harness_evidence",
+        "contract_version": "harness-evidence-v1",
+        "matcher_applied": True,
+        "matcher_version": "deterministic-speech-v1",
+        "equivalence_table_version": "hi-en-core-v1",
+    }
 
 
 def test_harness_rejects_legacy_version_and_legacy_node():

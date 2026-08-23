@@ -42,8 +42,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from eval_evidence import (
+    evidence_instrument_identity,
+    validate_scenario_evidence,
+)
 from eval_gate import GateReport, next_action, run_gate
-from eval_schemas import AgentConfig, PerturbationSpec, Scenario, TrialState
+from eval_schemas import AgentConfig, PerturbationSpec, Scenario, SimulatorConfig, TrialState
 from trial_worker.worker import TrialResult, TrialSpec, TrialWorker
 
 from .db import TERMINAL_STATES, TrialStore
@@ -98,6 +102,66 @@ def execution_artifacts_dir(artifacts_root: str | Path, trial_id: str) -> Path:
     re-derive the dir from ``trial_id``.
     """
     return Path(artifacts_root) / f"{trial_id}--{uuid4().hex}"
+
+
+def _resolve_simulator_snapshot(msg: dict[str, Any]) -> tuple[SimulatorConfig, str | None]:
+    """Verify and parse the immutable queue snapshot without side effects."""
+
+    raw = msg.get("simulator_config")
+    if raw is None:
+        return SimulatorConfig(), None
+    payload = raw.model_dump(mode="json") if hasattr(raw, "model_dump") else raw
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    actual_hash = hashlib.sha256(canonical).hexdigest()
+    expected_hash = msg.get("simulator_config_hash")
+    if expected_hash is not None and expected_hash != actual_hash:
+        raise LookupError("simulator_config_hash does not match queue snapshot")
+    try:
+        simulator_config = SimulatorConfig.model_validate(raw)
+    except Exception as exc:  # noqa: BLE001 - malformed queue config is terminal
+        raise LookupError(f"invalid simulator_config queue snapshot: {exc}") from exc
+    if simulator_config.condition_evidence_mode == "harness_evidence" and expected_hash is None:
+        raise LookupError("harness_evidence queue message lacks simulator_config_hash")
+    return simulator_config, actual_hash
+
+
+def _validate_queue_instrument_identity(
+    msg: dict[str, Any], simulator_config: SimulatorConfig
+) -> None:
+    """Reject planner/consumer instrument skew while tolerating future keys."""
+
+    identity = msg.get("condition_evidence_instrument")
+    mode = simulator_config.condition_evidence_mode
+    if identity is None:
+        if mode == "harness_evidence":
+            raise LookupError("harness_evidence queue message lacks instrument identity")
+        return
+    if not isinstance(identity, dict):
+        raise LookupError("condition_evidence_instrument must be an object")
+    expected = evidence_instrument_identity(simulator_config)
+    mismatched = [key for key, value in expected.items() if identity.get(key) != value]
+    if mismatched:
+        raise LookupError(f"condition_evidence_instrument mismatch for fields {sorted(mismatched)}")
+
+
+def _validate_resolved_evidence(
+    msg: dict[str, Any], scenario: Scenario, simulator_config: SimulatorConfig
+) -> None:
+    """Rerun the shared contract over current DB content before resources."""
+
+    report = validate_scenario_evidence(scenario, simulator_config)
+    if not report.ok:
+        summary = "; ".join(
+            f"{violation.code}"
+            + (f"[{violation.node_id}]" if violation.node_id is not None else "")
+            + f": {violation.detail}"
+            for violation in report.violations
+        )
+        raise LookupError(
+            f"scenario {scenario.scenario_id!r} violates "
+            f"{simulator_config.condition_evidence_mode}: {summary}"
+        )
+    _validate_queue_instrument_identity(msg, simulator_config)
 
 
 TrialRunner = Callable[[dict[str, Any]], Awaitable[TrialResult]]
@@ -514,7 +578,11 @@ def default_trial_runner(
 
     async def run_trial_task(msg: dict[str, Any]) -> TrialResult:
         raw_simulator_config = msg.get("simulator_config")
-        backend = _simulator_backend(msg)
+        simulator_config, actual_simulator_hash = _resolve_simulator_snapshot(msg)
+        scenario = await _resolve(scenario_resolver, msg["scenario_id"])
+        _validate_resolved_evidence(msg, scenario, simulator_config)
+
+        backend = simulator_config.backend
         live_enabled = simulator_live_enabled
         if live_enabled is None:
             live_enabled = os.environ.get("SIMULATOR_LIVE_ENABLED", "0").lower() in {
@@ -525,11 +593,12 @@ def default_trial_runner(
             }
         if backend == "gemini_live_native" and not live_enabled:
             raise LookupError("Gemini Live caller requested but SIMULATOR_LIVE_ENABLED is disabled")
-        live, brain = _clients()
-        scenario = await _resolve(scenario_resolver, msg["scenario_id"])
+
+        agent_config = await _resolve(config_resolver, msg["agent_config_id"])
         perturbation = None
         if msg.get("perturbation_id") and perturbation_resolver is not None:
             perturbation = await _resolve(perturbation_resolver, msg["perturbation_id"])
+        live, brain = _clients()
         tts_profile_name = None
         if scenario.domain.startswith("zomato"):
             # §3 decision rule + B2 (v0.10): the natural style-prompted
@@ -544,7 +613,7 @@ def default_trial_runner(
         spec_kwargs: dict[str, Any] = dict(
             trial_id=msg["trial_id"],
             scenario=scenario,
-            agent_config=await _resolve(config_resolver, msg["agent_config_id"]),
+            agent_config=agent_config,
             artifacts_dir=artifacts_dir,
             perturbation=perturbation,
             trial_index=int(msg.get("trial_index", 0)),
@@ -553,28 +622,11 @@ def default_trial_runner(
             max_duration_ms=max_duration_ms,
         )
         if raw_simulator_config is not None:
-            canonical = json.dumps(
-                (
-                    raw_simulator_config.model_dump(mode="json")
-                    if hasattr(raw_simulator_config, "model_dump")
-                    else raw_simulator_config
-                ),
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-            actual_hash = hashlib.sha256(canonical).hexdigest()
-            expected_hash = msg.get("simulator_config_hash")
-            if expected_hash is not None and expected_hash != actual_hash:
-                raise LookupError("simulator_config_hash does not match queue snapshot")
             fields = getattr(TrialSpec, "__dataclass_fields__", {})
             if "simulator_config" in fields:
-                from eval_schemas import SimulatorConfig
-
-                spec_kwargs["simulator_config"] = SimulatorConfig.model_validate(
-                    raw_simulator_config
-                )
+                spec_kwargs["simulator_config"] = simulator_config
                 if "simulator_config_hash" in fields:
-                    spec_kwargs["simulator_config_hash"] = actual_hash
+                    spec_kwargs["simulator_config_hash"] = actual_simulator_hash
             elif backend == "gemini_live_native":
                 raise LookupError("installed trial-worker lacks Gemini Live caller support")
         spec = TrialSpec(**spec_kwargs)

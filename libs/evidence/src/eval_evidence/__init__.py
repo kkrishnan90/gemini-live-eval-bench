@@ -20,6 +20,7 @@ from .validation import (
     MODEL_CLAIM_CONTRACT_VERSION,
     EvidenceValidationReport,
     EvidenceViolation,
+    evidence_instrument_identity,
     is_typed_evidence_candidate,
     validate_scenario_evidence,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "EvidenceViolation",
     "SpeechMatchResult",
     "ToolResultMatchResult",
+    "evidence_instrument_identity",
     "is_typed_evidence_candidate",
     "match_speech_predicate",
     "match_tool_result_predicate",

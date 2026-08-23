@@ -3,14 +3,17 @@ duplicate-execution races (CAS losses) and serve-loop containment."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from eval_schemas import TrialState
+from eval_evidence import evidence_instrument_identity
+from eval_mocks.airline import scenario_simple_rebook
+from eval_schemas import SimulatorConfig, TrialState
 from orch_fixtures import RecordingRepublisher, RecordingRunner, ScriptedGateRunner
-from orchestrator import Governor, TrialConsumer
+from orchestrator import Governor, TrialConsumer, default_trial_runner
 from orchestrator.consumer import execution_artifacts_dir, live_connection_weight
 from orchestrator.db import IllegalTransition
 
@@ -176,6 +179,57 @@ async def test_lookup_failure_is_nonrecoverable_on_first_attempt(seeded_store, g
     row = await store.get_trial(msgs[0]["trial_id"])
     assert TrialState(row["state"]) == TrialState.FAILED_INFRA
     assert row["end_reason"] == "nonrecoverable_configuration"
+
+
+async def test_evidence_failure_remains_visible_without_requeue_or_rerun(
+    seeded_store, governor, tmp_path
+):
+    store, msgs = seeded_store
+    config = SimulatorConfig(
+        condition_evidence_mode="harness_evidence",
+        evidence_contract_version="harness-evidence-v1",
+    )
+    snapshot = config.model_dump(mode="json")
+    digest = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    msg = {
+        **msgs[0],
+        "simulator_config": snapshot,
+        "simulator_config_hash": digest,
+        "condition_evidence_instrument": evidence_instrument_identity(config),
+    }
+    artifacts_root = tmp_path / "artifacts"
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: (_ for _ in ()).throw(AssertionError("toolset created")),
+        artifacts_root=artifacts_root,
+        live_client=object(),
+        genai_client=object(),
+    )
+    republisher = RecordingRepublisher()
+    consumer = make_consumer(
+        store,
+        governor,
+        runner,
+        ScriptedGateRunner(),
+        republisher,
+    )
+
+    assert await consumer.handle_message(msg) == "ack"
+
+    row = await store.get_trial(msg["trial_id"])
+    assert TrialState(row["state"]) == TrialState.FAILED_INFRA
+    assert row["end_reason"] == "nonrecoverable_configuration"
+    assert row["rerun_count"] == 0
+    assert "legacy_scenario_in_harness" in row["gate"]["detail"]
+    assert republisher.messages == []
+    assert not artifacts_root.exists()
+    counters = await store.run_counters(msg["run_id"])
+    assert counters["failed_infra"] == 1
 
 
 # ------------------------------------------------- duplicate-execution races

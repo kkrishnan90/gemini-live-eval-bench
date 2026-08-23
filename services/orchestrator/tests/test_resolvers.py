@@ -9,8 +9,16 @@ from typing import Any
 
 import orchestrator.consumer as consumer_mod
 import pytest
+from eval_evidence import evidence_instrument_identity
 from eval_mocks.airline import airline_toolset, scenario_simple_rebook
-from eval_schemas import AgentConfig, PerturbationSpec, SimulatorConfig, SimulatorFeatureFlags
+from eval_schemas import (
+    AgentConfig,
+    DecisionNode,
+    PerturbationSpec,
+    Scenario,
+    SimulatorConfig,
+    SimulatorFeatureFlags,
+)
 from orch_fixtures import make_trial_result
 from orchestrator import default_trial_runner
 from orchestrator.resolvers import BUILTIN_PERTURBATIONS, resolve_perturbation
@@ -49,6 +57,65 @@ def _msg(perturbation_id: str | None = "noise") -> dict[str, Any]:
 
 
 CONFIG = AgentConfig(config_id="cfgA", system_instruction="be helpful")
+
+
+def _harness_config() -> SimulatorConfig:
+    return SimulatorConfig(
+        condition_evidence_mode="harness_evidence",
+        evidence_contract_version="harness-evidence-v1",
+    )
+
+
+def _valid_harness_scenario() -> Scenario:
+    return Scenario.model_validate(
+        {
+            "scenario_id": "typed-speech",
+            "domain": "airline",
+            "intent_type": "single",
+            "user_goal": "Provide the booking identifier",
+            "persona_id": "patient",
+            "decision_tree": [
+                {
+                    "node_id": "ask-booking-id",
+                    "condition": "Agent asks for the booking identifier",
+                    "action": "Caller reveals the booking identifier",
+                    "evidence_kind": "speech_prompt",
+                    "required_agent_speech": [
+                        {
+                            "predicate_id": "ask-booking-id-v1",
+                            "required_concepts": [
+                                {
+                                    "concept_id": "booking",
+                                    "variants": [{"variant_id": "en-booking", "text": "booking"}],
+                                },
+                                {
+                                    "concept_id": "identifier",
+                                    "variants": [{"variant_id": "en-id", "text": "id"}],
+                                },
+                            ],
+                            "negation_cues": ["not", "cannot"],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+
+def _snapshot_message(
+    config: SimulatorConfig,
+    *,
+    identity: dict[str, object] | None = None,
+) -> dict[str, Any]:
+    snapshot = config.model_dump(mode="json")
+    digest = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    message = {**_msg(perturbation_id=None), "simulator_config": snapshot}
+    message["simulator_config_hash"] = digest
+    if identity is not None:
+        message["condition_evidence_instrument"] = identity
+    return message
 
 
 async def test_default_trial_runner_awaits_async_resolvers(tmp_path, fake_worker):
@@ -211,7 +278,7 @@ async def test_live_caller_is_rejected_before_client_or_worker_when_feature_disa
     tmp_path, fake_worker
 ):
     runner = default_trial_runner(
-        scenario_resolver=lambda _sid: (_ for _ in ()).throw(AssertionError("not resolved")),
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
         config_resolver=lambda _cid: CONFIG,
         toolset_factory=lambda _s: airline_toolset(),
         artifacts_root=tmp_path,
@@ -220,8 +287,15 @@ async def test_live_caller_is_rejected_before_client_or_worker_when_feature_disa
     with pytest.raises(LookupError, match="SIMULATOR_LIVE_ENABLED"):
         await runner(
             {
-                **_msg(),
-                "simulator_config": {"backend": "gemini_live_native"},
+                **_snapshot_message(
+                    SimulatorConfig(
+                        backend="gemini_live_native",
+                        simulator_release="vertex-live-native-v1",
+                        condition_evidence_mode="model_claim_experimental",
+                        evidence_contract_version="model-claim-v1",
+                        feature_flags=SimulatorFeatureFlags(live_native_enabled=True),
+                    )
+                )
             }
         )
     assert fake_worker.captured == []
@@ -251,6 +325,8 @@ async def test_live_simulator_snapshot_is_resolved_into_trial_spec(tmp_path, fak
     simulator = SimulatorConfig(
         backend="gemini_live_native",
         simulator_release="vertex-live-native-v1",
+        condition_evidence_mode="model_claim_experimental",
+        evidence_contract_version="model-claim-v1",
         feature_flags=SimulatorFeatureFlags(live_native_enabled=True),
     )
     snapshot = simulator.model_dump(mode="json")
@@ -276,6 +352,151 @@ async def test_live_simulator_snapshot_is_resolved_into_trial_spec(tmp_path, fak
     spec = fake_worker.captured[-1]["spec"]
     assert spec.simulator_config == simulator
     assert spec.simulator_config_hash == digest
+
+
+async def test_consumer_rejects_legacy_harness_before_any_runtime_side_effect(
+    tmp_path, fake_worker, monkeypatch
+):
+    config = _harness_config()
+    monkeypatch.setitem(sys.modules, "google.genai", None)
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: (_ for _ in ()).throw(AssertionError("toolset created")),
+        artifacts_root=tmp_path,
+    )
+
+    with pytest.raises(LookupError, match="legacy_scenario_in_harness"):
+        await runner(_snapshot_message(config, identity=evidence_instrument_identity(config)))
+
+    assert fake_worker.captured == []
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_consumer_revalidates_fresh_partially_typed_scenario(tmp_path, fake_worker):
+    config = _harness_config()
+    scenario = _valid_harness_scenario()
+    scenario.decision_tree.append(
+        DecisionNode(
+            node_id="db-edited-legacy-node",
+            condition="Unreviewed DB edit",
+            action="Caller continues",
+        )
+    )
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario,
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: [],
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+
+    with pytest.raises(LookupError, match="db-edited-legacy-node"):
+        await runner(_snapshot_message(config, identity=evidence_instrument_identity(config)))
+
+    assert fake_worker.captured == []
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_harness_queue_requires_exact_instrument_identity(tmp_path, fake_worker):
+    config = _harness_config()
+    base = _snapshot_message(config)
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: _valid_harness_scenario(),
+        config_resolver=lambda _cid: (_ for _ in ()).throw(
+            AssertionError("config resolver called")
+        ),
+        toolset_factory=lambda _scenario: [],
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+
+    without_hash = {key: value for key, value in base.items() if key != "simulator_config_hash"}
+    with pytest.raises(LookupError, match="lacks simulator_config_hash"):
+        await runner(
+            {
+                **without_hash,
+                "condition_evidence_instrument": evidence_instrument_identity(config),
+            }
+        )
+    with pytest.raises(LookupError, match="lacks instrument identity"):
+        await runner(base)
+    spoofed = evidence_instrument_identity(config) | {"matcher_version": "future-v9"}
+    with pytest.raises(LookupError, match="matcher_version"):
+        await runner({**base, "condition_evidence_instrument": spoofed})
+
+    assert fake_worker.captured == []
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_present_experimental_identity_must_match_local_instrument(tmp_path, fake_worker):
+    config = SimulatorConfig(
+        condition_evidence_mode="model_claim_experimental",
+        evidence_contract_version="model-claim-v1",
+    )
+    identity = evidence_instrument_identity(config) | {
+        "equivalence_table_version": "future-table-v2",
+        "future_optional_field": "tolerated",
+    }
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _scenario: airline_toolset(),
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+
+    with pytest.raises(LookupError, match="equivalence_table_version"):
+        await runner(_snapshot_message(config, identity=identity))
+    assert fake_worker.captured == []
+
+
+async def test_legacy_native_message_without_identity_hits_backend_wall(tmp_path, fake_worker):
+    config = SimulatorConfig(
+        backend="gemini_live_native",
+        simulator_release="vertex-live-native-v1",
+        feature_flags=SimulatorFeatureFlags(live_native_enabled=True),
+    )
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: scenario_simple_rebook(),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _scenario: airline_toolset(),
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+        simulator_live_enabled=False,
+    )
+
+    with pytest.raises(LookupError, match="live_native_requires_explicit_evidence_mode"):
+        await runner(_snapshot_message(config))
+    assert fake_worker.captured == []
+
+
+async def test_valid_harness_identity_reaches_worker_and_tolerates_future_keys(
+    tmp_path, fake_worker
+):
+    config = _harness_config()
+    identity = evidence_instrument_identity(config) | {"future_optional_field": "ok"}
+    runner = default_trial_runner(
+        scenario_resolver=lambda _sid: _valid_harness_scenario(),
+        config_resolver=lambda _cid: CONFIG,
+        toolset_factory=lambda _scenario: [],
+        artifacts_root=tmp_path,
+        live_client=object(),
+        genai_client=object(),
+    )
+
+    result = await runner(_snapshot_message(config, identity=identity))
+
+    assert result.trial_id == "t-abc"
+    assert fake_worker.captured[-1]["spec"].simulator_config == config
 
 
 def test_new_perturbation_presets_resolve():

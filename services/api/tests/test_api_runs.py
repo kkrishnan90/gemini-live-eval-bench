@@ -76,6 +76,31 @@ async def test_create_run_snapshots_live_native_simulator(client, stored_configs
     assert len(stored["simulator_config_hash"]) == 64
 
 
+async def test_create_run_rejects_live_native_legacy_evidence_mode(client, stored_configs):
+    payload = sample_api_run().model_dump(mode="json")
+    payload["run_id"] = "run-live-legacy-refused"
+    payload["simulator_config"].update(
+        {
+            "backend": "gemini_live_native",
+            "simulator_release": "vertex-live-native-v1",
+            "feature_flags": {"live_native_enabled": True},
+        }
+    )
+    payload.pop("simulator_config_hash", None)
+
+    response = await client.post("/runs", json=payload)
+
+    assert response.status_code == 422
+    assert all(
+        any(
+            violation["code"] == "live_native_requires_explicit_evidence_mode"
+            for violation in scenario["violations"]
+        )
+        for scenario in response.json()["detail"]["scenarios"]
+    )
+    assert (await client.get("/runs/run-live-legacy-refused")).status_code == 404
+
+
 async def test_create_run_rejects_unknown_agent_config_without_persisting(client):
     run = sample_api_run().model_copy(update={"run_id": "run-missing-config"})
     resp = await client.post("/runs?launch=true", json=run.model_dump(mode="json"))
