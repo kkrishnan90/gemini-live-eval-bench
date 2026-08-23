@@ -32,3 +32,14 @@ variable "simulator_live_enabled" {
   type        = bool
   default     = false
 }
+
+variable "orchestrator_max_instances" {
+  description = "Maximum orchestrator instances. Aggregate Live-session ceiling is this value multiplied by GOVERNOR_LIVE_CAP (3)."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.orchestrator_max_instances >= 1 && floor(var.orchestrator_max_instances) == var.orchestrator_max_instances
+    error_message = "orchestrator_max_instances must be a positive integer."
+  }
+}

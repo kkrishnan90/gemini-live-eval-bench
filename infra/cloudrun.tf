@@ -3,7 +3,7 @@
 # Everything here is gated on var.enable_services (default false) so a plain
 # apply of the Phase-0 skeleton stays a no-op until images exist in Artifact
 # Registry. Deploy order: base apply -> build/push images (CI or manual) ->
-# apply -var enable_services=true -var image_tag=<tag>.
+# apply -var enable_services=true -var-file=<digest-bound-release.tfvars.json>.
 #
 # Deployables (see infra/README.md "Phase 12" for the rationale):
 #   * ${prefix}-api           Cloud Run service (FastAPI, IAP-fronted via LB)
@@ -14,10 +14,31 @@
 # consumer) and judge-pipeline (runs inside the consumer via eval_gate;
 # a standalone re-scoring job is a documented followup).
 
-variable "image_tag" {
-  description = "Tag for all service images in the Artifact Registry repo (CI passes the git tag)."
-  type        = string
-  default     = "latest"
+variable "image_digests" {
+  description = "Immutable sha256 OCI digest for each deployable component. Required when enable_services=true."
+  type        = map(string)
+  default = {
+    api          = ""
+    orchestrator = ""
+    scenario_gen = ""
+    web          = ""
+  }
+
+  validation {
+    condition = setequals(
+      toset(keys(var.image_digests)),
+      toset(["api", "orchestrator", "scenario_gen", "web"]),
+    )
+    error_message = "image_digests must contain exactly api, orchestrator, scenario_gen, and web."
+  }
+
+  validation {
+    condition = alltrue([
+      for digest in values(var.image_digests) :
+      digest == "" || can(regex("^sha256:[0-9a-f]{64}$", digest))
+    ])
+    error_message = "Every non-empty image digest must be sha256 followed by 64 lowercase hex characters."
+  }
 }
 
 variable "enable_services" {
@@ -34,11 +55,21 @@ variable "orchestrator_min_instances" {
 
 locals {
   image_base = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
+  release_components = toset([
+    "api",
+    "orchestrator",
+    "scenario_gen",
+    "web",
+  ])
+  release_image_digests_valid = alltrue([
+    for component in local.release_components :
+    can(regex("^sha256:[0-9a-f]{64}$", lookup(var.image_digests, component, "")))
+  ])
   images = {
-    api          = "${local.image_base}/api:${var.image_tag}"
-    orchestrator = "${local.image_base}/orchestrator:${var.image_tag}"
-    web          = "${local.image_base}/web:${var.image_tag}"
-    scenario_gen = "${local.image_base}/scenario-gen:${var.image_tag}"
+    api          = "${local.image_base}/api@${var.image_digests.api}"
+    orchestrator = "${local.image_base}/orchestrator@${var.image_digests.orchestrator}"
+    web          = "${local.image_base}/web@${var.image_digests.web}"
+    scenario_gen = "${local.image_base}/scenario-gen@${var.image_digests.scenario_gen}"
   }
   # asyncpg URL through the Cloud SQL connector's unix socket mount.
   # The password is intentionally NOT in the URL: services read the
@@ -132,6 +163,13 @@ resource "google_cloud_run_v2_service" "api" {
   }
 
   depends_on = [google_project_service.services]
+
+  lifecycle {
+    precondition {
+      condition     = local.release_image_digests_valid
+      error_message = "enable_services requires immutable sha256 digests for all four deployables."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -157,7 +195,9 @@ resource "google_cloud_run_v2_service" "orchestrator" {
 
     scaling {
       min_instance_count = var.orchestrator_min_instances
-      max_instance_count = 3
+      # GOVERNOR_LIVE_CAP is per instance. Keep one instance unless the
+      # project-wide Live-session budget is raised deliberately with this.
+      max_instance_count = var.orchestrator_max_instances
     }
 
     volumes {
@@ -248,6 +288,13 @@ resource "google_cloud_run_v2_service" "orchestrator" {
   }
 
   depends_on = [google_project_service.services]
+
+  lifecycle {
+    precondition {
+      condition     = local.release_image_digests_valid
+      error_message = "enable_services requires immutable sha256 digests for all four deployables."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -295,6 +342,13 @@ resource "google_cloud_run_v2_service" "web" {
   }
 
   depends_on = [google_project_service.services]
+
+  lifecycle {
+    precondition {
+      condition     = local.release_image_digests_valid
+      error_message = "enable_services requires immutable sha256 digests for all four deployables."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -372,6 +426,13 @@ resource "google_cloud_run_v2_job" "scenario_gen" {
   }
 
   depends_on = [google_project_service.services]
+
+  lifecycle {
+    precondition {
+      condition     = local.release_image_digests_valid
+      error_message = "enable_services requires immutable sha256 digests for all four deployables."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
