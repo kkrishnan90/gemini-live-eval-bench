@@ -1,6 +1,6 @@
 COMPOSE ?= docker compose
 
-.PHONY: dev dev-down dev-logs test test-integration lint fmt
+.PHONY: dev dev-down dev-logs test test-integration lint fmt verify-release-ready
 
 dev: ## Start local dev stack (postgres, gcs, pubsub) and wait for health
 	$(COMPOSE) up -d
@@ -24,3 +24,6 @@ lint: ## Ruff lint
 
 fmt: ## Ruff format
 	uvx ruff format .
+
+verify-release-ready: ## Verify immutable source identity and all release quality gates
+	uv run python scripts/verify_release_ready.py
