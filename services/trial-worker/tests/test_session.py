@@ -203,6 +203,21 @@ async def test_tool_call_turn(tmp_path):
     assert tool_rows[1]["response"] == {"result": "sunny"}
 
 
+async def test_end_audio_stream_flushes_cached_input_without_closing_session(tmp_path):
+    session = FakeLiveSession(turns=[])
+    rig = Rig(tmp_path, FakeLiveClient([session]))
+
+    async with rig.leg.connect(rig.client):
+        await rig.leg.send_audio(b"\x01\x00" * 320)
+        await rig.leg.end_audio_stream()
+
+    assert "audio" in session.realtime_inputs[0]
+    assert session.realtime_inputs[1] == {"audio_stream_end": True}
+    assert session.closed is True
+    rows = rig.audit_rows()
+    assert any(row["type"] == "input_audio_stream_end" for row in rows)
+
+
 async def test_tool_call_cancellation(tmp_path):
     cancelled = []
     session = FakeLiveSession(
