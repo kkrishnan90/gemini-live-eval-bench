@@ -42,6 +42,7 @@ def _record():
         build_url="https://example.invalid",
         components=components,
         compatibility={},
+        protected_environment_enforced=True,
     )
 
 

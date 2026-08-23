@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,63 @@ class ReleaseRecordError(ValueError):
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _parse_utc_timestamp(value: str) -> None:
+    if not value.endswith("Z"):
+        raise ReleaseRecordError("waiver approved_at must be a UTC ISO-8601 timestamp ending in Z")
+    try:
+        parsed = datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
+    except ValueError as exc:
+        raise ReleaseRecordError(
+            "waiver approved_at must be a valid UTC ISO-8601 timestamp"
+        ) from exc
+    if parsed.tzinfo != UTC:
+        raise ReleaseRecordError("waiver approved_at must be UTC")
+
+
+def build_approval_boundary(
+    *,
+    protected_environment_enforced: bool,
+    unprotected_environment_waiver: bool,
+    waiver_reason: str | None = None,
+    approval_actor: str | None = None,
+    approved_at: str | None = None,
+) -> dict[str, Any]:
+    """Build the immutable production-approval provenance for one release.
+
+    This is release-process metadata only. It must never enter simulator config,
+    evidence-instrument hashes, or benchmark series identity.
+    """
+
+    if protected_environment_enforced and unprotected_environment_waiver:
+        raise ReleaseRecordError("protected environment and waiver claims conflict")
+    if protected_environment_enforced:
+        return {
+            "protected_environment_enforced": True,
+            "automated_gates_waived": False,
+        }
+    if not unprotected_environment_waiver:
+        raise ReleaseRecordError("unprotected production requires an explicit one-release waiver")
+    if not approval_actor or not approval_actor.strip():
+        raise ReleaseRecordError("unprotected waiver requires the dispatching GitHub actor")
+    if not waiver_reason or not waiver_reason.strip():
+        raise ReleaseRecordError("unprotected waiver requires a non-empty reason")
+    if approved_at is None:
+        raise ReleaseRecordError("unprotected waiver requires an approval timestamp")
+    _parse_utc_timestamp(approved_at)
+    return {
+        "protected_environment_enforced": False,
+        "automated_gates_waived": False,
+        "waiver": {
+            "user_approved": True,
+            "approved_by": approval_actor,
+            "approved_at": approved_at,
+            "scope": "one_release_only",
+            "reason": waiver_reason,
+            "next_release_requires_new_approval_or_protection": True,
+        },
+    }
 
 
 def parse_component_refs(values: list[str]) -> dict[str, dict[str, str]]:
@@ -57,12 +115,24 @@ def build_candidate(
     build_url: str,
     components: dict[str, dict[str, str]],
     compatibility: dict[str, Any],
+    protected_environment_enforced: bool,
+    unprotected_environment_waiver: bool = False,
+    waiver_reason: str | None = None,
+    approval_actor: str | None = None,
+    approved_at: str | None = None,
     created_at: str | None = None,
 ) -> dict[str, Any]:
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ReleaseRecordError("source_commit must be a full 40-character lowercase Git SHA")
     if set(components) != set(COMPONENTS):
         raise ReleaseRecordError("candidate must contain exactly the four deployable components")
+    approval_boundary = build_approval_boundary(
+        protected_environment_enforced=protected_environment_enforced,
+        unprotected_environment_waiver=unprotected_environment_waiver,
+        waiver_reason=waiver_reason,
+        approval_actor=approval_actor,
+        approved_at=approved_at,
+    )
     return {
         "schema_version": 1,
         "release_id": release_id,
@@ -87,6 +157,9 @@ def build_candidate(
             "status": "not_run",
             "release_pass": False,
             "reason": "Stage 2 digest-bound benchmark qualification has not run",
+        },
+        "release_process": {
+            "approval_boundary": approval_boundary,
         },
     }
 
@@ -134,9 +207,9 @@ def finalize_record(
     final["state"] = "deployed_verified"
     final["verified_at"] = verified_at or _utc_now()
     final["deployment_verification"] = copy.deepcopy(verification)
-    final["release_process"] = {
-        "bootstrap_without_previous_record": bootstrap_without_previous_record,
-    }
+    release_process = copy.deepcopy(final.get("release_process", {}))
+    release_process["bootstrap_without_previous_record"] = bootstrap_without_previous_record
+    final["release_process"] = release_process
     if previous is not None:
         if previous.get("state") != "deployed_verified":
             raise ReleaseRecordError("previous release must be deployed_verified")
@@ -173,6 +246,11 @@ def _candidate_command(args: argparse.Namespace) -> None:
         build_url=args.build_url,
         components=components,
         compatibility=_load_json(args.compatibility),
+        protected_environment_enforced=args.protected_environment_enforced,
+        unprotected_environment_waiver=args.unprotected_environment_waiver,
+        waiver_reason=args.waiver_reason,
+        approval_actor=os.environ.get("GITHUB_ACTOR"),
+        approved_at=_utc_now() if args.unprotected_environment_waiver else None,
     )
     _write_json(args.output, record)
     _write_json(args.terraform_output, terraform_variables(record))
@@ -206,6 +284,9 @@ def main() -> None:
     candidate.add_argument("--build-attempt", type=int, required=True)
     candidate.add_argument("--build-url", required=True)
     candidate.add_argument("--compatibility", type=Path, required=True)
+    candidate.add_argument("--protected-environment-enforced", action="store_true")
+    candidate.add_argument("--unprotected-environment-waiver", action="store_true")
+    candidate.add_argument("--waiver-reason")
     candidate.add_argument("--component", action="append", required=True)
     candidate.add_argument("--output", type=Path, required=True)
     candidate.add_argument("--terraform-output", type=Path, required=True)

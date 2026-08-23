@@ -3,10 +3,13 @@ from __future__ import annotations
 import copy
 
 import pytest
+from eval_evidence import evidence_instrument_series_key
+from eval_schemas import SimulatorConfig
 
 from scripts.release_record import (
     COMPONENTS,
     ReleaseRecordError,
+    build_approval_boundary,
     build_candidate,
     finalize_record,
     parse_component_refs,
@@ -31,6 +34,7 @@ def _candidate():
         build_url="https://example.invalid/run/123",
         components=parse_component_refs(_component_values()),
         compatibility={"schema_version": 1},
+        protected_environment_enforced=True,
         created_at="2026-08-23T00:00:00Z",
     )
 
@@ -43,6 +47,10 @@ def test_candidate_binds_one_source_and_exact_component_digests():
     assert record["source"]["dirty"] is False
     assert record["qualification"]["release_pass"] is False
     assert set(record["components"]) == set(COMPONENTS)
+    assert record["release_process"]["approval_boundary"] == {
+        "protected_environment_enforced": True,
+        "automated_gates_waived": False,
+    }
     assert set(terraform_variables(record)["image_digests"].values()) == {f"sha256:{'a' * 64}"}
 
 
@@ -85,6 +93,10 @@ def test_finalize_requires_exact_successful_deployment_verification():
     assert final["state"] == "deployed_verified"
     assert final["previous_release"] is None
     assert final["release_process"]["bootstrap_without_previous_record"] is True
+    assert (
+        final["release_process"]["approval_boundary"]
+        == candidate["release_process"]["approval_boundary"]
+    )
     assert final["qualification"]["release_pass"] is False
 
 
@@ -141,3 +153,100 @@ def test_finalize_refuses_silent_missing_previous_release():
 
     with pytest.raises(ReleaseRecordError, match="explicit bootstrap provenance"):
         finalize_record(candidate, verification)
+
+
+def test_one_release_waiver_is_complete_and_preserved_through_finalize():
+    candidate = build_candidate(
+        release_id="github-124-1",
+        source_commit="c" * 40,
+        source_ref="refs/heads/main",
+        repository="org/repo",
+        build_id="124",
+        build_attempt=1,
+        build_url="https://example.invalid/run/124",
+        components=parse_component_refs(_component_values()),
+        compatibility={"schema_version": 1},
+        protected_environment_enforced=False,
+        unprotected_environment_waiver=True,
+        waiver_reason="private plan lacks protection",
+        approval_actor="release-owner",
+        approved_at="2026-08-24T01:02:03Z",
+    )
+    verification = {
+        "components": {
+            name: {"digest": candidate["components"][name]["digest"], "matched": True}
+            for name in COMPONENTS
+        }
+    }
+
+    final = finalize_record(candidate, verification, bootstrap_without_previous_record=True)
+
+    boundary = final["release_process"]["approval_boundary"]
+    assert boundary["protected_environment_enforced"] is False
+    assert boundary["automated_gates_waived"] is False
+    assert boundary["waiver"] == {
+        "user_approved": True,
+        "approved_by": "release-owner",
+        "approved_at": "2026-08-24T01:02:03Z",
+        "scope": "one_release_only",
+        "reason": "private plan lacks protection",
+        "next_release_requires_new_approval_or_protection": True,
+    }
+    assert final["release_process"]["bootstrap_without_previous_record"] is True
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (
+            {
+                "protected_environment_enforced": False,
+                "unprotected_environment_waiver": False,
+            },
+            "explicit one-release waiver",
+        ),
+        (
+            {"protected_environment_enforced": True, "unprotected_environment_waiver": True},
+            "claims conflict",
+        ),
+        (
+            {
+                "protected_environment_enforced": False,
+                "unprotected_environment_waiver": True,
+            },
+            "dispatching GitHub actor",
+        ),
+        (
+            {
+                "protected_environment_enforced": False,
+                "unprotected_environment_waiver": True,
+                "approval_actor": "actor",
+                "waiver_reason": "reason",
+                "approved_at": "not-utc",
+            },
+            "UTC ISO-8601",
+        ),
+    ],
+)
+def test_approval_boundary_rejects_incoherent_or_incomplete_claims(kwargs, message):
+    with pytest.raises(ReleaseRecordError, match=message):
+        build_approval_boundary(**kwargs)
+
+
+def test_release_approval_provenance_is_excluded_from_instrument_series_identity():
+    protected = _candidate()
+    waived = copy.deepcopy(protected)
+    waived["release_process"]["approval_boundary"] = build_approval_boundary(
+        protected_environment_enforced=False,
+        unprotected_environment_waiver=True,
+        waiver_reason="one release",
+        approval_actor="release-owner",
+        approved_at="2026-08-24T01:02:03Z",
+    )
+    config = SimulatorConfig()
+
+    assert protected["compatibility"] == waived["compatibility"]
+    assert "approval_boundary" not in protected["compatibility"]
+    assert evidence_instrument_series_key("a" * 64, config) == evidence_instrument_series_key(
+        "a" * 64, config
+    )

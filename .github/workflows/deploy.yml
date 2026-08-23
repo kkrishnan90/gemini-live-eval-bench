@@ -19,6 +19,11 @@ on:
         required: true
         default: false
         type: boolean
+      unprotected_environment_waiver:
+        description: "ONE RELEASE ONLY: user-approved waiver when protected production is unavailable"
+        required: true
+        default: false
+        type: boolean
 
 env:
   PROJECT_ID: account-pocs
@@ -26,6 +31,7 @@ env:
   RESOURCE_PREFIX: gemini-live-eval
   AR_REPO: us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images
   RELEASE_BUCKET: gs://gemini-live-eval-releases-account-pocs
+  PRODUCTION_ENVIRONMENT_PROTECTED: ${{ vars.PRODUCTION_ENVIRONMENT_PROTECTED || 'false' }}
   WIF_PROVIDER: ${{ vars.WIF_PROVIDER }}
   WIF_SERVICE_ACCOUNT: ${{ vars.WIF_SERVICE_ACCOUNT }}
 
@@ -37,6 +43,25 @@ jobs:
   verify-release-ready:
     runs-on: ubuntu-latest
     steps:
+      - name: Enforce production approval boundary
+        env:
+          UNPROTECTED_WAIVER: ${{ inputs.unprotected_environment_waiver || 'false' }}
+        run: |
+          if [ "$PRODUCTION_ENVIRONMENT_PROTECTED" = "true" ]; then
+            if [ "$UNPROTECTED_WAIVER" = "true" ]; then
+              echo "Protected production and unprotected waiver claims conflict." >&2
+              exit 1
+            fi
+            echo "Protected production environment enforced; no waiver used."
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$UNPROTECTED_WAIVER" = "true" ]; then
+            approved_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "::warning title=ONE-RELEASE UNPROTECTED-ENVIRONMENT WAIVER::user-approved by ${GITHUB_ACTOR} at ${approved_at}; scope=one_release_only; automated_gates_waived=false; next release requires new approval or protection"
+          else
+            echo "Production deployment refused: GitHub protection is not recorded." >&2
+            echo "Remediation 1: after the GitHub upgrade, set repository variable PRODUCTION_ENVIRONMENT_PROTECTED=true." >&2
+            echo "Remediation 2: under a separately recorded user decision, re-dispatch with unprotected_environment_waiver=true." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -135,7 +160,21 @@ jobs:
           cache-to: type=gha,scope=web,mode=max
 
       - name: Assemble candidate record and Terraform inputs
+        env:
+          UNPROTECTED_WAIVER: ${{ inputs.unprotected_environment_waiver || 'false' }}
         run: |
+          approval_args=()
+          if [ "$PRODUCTION_ENVIRONMENT_PROTECTED" = "true" ]; then
+            approval_args+=(--protected-environment-enforced)
+          elif [ "$UNPROTECTED_WAIVER" = "true" ]; then
+            approval_args+=(
+              --unprotected-environment-waiver
+              --waiver-reason "Private GitHub plan lacks protected production environments; explicit user-approved one-release waiver"
+            )
+          else
+            echo "Approval boundary disappeared between verification and build." >&2
+            exit 1
+          fi
           uv run python scripts/release_record.py candidate \
             --release-id "${{ steps.identity.outputs.release_id }}" \
             --source-commit "$GITHUB_SHA" \
@@ -150,7 +189,8 @@ jobs:
             --component "scenario_gen=${AR_REPO}/scenario-gen@${{ steps.scenario_gen.outputs.digest }}" \
             --component "web=${AR_REPO}/web@${{ steps.web.outputs.digest }}" \
             --output release-candidate.json \
-            --terraform-output release.tfvars.json
+            --terraform-output release.tfvars.json \
+            "${approval_args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: release-candidate-${{ steps.identity.outputs.release_id }}

@@ -4,6 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLOUDRUN = (ROOT / "infra" / "cloudrun.tf").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
 STORAGE = (ROOT / "infra" / "storage.tf").read_text(encoding="utf-8")
+RECORD_SCRIPT = (ROOT / "scripts" / "release_record.py").read_text(encoding="utf-8")
 
 
 def test_runtime_images_are_digest_bound_not_tag_bound():
@@ -59,3 +60,23 @@ def test_release_pipeline_serializes_and_guards_pointer_updates():
     assert "previous-latest-generation.txt" in WORKFLOW
     assert '--if-generation-match="$previous_generation"' in WORKFLOW
     assert "--bootstrap-without-previous-record" in WORKFLOW
+
+
+def test_release_pipeline_guards_unprotected_production_before_checkout():
+    verify_job = WORKFLOW.split("  verify-release-ready:", maxsplit=1)[1].split(
+        "  build-push:", maxsplit=1
+    )[0]
+    guard = verify_job.index("Enforce production approval boundary")
+    checkout = verify_job.index("actions/checkout@v4")
+    assert guard < checkout
+    assert "unprotected_environment_waiver:" in WORKFLOW
+    waiver_input = WORKFLOW.split("unprotected_environment_waiver:", maxsplit=1)[1]
+    assert "default: false" in waiver_input.split("env:", maxsplit=1)[0]
+    assert "PRODUCTION_ENVIRONMENT_PROTECTED=true" in verify_job
+    assert "unprotected_environment_waiver=true" in verify_job
+    assert "scope=one_release_only" in verify_job
+    assert "automated_gates_waived=false" in verify_job
+    assert 'approval_actor=os.environ.get("GITHUB_ACTOR")' in RECORD_SCRIPT
+    assert "approved_at=_utc_now() if args.unprotected_environment_waiver else None" in (
+        RECORD_SCRIPT
+    )
