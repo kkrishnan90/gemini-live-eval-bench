@@ -92,6 +92,9 @@ class CostEstimateModel(BaseModel):
     sim_usd: float
     judge_usd: float
     total_usd: float
+    simulator_backend: Literal["gemini_tts", "gemini_live_native"] = "gemini_tts"
+    simulator_billed_input_tokens_per_trial: float = 0.0
+    simulator_output_tokens_per_trial: float = 0.0
 
 
 class RunCreateRequest(BaseModel):

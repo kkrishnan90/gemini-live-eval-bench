@@ -117,7 +117,12 @@ async def test_republish_flag_republishes_queued_duplicate(store, stored_configs
         "agent_config_id",
         "perturbation_id",
         "trial_index",
+        "seed",
+        "simulator_config",
+        "simulator_config_hash",
     }
+    assert sample["simulator_config"] == run.simulator_config.model_dump(mode="json")
+    assert sample["simulator_config_hash"] == run.simulator_config_hash
 
 
 async def test_republish_refused_when_any_trial_progressed(store, stored_configs):

@@ -20,6 +20,8 @@ async def test_create_run_persists_estimates_and_launches(client, launched_msgs,
 
     detail = (await client.get("/runs/run-new")).json()
     assert detail["payload"]["estimates"]["trials"] == 36
+    assert detail["payload"]["simulator_config"]["backend"] == "gemini_tts"
+    assert len(detail["payload"]["simulator_config_hash"]) == 64
     assert detail["trials"] == 36
     assert detail["states"]["queued"] == 36
 
@@ -33,6 +35,43 @@ async def test_create_duplicate_run_conflicts(client, seeded, stored_configs):
 async def test_create_run_validates_payload(client):
     resp = await client.post("/runs", json={"run_id": "x", "bogus": True})
     assert resp.status_code == 422
+
+
+async def test_create_run_snapshots_live_native_simulator(client, stored_configs):
+    run = sample_api_run().model_copy(update={"run_id": "run-live-simulator"})
+    payload = run.model_dump(mode="json")
+    payload["simulator_config"] = {
+        "backend": "gemini_live_native",
+        "model": "gemini-live-2.5-flash-native-audio",
+        "support_tier": "official",
+        "voice": "Aoede",
+        "language_code": "hi-IN",
+        "interaction_mode": "naturalistic",
+        "vad_mode": "automatic",
+        "state_driver": "function_tool",
+        "affective_dialog": True,
+        "proactive_audio": False,
+        "temperature": None,
+        "seed": 42,
+        "simulator_release": "vertex-live-native-v1",
+        "feature_flags": {
+            "live_native_enabled": True,
+            "affective_dialog_enabled": True,
+            "proactive_audio_enabled": False,
+            "transactional_prefetch_enabled": False,
+        },
+    }
+    payload.pop("simulator_config_hash", None)
+    resp = await client.post("/runs", json=payload)
+    assert resp.status_code == 201, resp.text
+    estimate = resp.json()["estimate"]
+    assert estimate["simulator_backend"] == "gemini_live_native"
+    assert estimate["simulator_billed_input_tokens_per_trial"] > 0
+    assert estimate["simulator_output_tokens_per_trial"] > 0
+
+    stored = (await client.get("/runs/run-live-simulator")).json()["payload"]
+    assert stored["simulator_config"] == payload["simulator_config"]
+    assert len(stored["simulator_config_hash"]) == 64
 
 
 async def test_create_run_rejects_unknown_agent_config_without_persisting(client):

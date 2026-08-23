@@ -100,7 +100,9 @@ async def test_kickoff_doomed_config_422_when_multi_needs_more_singles(
     assert resp.status_code == 422
     errors = resp.json()["detail"]["errors"]
     assert len(errors) == 1
-    assert "multi-intent scenarios are composed from at least 2 single-intent scenarios" in errors[0]
+    assert (
+        "multi-intent scenarios are composed from at least 2 single-intent scenarios" in errors[0]
+    )
     assert "n_single=1" in errors[0]
     assert fake_trigger.envs == []  # nothing triggered
 

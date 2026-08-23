@@ -102,6 +102,7 @@ async def create_run(
         k_pert=run.k_perturbed,
         avg_minutes=avg_minutes,
         n_configs=len(run.agent_config_ids),
+        simulator_backend=run.simulator_config.backend,
     )
     run.estimates.trials = estimate.trials
     run.estimates.cost_usd = estimate.total_usd
@@ -159,17 +160,13 @@ async def _queued_messages_or_409(request: Request, run_id: str, exc: Exception)
                 f"(states: {sorted(states)}) — republish refused"
             ),
         ) from exc
-    return [
-        {
-            "trial_id": r["trial_id"],
-            "run_id": r["run_id"],
-            "scenario_id": r["scenario_id"],
-            "agent_config_id": r["agent_config_id"],
-            "perturbation_id": r["perturbation_id"],
-            "trial_index": r["trial_index"],
-        }
-        for r in rows
-    ]
+    run_row = await request.app.state.api_store.get_run(run_id)
+    if run_row is None:  # defensive: trials cannot legitimately outlive the run row
+        raise HTTPException(status_code=409, detail=f"run {run_id!r} payload vanished") from exc
+    # Re-plan from the immutable stored Run instead of reconstructing a
+    # legacy six-field message from trial rows. This preserves the simulator
+    # snapshot/hash and deterministic per-trial seed on publish retries.
+    return plan_trials(Run.model_validate(run_row["payload"]))
 
 
 @router.get("", response_model=list[RunSummary])
