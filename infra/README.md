@@ -56,10 +56,15 @@ smoke) lives in `docs/runbook.md`. Short form:
 
 ```sh
 terraform apply                                             # skeleton only
-# push images tagged v0.1.0 to gemini-live-eval-images ...
-terraform apply -var enable_services=true -var image_tag=v0.3.4 \
+# The canonical release workflow writes release.tfvars.json from the four
+# image digests produced by its own build. Never hand-enter mutable tags.
+terraform apply -var-file=release.tfvars.json \
   -var allow_unauthenticated=true
 ```
+
+`release.tfvars.json` contains `enable_services=true` and the exact
+`sha256:<64 hex>` digest for `api`, `orchestrator`, `scenario_gen`, and `web`.
+Terraform rejects service enablement if any digest is absent or malformed.
 
 **Manual prerequisite for the LB/IAP** (`enable_lb = true`): the project
 needs an OAuth consent screen ("brand") — Console → APIs & Services → OAuth
