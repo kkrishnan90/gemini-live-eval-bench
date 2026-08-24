@@ -603,6 +603,107 @@ def test_legacy_skip_nonnone_outofband_remains_fail(tmp_path: Path) -> None:
     )
 
 
+def test_aggregate_none_exclusion_mixed_legacy_bundles(tmp_path: Path) -> None:
+    """Two legacy bundles: one with None acoustic KPI, one with an in-band value.
+
+    The None is excluded from the aggregate median (standard behaviour for missing
+    evidence).  The aggregate is therefore non-None — the single in-band value.
+    The verdict stands on its own merits ('pass'); 'legacy-skip' must NOT be applied
+    because the aggregate KPI is non-None (the failure is not caused by missing
+    evidence — there is no failure at all).
+
+    Route: real bundle dirs via subprocess — exercises the REAL aggregate-median code
+    path inside main() (``values = [r[m] for r in rows if r[m] is not None]``).
+
+    Also asserts the inverse path (all-None → 'legacy-skip') using bundle_a alone,
+    confirming the two behaviours are distinct.
+
+    Design: uses leg_loudness_delta_db (none_ok=False, band [−6, 6]) because that is
+    the only acoustic metric whose None value produces 'fail' (the precondition for
+    legacy-skip).  bundle_a has no WAVs → None.  bundle_b has equal-amplitude user
+    and agent WAVs → delta ≈ 0.0 dB (in-band).  --metrics leg_loudness_delta_db scopes
+    the exit-code gate to the acoustic metric under test.
+    """
+    bundle_a = _make_legacy_bundle_no_wavs(tmp_path, "mixed_a_no_wavs")
+    bundle_b = tmp_path / "mixed_b_equal_wavs"
+    bundle_b.mkdir()
+    (bundle_b / "manifest.json").write_text(json.dumps({"channels": {}}), encoding="utf-8")
+    # Equal-amplitude WAVs → leg_loudness_delta_db ≈ 0.0 dB (well within [−6, 6])
+    _write_wav(bundle_b / "user.wav", amplitude=0.5)
+    _write_wav(bundle_b / "agent.wav", amplitude=0.5)
+    events: list[dict] = []
+    t = 0.0
+    for _ in range(2):
+        events.append({"timestamp_ms": t, "type": "user_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "user_speech_end"})
+        t += 300.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_end"})
+        t += 300.0
+    _write_jsonl(bundle_b / "bus_events.jsonl", events)
+    _write_jsonl(bundle_b / "audit_log.jsonl", [])
+
+    base_flags = [
+        sys.executable,
+        "scripts/realism_kpis.py",
+        "--gate",
+        "scored",
+        "--baseline-allow",
+        "legacy",
+        "--metrics",
+        "leg_loudness_delta_db",
+        "--json",
+    ]
+
+    # --- Inverse path: bundle_a alone → all-None → 'legacy-skip', exit 0 ---
+    r_single = subprocess.run(
+        base_flags[:2] + [str(bundle_a)] + base_flags[2:],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert r_single.returncode == 0, (
+        f"[single] expected exit 0 (legacy-skip); stdout:\n{r_single.stdout}\n"
+        f"stderr:\n{r_single.stderr}"
+    )
+    d_single = json.loads(r_single.stdout)
+    assert d_single["verdicts"]["leg_loudness_delta_db"] == "legacy-skip", (
+        f"[single] expected legacy-skip, got {d_single['verdicts']['leg_loudness_delta_db']!r}"
+    )
+
+    # --- Mixed path: both bundles → None excluded, aggregate = 0.0, 'pass', exit 0 ---
+    r_mixed = subprocess.run(
+        base_flags[:2] + [str(bundle_a), str(bundle_b)] + base_flags[2:],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert r_mixed.returncode == 0, (
+        f"[mixed] expected exit 0; stdout:\n{r_mixed.stdout}\nstderr:\n{r_mixed.stderr}"
+    )
+    d_mixed = json.loads(r_mixed.stdout)
+    verdict = d_mixed["verdicts"]["leg_loudness_delta_db"]
+    assert verdict == "pass", (
+        f"[mixed] expected 'pass' (aggregate non-None, in-band), got {verdict!r}\n"
+        f"full verdicts: {d_mixed['verdicts']}"
+    )
+    # Confirm legacy-skip was NOT applied
+    assert verdict != "legacy-skip", (
+        "[mixed] legacy-skip must not be applied when aggregate is non-None"
+    )
+    # Confirm the per-trial KPI row for bundle_a has None (it contributed None)
+    kpis_by_trial = {k["trial_id"]: k for k in d_mixed["kpis"]}
+    assert kpis_by_trial["mixed_a_no_wavs"]["leg_loudness_delta_db"] is None, (
+        "bundle_a (no WAVs) should have None for leg_loudness_delta_db in per-trial KPIs"
+    )
+    # Confirm bundle_b has a near-zero value (equal-amplitude WAVs)
+    b_val = kpis_by_trial["mixed_b_equal_wavs"]["leg_loudness_delta_db"]
+    assert b_val is not None, "bundle_b should have a non-None leg_loudness_delta_db"
+    assert abs(b_val) < 1.0, f"bundle_b equal-amplitude WAVs should give delta ≈ 0 dB, got {b_val}"
+
+
 def test_v2_bundle_none_acoustic_is_fail(tmp_path: Path) -> None:
     """v2 bundle (format_version=2) with no WAVs → 'fail', not 'legacy-skip'.
 
