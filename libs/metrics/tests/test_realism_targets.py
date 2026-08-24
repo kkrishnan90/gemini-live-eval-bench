@@ -140,15 +140,11 @@ class TestSuiteExports:
 
     def test_scored_suite_contains_both_and_scored(self):
         """SCORED_SUITE includes bands with applies_to='scored' or 'both'."""
-        metrics = {b.metric for b in SCORED_SUITE}
-        # At minimum, check that we have bands from both categories
         applies_to_set = {b.applies_to for b in SCORED_SUITE}
         assert "both" in applies_to_set or "scored" in applies_to_set
 
     def test_realism_suite_contains_both_and_realism(self):
         """REALISM_SUITE includes bands with applies_to='realism' or 'both'."""
-        metrics = {b.metric for b in REALISM_SUITE}
-        # At minimum, check that we have bands from both categories
         applies_to_set = {b.applies_to for b in REALISM_SUITE}
         assert "both" in applies_to_set or "realism" in applies_to_set
 
@@ -246,14 +242,24 @@ class TestEvaluateFunction:
         assert result.get("filler_density_pct") == "pass"
 
     def test_evaluate_reserved_metrics_na(self):
-        """Reserved metrics (timing_miss_rate, gap_median_ms) return 'n/a'."""
+        """Reserved metrics always return 'n/a' regardless of KPI value."""
+        # With concrete values
         kpis = {
-            "timing_miss_rate": 0.05,  # Even if provided, reserved -> 'n/a'
-            "gap_median_ms": 200.0,  # Even if provided, Phase 2 reserved -> 'n/a'
+            "timing_miss_rate": 0.05,  # Reserved -> 'n/a' even with value
+            "gap_median_ms": 200.0,  # Reserved -> 'n/a' even in-band
         }
         result = evaluate(kpis, "realism")
-        # These are reserved with none_ok=True, meaning they're structural 'n/a'
-        # But since none_ok only affects None handling, we check the band definition
+        assert result.get("timing_miss_rate") == "n/a"
+        assert result.get("gap_median_ms") == "n/a"
+
+        # With None values
+        kpis = {
+            "timing_miss_rate": None,  # Reserved -> 'n/a'
+            "gap_median_ms": None,  # Reserved -> 'n/a'
+        }
+        result = evaluate(kpis, "realism")
+        assert result.get("timing_miss_rate") == "n/a"
+        assert result.get("gap_median_ms") == "n/a"
 
     def test_evaluate_missing_kpi_key(self):
         """Missing KPI key is treated as None."""
@@ -285,7 +291,9 @@ class TestBriefBands:
         """5–15% 'realism' and 0–1% 'scored' bands present."""
         realism_bands = [b for b in REALISM_SUITE if b.metric == "overlap_pct"]
         scored_bands = [b for b in SCORED_SUITE if b.metric == "overlap_pct"]
-        assert any(b.lo == 5.0 and b.hi == 15.0 and b.applies_to == "realism" for b in realism_bands)
+        assert any(
+            b.lo == 5.0 and b.hi == 15.0 and b.applies_to == "realism" for b in realism_bands
+        )
         assert any(b.lo == 0.0 and b.hi == 1.0 and b.applies_to == "scored" for b in scored_bands)
 
     def test_interruption_density_band(self):

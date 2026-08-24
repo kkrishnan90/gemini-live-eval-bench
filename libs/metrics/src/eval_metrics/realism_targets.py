@@ -10,6 +10,7 @@ Each TargetBand is immutable and carries:
 - source: citation string (non-empty)
 - applies_to: "scored" | "realism" | "both"
 - none_ok: True if None KPI values are acceptable (e.g. user_snr_db with no scene)
+- reserved: True if band is reserved (always yields 'n/a' regardless of KPI value)
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class TargetBand:
     source: str  # non-empty citation string
     applies_to: str  # "scored" | "realism" | "both"
     none_ok: bool = False  # True if None KPI values should yield 'n/a' (e.g. user_snr_db)
+    reserved: bool = False  # True if band is reserved (always yields 'n/a' regardless of value)
 
     def __post_init__(self) -> None:
         """Validate that source is non-empty."""
@@ -37,10 +39,14 @@ class TargetBand:
     def evaluate(self, kpi_value: float | None) -> str:
         """Return 'pass' | 'fail' | 'n/a' for this band given a KPI value.
 
+        - Reserved band: always 'n/a' regardless of value
         - None value: 'fail' unless none_ok=True (then 'n/a')
         - Out of bounds: 'fail'
         - Inside bounds: 'pass'
         """
+        if self.reserved:
+            return "n/a"
+
         if kpi_value is None:
             return "n/a" if self.none_ok else "fail"
 
@@ -128,7 +134,8 @@ _BANDS = (
         unit="",
         source="Brief: reserved, Phase 2 metric",
         applies_to="both",
-        none_ok=True,  # Reserved -> 'n/a'
+        none_ok=True,
+        reserved=True,  # Reserved -> always 'n/a'
     ),
     TargetBand(
         metric="gap_median_ms",
@@ -137,13 +144,18 @@ _BANDS = (
         unit="ms",
         source="Brief: 100–350 ms gap median (realism); reserved until Phase 2 emits it",
         applies_to="realism",
-        none_ok=True,  # Reserved until Phase 2
+        none_ok=True,
+        reserved=True,  # Reserved until Phase 2 emits field
     ),
 )
 
 # Suite-specific exports
-SCORED_SUITE: tuple[TargetBand, ...] = tuple(b for b in _BANDS if b.applies_to in ("scored", "both"))
-REALISM_SUITE: tuple[TargetBand, ...] = tuple(b for b in _BANDS if b.applies_to in ("realism", "both"))
+SCORED_SUITE: tuple[TargetBand, ...] = tuple(
+    b for b in _BANDS if b.applies_to in ("scored", "both")
+)
+REALISM_SUITE: tuple[TargetBand, ...] = tuple(
+    b for b in _BANDS if b.applies_to in ("realism", "both")
+)
 
 
 def evaluate(kpis: dict[str, float | None], suite: str) -> dict[str, str]:
@@ -157,9 +169,10 @@ def evaluate(kpis: dict[str, float | None], suite: str) -> dict[str, str]:
         dict mapping metric -> "pass" | "fail" | "n/a"
 
     Semantics:
+    - Returns "n/a" immediately for reserved bands (regardless of KPI value)
     - Returns "pass" if KPI is inside the band bounds
     - Returns "fail" if KPI is outside bounds or is None (unless none_ok)
-    - Returns "n/a" if KPI is None and band has none_ok=True (reserved or scene-relative)
+    - Returns "n/a" if KPI is None and band has none_ok=True (scene-relative)
     - Excludes metrics whose applies_to excludes this suite
     """
     bands = SCORED_SUITE if suite == "scored" else REALISM_SUITE
