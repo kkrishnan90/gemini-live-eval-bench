@@ -277,10 +277,13 @@ function agentSegments(bus: BusEvent[], manifest: TrialManifest | null): AgentSe
       pendingStarvedSpans = []
     } else if (e.type === 'underrun' && pending) {
       // Mid-utterance jitter-buffer underrun: record the span so the painter
-      // can shade it distinctly. startMs = event timestamp (absolute bus time).
+      // can shade it distinctly.
+      // playout.py emits `underrun` at REFILL time (when buffering resumes);
+      // the silence occupied [ts - starved_ms, ts], so startMs = ts - starved_ms
+      // is the stall onset — the physically correct start of the silent gap.
       const starvedMs = num(e.starved_ms) ?? 0
       if (starvedMs > 0) {
-        pendingStarvedSpans.push({ startMs: e.timestamp_ms, durMs: starvedMs })
+        pendingStarvedSpans.push({ startMs: e.timestamp_ms - starvedMs, durMs: starvedMs })
       }
     } else if (e.type === 'agent_speech_end' && pending) {
       const starvedMs = num(e.starved_ms) ?? 0

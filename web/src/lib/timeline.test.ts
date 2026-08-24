@@ -545,7 +545,8 @@ describe('agent segment starvation — underruns accumulate into starvedSpans', 
   it('agent segment extent includes starvation and exposes starved spans', () => {
     const seg = model.agentSegments[0]!
     expect(seg.busEndMs - seg.busStartMs).toBe(1700) // 1400 played + 300 starved
-    expect(seg.starvedSpans).toEqual([{ startMs: 1400, durMs: 300 }])
+    // underrun fires at refill time (1400); silence occupied [1400-300, 1400] = [1100, 1400]
+    expect(seg.starvedSpans).toEqual([{ startMs: 1100, durMs: 300 }])
   })
 
   it('advances wavCursor by played_ms + starved_ms (agent.wav gap-fills starvation silence)', () => {
@@ -562,6 +563,8 @@ describe('agent segment starvation — underruns accumulate into starvedSpans', 
   })
 
   it('accumulates multiple underruns into multiple starvedSpans', () => {
+    // underrun at ts=500 with gap=100: silence was [400, 500]
+    // underrun at ts=1200 with gap=200: silence was [1000, 1200]
     const multi: BusEvent[] = [
       { timestamp_ms: 0, type: 'agent_speech_start' },
       { timestamp_ms: 500, type: 'underrun', starved_ms: 100 },
@@ -570,8 +573,8 @@ describe('agent segment starvation — underruns accumulate into starvedSpans', 
     ]
     const m = buildTimeline(null, multi, [])
     expect(m.agentSegments[0]?.starvedSpans).toEqual([
-      { startMs: 500, durMs: 100 },
-      { startMs: 1200, durMs: 200 },
+      { startMs: 400, durMs: 100 }, // ts(500) - gap(100)
+      { startMs: 1000, durMs: 200 }, // ts(1200) - gap(200)
     ])
     expect(m.agentSegments[0]?.busEndMs).toBe(3000) // 0 + 2700 + 300
   })

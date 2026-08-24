@@ -492,12 +492,14 @@ export function WaveformTimeline({
       >
         {model.agentSegments.flatMap((seg) =>
           starvedExtents(seg).map((extent, i) => {
-            const totalMs = seg.starvedSpans.reduce((s, sp) => s + sp.durMs, 0)
+            // Use this span's own duration (durMs), not the aggregate starvedMs,
+            // so each tooltip accurately reflects the individual stall it covers.
+            const spanDurMs = seg.starvedSpans[i]?.durMs ?? 0
             return (
               <button
                 key={`starved-${seg.index}-${i}`}
                 type="button"
-                title={`playout starved ${totalMs} ms (network/generation stall) — silence was audible`}
+                title={`playout starved ${spanDurMs} ms (network/generation stall) — silence was audible`}
                 aria-label={`Playout starvation at ${fmtMs(extent.startMs)}`}
                 onClick={() => onSeek(extent.startMs)}
                 style={{

@@ -205,19 +205,20 @@ describe('WaveformTimeline — interruption marker buttons per kind', () => {
 // ---------------------------------------------------------------------------
 
 describe('starvedExtents — starvation span geometry', () => {
+  // startMs is stall-onset = underrun_ts - durMs (the refill instant - gap)
   it('returns an endMs for each starved span (startMs + durMs)', () => {
-    const seg = starvedSeg(1000, 1400, [{ startMs: 1400, durMs: 300 }])
-    expect(starvedExtents(seg)).toEqual([{ startMs: 1400, endMs: 1700 }])
+    const seg = starvedSeg(1000, 1400, [{ startMs: 1100, durMs: 300 }])
+    expect(starvedExtents(seg)).toEqual([{ startMs: 1100, endMs: 1400 }])
   })
 
   it('handles multiple starvation spans', () => {
     const seg = starvedSeg(0, 2700, [
-      { startMs: 500, durMs: 100 },
-      { startMs: 1200, durMs: 200 },
+      { startMs: 400, durMs: 100 },
+      { startMs: 1000, durMs: 200 },
     ])
     expect(starvedExtents(seg)).toEqual([
-      { startMs: 500, endMs: 600 },
-      { startMs: 1200, endMs: 1400 },
+      { startMs: 400, endMs: 500 },
+      { startMs: 1000, endMs: 1200 },
     ])
   })
 
@@ -226,11 +227,11 @@ describe('starvedExtents — starvation span geometry', () => {
     expect(starvedExtents(seg)).toEqual([])
   })
 
-  it('renders starvation marker buttons with the correct tooltip text', () => {
+  it('renders starvation marker buttons with the correct per-span tooltip text', () => {
     const model: TimelineModel = {
       durationMs: 10_000,
       userSegments: [],
-      agentSegments: [starvedSeg(1000, 1400, [{ startMs: 1400, durMs: 300 }])],
+      agentSegments: [starvedSeg(1000, 1400, [{ startMs: 1100, durMs: 300 }])],
       interruptions: [],
       toolMarkers: [],
       simBrain: [],
@@ -252,5 +253,41 @@ describe('starvedExtents — starvation span geometry', () => {
     expect(btn.getAttribute('title')).toMatch(/playout starved 300 ms/)
     expect(btn.getAttribute('title')).toMatch(/network\/generation stall/)
     expect(btn.getAttribute('title')).toMatch(/silence was audible/)
+  })
+
+  it('each span button title carries its own duration (not the aggregate)', () => {
+    // Two underruns: 100 ms and 200 ms. Each button must report its OWN span.
+    const model: TimelineModel = {
+      durationMs: 10_000,
+      userSegments: [],
+      agentSegments: [
+        starvedSeg(0, 2700, [
+          { startMs: 400, durMs: 100 },
+          { startMs: 1000, durMs: 200 },
+        ]),
+      ],
+      interruptions: [],
+      toolMarkers: [],
+      simBrain: [],
+      transcript: [],
+      formatVersion: null,
+      timelineOriginMs: null,
+    }
+    const defaultProps = {
+      userBuffer: null,
+      agentBuffer: null,
+      userSlices: [] as never[],
+      playheadMs: 0,
+      onSeek: () => {},
+      dark: false,
+    }
+    render(<WaveformTimeline model={model} {...defaultProps} />)
+    const btns = screen.getAllByRole('button', { name: /playout starvation/i })
+    expect(btns).toHaveLength(2)
+    // First span: 100 ms — must NOT say 300 ms (the aggregate)
+    expect(btns[0]!.getAttribute('title')).toMatch(/playout starved 100 ms/)
+    expect(btns[0]!.getAttribute('title')).not.toMatch(/playout starved 300 ms/)
+    // Second span: 200 ms
+    expect(btns[1]!.getAttribute('title')).toMatch(/playout starved 200 ms/)
   })
 })
