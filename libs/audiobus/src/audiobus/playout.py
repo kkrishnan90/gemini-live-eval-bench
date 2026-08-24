@@ -174,20 +174,29 @@ class PlayoutQueue:
         self._complete = True
         self._wake.set()
 
-    def flush(self) -> dict[str, float] | None:
+    def flush(self, cause: str = "unspecified") -> dict[str, float] | None:
         """Barge-in support: stop playout now and discard buffered audio.
 
         Emits ``interrupted`` with ``played_ms`` (what the caller actually
-        heard) and ``unplayed_ms`` (discarded buffered audio; the
-        generated-but-unsent remainder server-side is unknowable here) and
-        returns the same numbers. Returns None if no utterance is open.
+        heard), ``unplayed_ms`` (discarded buffered audio; the
+        generated-but-unsent remainder server-side is unknowable here), and
+        ``cause`` (who cut playout — not why the model stopped) and returns
+        ``played_ms``/``unplayed_ms``. Returns None if no utterance is open.
         After a flush the queue is immediately ready for the next utterance.
+
+        Args:
+            cause: token identifying the call site that triggered the flush.
+                Vocabulary: ``server_yield`` (Live API signalled interruption),
+                ``bench_deadline`` (trial wall-time or end-call deadline cut
+                playout), ``bench_bargein_backstop`` (the double-talk window
+                forced a cut), ``unspecified`` (default; used when the caller
+                has not been updated yet).
         """
         if not self._utterance_open:
             return None
         result = {"played_ms": self._played_ms, "unplayed_ms": self._buffered_ms}
         self._generation += 1
-        self._sink.emit("interrupted", self._clock.now_ms(), **result)
+        self._sink.emit("interrupted", self._clock.now_ms(), cause=cause, **result)
         self._reset_utterance()
         self._wake.set()
         return result

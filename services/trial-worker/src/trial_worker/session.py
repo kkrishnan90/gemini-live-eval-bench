@@ -234,7 +234,7 @@ class AgentLeg:
                 )
 
         if content.interrupted:
-            flush_result = self._playout.flush()
+            flush_result = self._playout.flush(cause="server_yield")
             self._audit.emit("interrupted", turn=self._turn, **(flush_result or {}))
             if self._callbacks.on_interrupted is not None:
                 self._callbacks.on_interrupted(flush_result)

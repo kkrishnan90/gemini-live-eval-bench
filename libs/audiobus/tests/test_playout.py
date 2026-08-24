@@ -279,3 +279,23 @@ async def test_on_quantum_reports_played_pieces_at_play_head(clock, sink):
         assert [t - t0 for _, t in seen] == pytest.approx([0.0, 20.0, 40.0])
     finally:
         await queue.aclose()
+
+
+# ---------------------------------------------------------------- cause field
+
+
+async def test_flush_emits_cause(queue, sink):
+    """flush(cause=...) propagates the cause value to the interrupted bus event."""
+    queue.feed(pcm(100))
+    result = queue.flush(cause="bench_deadline")
+    assert result is not None
+    evt = next(e for e in sink.events if e["type"] == "interrupted")
+    assert evt["cause"] == "bench_deadline"
+
+
+async def test_flush_default_cause_is_unspecified(queue, sink):
+    """flush() with no cause arg emits cause='unspecified' on the interrupted event."""
+    queue.feed(pcm(100))
+    queue.flush()
+    evt = next(e for e in sink.events if e["type"] == "interrupted")
+    assert evt["cause"] == "unspecified"

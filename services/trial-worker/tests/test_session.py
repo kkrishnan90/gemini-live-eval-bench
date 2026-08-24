@@ -260,6 +260,9 @@ async def test_interrupted_mid_turn_flushes_playout(tmp_path):
     assert row["unplayed_ms"] == pytest.approx(100.0)
     assert flushes == [{"played_ms": 0.0, "unplayed_ms": pytest.approx(100.0)}]
     assert rig.playout.depth_ms == 0.0  # queue actually flushed
+    # Bus event (not audit row) must carry server_yield provenance.
+    bus_evt = next(e for e in rig.sink.events if e["type"] == "interrupted")
+    assert bus_evt["cause"] == "server_yield"
 
 
 async def test_go_away_then_api_error_reconnects_with_handle(tmp_path):

@@ -288,8 +288,16 @@ class AgentPlayoutTap:
     def mark_turn_audio_complete(self) -> None:
         self._queue.mark_turn_audio_complete()
 
-    def flush(self) -> dict[str, float] | None:
-        return self._queue.flush()
+    def flush(self, cause: str = "unspecified") -> dict[str, float] | None:
+        """Stop playout and discard buffered audio, forwarding ``cause`` provenance.
+
+        Args:
+            cause: token identifying which call site triggered the cut.  Passed
+                directly to :meth:`PlayoutQueue.flush` and emitted on the
+                ``interrupted`` bus event.  Vocabulary: ``server_yield``,
+                ``bench_deadline``, ``bench_bargein_backstop``, ``unspecified``.
+        """
+        return self._queue.flush(cause=cause)
 
     # -- AgentPlayout (driven by the turn policy) ------------------------------
 
@@ -733,7 +741,7 @@ class TrialWorker:
             # If the deadline cut an utterance mid-play, persist the heard
             # part and pin a flush marker before closing the WAV.
             if queue.is_playing or queue.depth_ms > 0:
-                queue.flush()
+                queue.flush(cause="bench_deadline")
             await mic.aclose()
             await queue.aclose()
             recorder.close()
@@ -904,7 +912,7 @@ class TrialWorker:
                                 with contextlib.suppress(asyncio.CancelledError):
                                     await waiter
                     if tap.is_playing:
-                        tap.flush()
+                        tap.flush(cause="bench_bargein_backstop")
             finally:
                 if not speak_task.done():
                     await _acancel(speak_task)
@@ -947,7 +955,7 @@ class TrialWorker:
                                 with contextlib.suppress(asyncio.CancelledError):
                                     await waiter
                         if tap.is_playing:
-                            tap.flush()
+                            tap.flush(cause="bench_deadline")
                     return turn.end_reason or "goal_resolved"
                 if not turn.pcm_24k:
                     tee.emit(
@@ -1208,7 +1216,9 @@ class TrialWorker:
                                         with contextlib.suppress(asyncio.CancelledError):
                                             await waiter
                                 if tap.is_playing:
-                                    tap.flush()  # model refused to yield: cut now
+                                    tap.flush(
+                                        cause="bench_bargein_backstop"
+                                    )  # model refused to yield: cut now
                         await speak_task
                         await leg.end_audio_stream()
                     finally:

@@ -29,7 +29,7 @@ class BusEventType(StrEnum):
     USER_SPEECH_START = "user_speech_start"  # first paced chunk sent uphill
     USER_SPEECH_END = "user_speech_end"  # last chunk sent (or cancelled: true)
     USER_SPEECH = "user_speech"  # simulator brain's intended text for the turn
-    INTERRUPTED = "interrupted"  # flush marker with played/unplayed ms
+    INTERRUPTED = "interrupted"  # flush marker: played_ms/unplayed_ms + cause vocab below
     UNDERRUN = "underrun"
     PERTURBATION = "perturbation"  # perturbation parameters in effect
 
@@ -44,6 +44,7 @@ class BusEvent(PermissiveModel):
     text: str | None = None  # for user_speech: the intended utterance
     played_ms: float | None = None  # for interrupted
     unplayed_ms: float | None = None  # for interrupted
+    cause: str | None = None  # for interrupted: server_yield|bench_deadline|bench_bargein_backstop
     duration_ms: float | None = None
     params: dict[str, Any] | None = None  # for perturbation events
 

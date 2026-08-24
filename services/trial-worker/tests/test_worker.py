@@ -745,6 +745,10 @@ async def test_barge_in_backstop_anchored_at_onset(tmp_path: Path) -> None:
     assert abs(overlap_ms - BARGE_IN_MAX_OVERLAP_MS) <= 50, (
         f"overlap window was {overlap_ms:.0f} ms, expected ≈{BARGE_IN_MAX_OVERLAP_MS:.0f} ms ±50"
     )
+    # Bus event must carry bench_bargein_backstop provenance.
+    assert interrupts[0]["cause"] == "bench_bargein_backstop", (
+        f"expected cause='bench_bargein_backstop', got {interrupts[0].get('cause')!r}"
+    )
 
 
 async def test_clock_exact_origin_worker(tmp_path: Path, happy_brain: FakeBrainClient) -> None:
