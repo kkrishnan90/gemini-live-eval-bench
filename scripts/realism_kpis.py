@@ -430,9 +430,10 @@ def main(argv: list[str] | None = None) -> int:
             agg_kpis[band.metric] = float(np.median(values)) if values else None
 
         # Evaluate aggregate medians through the same evaluate() path (not weakened).
+        # agg_verdicts always contains ALL suite metrics — never filtered.
         agg_verdicts: dict[str, str] = evaluate(agg_kpis, args.gate)
 
-        # Apply optional metric subset filter for exit-code determination.
+        # Use gated_verdicts ONLY for the exit-code decision; verdicts reported are always full.
         gated_verdicts = (
             {k: v for k, v in agg_verdicts.items() if k in metric_subset}
             if metric_subset
@@ -443,10 +444,11 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 1
 
         gate_output = {
-            "verdicts": gated_verdicts,
+            "verdicts": agg_verdicts,  # full suite — never filtered
             "suite": args.gate,
             "histograms": compute_histograms(all_bus),
-            "_agg_kpis": agg_kpis,  # kept internally for table rendering; stripped before JSON
+            "_agg_kpis": agg_kpis,  # kept internally for table rendering; stripped from JSON
+            "_gated_metrics": sorted(metric_subset) if metric_subset else None,
         }
 
     if args.json:
@@ -460,17 +462,28 @@ def main(argv: list[str] | None = None) -> int:
         if gate_output:
             payload: object = {
                 "kpis": clean,
-                "verdicts": gate_output["verdicts"],
+                "verdicts": gate_output["verdicts"],  # always full suite
                 "suite": gate_output["suite"],
                 "histograms": gate_output["histograms"],
             }
+            gm = gate_output["_gated_metrics"]
+            if gm is not None:
+                # Disclose that exit-code gate is narrowed to a subset of metrics
+                payload["gated_metrics"] = gm  # type: ignore[index]
         else:
             payload = clean
         print(json.dumps(payload, indent=2))
     else:
         print(render_table(rows))
         if gate_output:
-            print(f"\n=== KPI Gate: {args.gate} ===")
+            gm = gate_output["_gated_metrics"]
+            if gm:
+                header = (
+                    f"=== KPI Gate: {args.gate} [exit-code gate limited to: {', '.join(gm)}] ==="
+                )
+            else:
+                header = f"=== KPI Gate: {args.gate} ==="
+            print(f"\n{header}")
             print(_render_verdict_table(gate_output["verdicts"], gate_output["_agg_kpis"]))
 
     return exit_code

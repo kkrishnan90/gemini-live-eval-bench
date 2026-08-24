@@ -287,7 +287,11 @@ def test_exit_code_one_on_bundle_b_pause_ratio(bundle_b: Path) -> None:
 
 
 def test_json_gate_output_structure_and_gap_verdict(bundle_b: Path) -> None:
-    """--json --gate output contains verdicts/suite/histograms; gap_median_ms is 'n/a'."""
+    """--json --gate output contains verdicts/suite/histograms; gap_median_ms is 'n/a'.
+
+    With --metrics pause_ratio,gap_median_ms the FULL suite verdicts must still appear
+    in 'verdicts' (including leg_loudness_delta_db); only the exit-code gate is narrowed.
+    """
     result = subprocess.run(
         [
             sys.executable,
@@ -311,8 +315,105 @@ def test_json_gate_output_structure_and_gap_verdict(bundle_b: Path) -> None:
     assert data["suite"] == "realism"
     assert data["verdicts"]["gap_median_ms"] == "n/a"
     assert data["verdicts"]["pause_ratio"] == "fail"
+    # Full suite verdicts must be present even though --metrics narrowed the exit-code gate
+    assert "leg_loudness_delta_db" in data["verdicts"], (
+        "full suite verdict missing: leg_loudness_delta_db not in verdicts"
+    )
     for hist_key in ("gap_ms", "overlap_ms", "ipu_ms"):
         assert hist_key in data["histograms"], f"missing histogram key {hist_key!r}"
+
+
+def test_metrics_subset_full_verdicts_in_json(bundle_a: Path) -> None:
+    """--metrics pause_ratio: JSON verdicts still contain all realism-suite metrics.
+
+    The subset flag narrows exit-code decisions, not the verdict report.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 0  # only pause_ratio gates exit-code; it passes for bundle A
+    data = json.loads(result.stdout)
+    # All realism suite metrics must be in verdicts
+    for metric in ("pause_ratio", "leg_loudness_delta_db", "gap_median_ms", "speech_rate_wps"):
+        assert metric in data["verdicts"], f"metric {metric!r} missing from verdicts"
+
+
+def test_metrics_subset_disclosure_in_json(bundle_a: Path) -> None:
+    """When --metrics is active, JSON output includes 'gated_metrics' disclosure field."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    data = json.loads(result.stdout)
+    assert "gated_metrics" in data, "missing 'gated_metrics' disclosure field"
+    assert "pause_ratio" in data["gated_metrics"]
+
+
+def test_metrics_subset_disclosure_in_stdout(bundle_a: Path) -> None:
+    """When --metrics is active, plain-text header discloses the narrowing."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    # Header must mention the subset so operators know exit-code is narrowed
+    assert "exit-code gate limited to" in result.stdout, (
+        f"disclosure phrase missing from stdout:\n{result.stdout}"
+    )
+    assert "pause_ratio" in result.stdout
+
+
+def test_metrics_subset_full_verdicts_in_stdout(bundle_a: Path) -> None:
+    """--metrics pause_ratio: plain-text verdict table still shows leg_loudness_delta_db row."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert "leg_loudness_delta_db" in result.stdout, (
+        f"leg_loudness_delta_db missing from verdict table:\n{result.stdout}"
+    )
 
 
 def test_backward_compat_no_gate_exits_zero(bundle_a: Path) -> None:
