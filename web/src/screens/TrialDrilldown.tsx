@@ -451,9 +451,8 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
           )}
         </h1>
         <p className="page-lede">
-          Both channels of the call on one clock: what the caller said (top) and what they actually
-          heard (bottom) — with the barge-ins, the tool calls, and the audio the model generated but
-          nobody ever heard.
+          Replay timeline: what the model heard (top) and what the caller heard (bottom) — with barge-ins,
+          tool calls, and any generated audio the caller never heard.
         </p>
       </header>
 
@@ -514,6 +513,11 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
               onSeek={seek}
               dark={dark}
             />
+            {buffers.mix && (
+              <p className="small muted" style={{ marginTop: 8 }}>
+                Diagnostic mix — combines two different ears; not a real acoustic perspective
+              </p>
+            )}
           </div>
 
           <div className="two-col">

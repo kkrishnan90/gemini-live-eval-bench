@@ -433,7 +433,7 @@ const v2FixtureManifest = {
 }
 
 describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
-  it('shows "unaligned (legacy)" user-lane caption and the approximate-badge for legacy manifest', async () => {
+  it('shows perspective-true user-lane caption and the appropriate badge for legacy manifest', async () => {
     vi.stubGlobal('AudioContext', mockAudioContext())
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -447,13 +447,13 @@ describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
       </QueryClientProvider>,
     )
 
-    // User lane shows unaligned (legacy) since formatVersion is null.
-    expect(await screen.findByText(/unaligned \(legacy\)/)).toBeInTheDocument()
+    // User lane shows the perspective-true label.
+    expect(await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)).toBeInTheDocument()
     // Badge text uses the "approximate" wording (userAlignment is undefined).
     expect(screen.getByText(/replay timing may be approximate/i)).toBeInTheDocument()
   })
 
-  it('shows "aligned to bus time" user-lane caption and no badge for v2 manifest', async () => {
+  it('shows perspective-true user-lane caption and no legacy badge for v2 manifest', async () => {
     vi.stubGlobal('AudioContext', mockAudioContext())
 
     // Inject v2 fixture handlers.
@@ -479,8 +479,8 @@ describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
       </QueryClientProvider>,
     )
 
-    // User lane shows the v2 caption.
-    expect(await screen.findByText(/aligned to bus time/)).toBeInTheDocument()
+    // User lane shows the perspective-true caption.
+    expect(await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)).toBeInTheDocument()
     // No legacy badge for v2 bundles.
     expect(screen.queryByText(/legacy recording/i)).toBeNull()
   })
@@ -511,7 +511,7 @@ describe('TrialDrilldown — version-aware lane captions (Task 3)', () => {
       </QueryClientProvider>,
     )
 
-    expect(await screen.findByText(/aligned to bus time/)).toBeInTheDocument()
+    expect(await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)).toBeInTheDocument()
     expect(screen.queryByText(/unaligned \(legacy\)/i)).toBeNull()
     expect(screen.queryByText(/re-scheduled from event log/i)).toBeNull()
     expect(screen.queryByText(/legacy recording/i)).toBeNull()
@@ -618,8 +618,8 @@ describe('TrialDrilldown — concat-tier alignment (Task 5)', () => {
       </QueryClientProvider>,
     )
 
-    // WaveformTimeline lane label: concat tier → "re-anchored from event log".
-    expect(await screen.findByText(/re-anchored from event log/)).toBeInTheDocument()
+    // WaveformTimeline lane label: perspective-true even for concat tier.
+    expect(await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)).toBeInTheDocument()
     // Transport badge: concat tier → "timing reconstructed from event log".
     expect(screen.getByText(/timing reconstructed from event log/i)).toBeInTheDocument()
   })
@@ -917,7 +917,7 @@ describe('TrialDrilldown — v2 bundle originMs wired through to Transport (Task
     )
 
     // Wait for the v2 label confirming model loaded.
-    await screen.findByText(/aligned to bus time/)
+    await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)
 
     // Wait for the mix buffer to decode so the Play button becomes enabled.
     const playButton = screen.getByRole('button', { name: /^play$/i })
@@ -1030,6 +1030,108 @@ describe('TrialDrilldown — model badge (Task 9)', () => {
     // The badge appears in the page title with an aria-label.
     expect(await screen.findByLabelText(`model: ${MODEL_ID}`)).toBeInTheDocument()
     expect(screen.getByLabelText(`model: ${MODEL_ID}`)).toHaveTextContent(MODEL_ID)
+
+    vi.unstubAllGlobals()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// TrialDrilldown — perspective-true labels (Task 3)
+// ---------------------------------------------------------------------------
+
+const v2MixFixtureManifest = {
+  format_version: 2,
+  channels: {
+    user: {
+      filename: 'user.wav',
+      sample_rate: 16000,
+      duration_ms: 1000,
+      markers: [],
+      timeline_origin_ms: 0,
+    },
+    agent: { filename: 'agent.wav', sample_rate: 24000, duration_ms: 1000, markers: [] },
+  },
+  events: { filename: 'bus_events.jsonl', count: 0 },
+  bus_time_ms_at_close: 1000,
+}
+
+describe('TrialDrilldown — perspective-true labels (Task 3)', () => {
+  it('labels lanes by whose ear they represent', async () => {
+    vi.stubGlobal('AudioContext', mockAudioContext())
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-v2']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText(/what the model heard \(caller leg, post-channel\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/what the caller heard \(agent leg, as played\)/i)).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+  })
+
+  it('labels the mixed master as a diagnostic mix, not a recording', async () => {
+    const fakeMixBuffer = { duration: 1.0 } as unknown as AudioBuffer
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        state: 'running',
+        currentTime: 0,
+        createBufferSource: vi.fn(() => ({
+          buffer: null,
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        createConstantSource: vi.fn(() => ({
+          offset: { value: 0 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        })),
+        destination: {},
+        resume: vi.fn().mockResolvedValue(undefined),
+        decodeAudioData: vi.fn().mockResolvedValue(fakeMixBuffer),
+        close: vi.fn().mockResolvedValue(undefined),
+      })),
+    )
+
+    legacyServer.use(
+      http.get('/artifacts/test-v2-mix/manifest.json', () => HttpResponse.json(v2MixFixtureManifest)),
+      http.get('/artifacts/test-v2-mix/bus_events.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v2-mix/audit_log.jsonl', () => new HttpResponse('')),
+      http.get('/artifacts/test-v2-mix/completion.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2-mix/trial_result.json', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2-mix/user.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2-mix/agent.wav', () => new HttpResponse(null, { status: 404 })),
+      http.get('/artifacts/test-v2-mix/conversation.wav', () =>
+        new HttpResponse(new Uint8Array([0]).buffer, {
+          status: 200,
+          headers: { 'Content-Type': 'audio/wav' },
+        }),
+      ),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/trials/fixture/test-v2-mix']}>
+          <Routes>
+            <Route path="/trials/fixture/:bundle" element={<TrialDrilldown fixtureMode />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText(/diagnostic mix — combines two different ears; not a real acoustic perspective/i)).toBeInTheDocument()
 
     vi.unstubAllGlobals()
   })

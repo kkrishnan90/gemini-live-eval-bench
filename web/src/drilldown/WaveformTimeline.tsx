@@ -28,28 +28,9 @@ const LANE_H = 96
 const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
 
-/** Suffix label for the user lane — version-aware, extensible by Task 5.
- *  Returns immediately for formatVersion>=2; falls through to userAlignment
- *  for pre-v2 bundles (legacy bundles where Task 5 may have
- *  re-anchored the user-WAV from the event log). */
-function userLaneSuffix(model: TimelineModel): string {
-  if ((model.formatVersion ?? 0) >= 2) return 'aligned to bus time'
-  if (
-    model.userAlignment === 'origin' ||
-    model.userAlignment === 'concat' ||
-    model.userAlignment === 'anchored'
-  )
-    return 're-anchored from event log'
-  return 'unaligned (legacy)'
-}
-
-/** Full text label for the agent lane — version-aware. */
-function agentLaneLabel(model: TimelineModel): string {
-  const suffix =
-    (model.formatVersion ?? 0) >= 2
-      ? 'as-played (hatched = generated but never heard)'
-      : 're-scheduled from event log (hatched = generated but never heard)'
-  return `▼ agent · 24 kHz · ${suffix}`
+/** Full text label for the agent lane. */
+function agentLaneLabel(): string {
+  return 'What the caller heard (agent leg, as played)'
 }
 
 interface Props {
@@ -314,7 +295,7 @@ export function WaveformTimeline({
     <div className="timeline-wrap" ref={wrapRef}>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
         <span className="lane-label" style={{ color: colors.user }}>
-          ▲ user · 16 kHz · {userLaneSuffix(model)}
+          What the model heard (caller leg, post-channel)
         </span>
         <span className="mono small muted">
           {hoverMs !== null ? fmtMs(hoverMs) : fmtMs(playheadMs)}
@@ -389,18 +370,13 @@ export function WaveformTimeline({
             pointerEvents: 'auto' as const,
           }
           if (m.kind === 'caller_bargein') {
-            const detail = [
-              m.playedMs !== null ? `played ${fmtMs(m.playedMs)}` : null,
-              m.unplayedMs !== null ? `unheard ${fmtMs(m.unplayedMs)}` : null,
-            ]
-              .filter(Boolean)
-              .join(', ')
+            const unplayedMs = m.unplayedMs ?? 0
             const suffix = heuristic ? ' (reconstructed — legacy bundle, no cause field)' : ''
             return (
               <button
                 key={`intr-${i}`}
                 type="button"
-                title={`Caller barged in — agent audio cut at this point${detail ? ` (${detail})` : ''}${suffix}`}
+                title={`cut at this point — ${fmtMs(unplayedMs)} of buffered audio discarded (contents not captured)${suffix}`}
                 aria-label={`Caller barge-in at ${fmtMs(m.busMs)}`}
                 onClick={() => onSeek(m.busMs)}
                 style={{
@@ -466,7 +442,7 @@ export function WaveformTimeline({
       </div>
       <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
         <span className="lane-label" style={{ color: colors.agent }}>
-          {agentLaneLabel(model)}
+          {agentLaneLabel()}
         </span>
         <span className="legend small">
           <span>

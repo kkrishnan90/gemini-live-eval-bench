@@ -1,8 +1,9 @@
 """Trial recorder: per-leg WAV writers + the bus_events.jsonl log.
 
 Spec §7.3 ("Records everything") and §7.5 (log streams). The user channel is
-written post-perturbation — exactly the PCM the model heard, at 16 kHz. The
-agent channel is written as played, at 24 kHz, with flush points marked so
+written post-perturbation — the PCM recorded immediately before uplink send (delivery
+unconfirmed during reconnect windows — see `uplink_delivery_unconfirmed` events), at 16 kHz.
+The agent channel is written as played, at 24 kHz, with flush points marked so
 drill-downs can show where a barge-in cut playout. v0.9.0 adds the downlink
 scene (realism plan D-MASTER/D-DRY): ``agent_heard.wav`` records the raw agent
 PCM through the caller-heard downlink rendering (24 kHz), and ``user_dry.wav``
@@ -258,11 +259,13 @@ class TrialRecorder:
         return pos
 
     def _generate_master(self) -> None:
-        """Generate conversation.wav, the listening master (D-MASTER).
+        """Generate conversation.wav, a diagnostic mono sum.
 
         Default: MONO dual-leg sum — ``clip(user_resampled_to_24k +
-        agent_heard)`` sample-wise — matching a real single-point call
-        capture. With ``stereo_master=True`` the legacy center-weighted matrix
+        agent_heard)`` sample-wise. This is a diagnostic mix of two different
+        listening perspectives (model-ear user leg + caller-ear agent leg); NOT
+        a physically recordable signal. A true single-perspective master lands
+        in Phase 3. With ``stereo_master=True`` the legacy center-weighted matrix
         is kept instead:
 
         left  = 0.68 × user + 0.34 × agent_heard
