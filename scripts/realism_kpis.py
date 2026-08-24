@@ -210,8 +210,22 @@ def _extract_timing_values(bus_events: list) -> dict[str, list[float]]:
     return {"gap_ms": gap_vals, "overlap_ms": overlap_vals, "ipu_ms": ipu_durations}
 
 
+def _hist(values: list[float]) -> dict:
+    """Histogram one list of floats into bin_edges + counts."""
+    if not values:
+        return {"bin_edges": [], "counts": []}
+    arr = np.array(values, dtype=float)
+    lo, hi = float(arr.min()), float(arr.max())
+    if lo == hi:
+        # All identical: single bin spanning ±0.5 to avoid zero-width range.
+        return {"bin_edges": [lo - 0.5, hi + 0.5], "counts": [len(values)]}
+    n_bins = min(20, len(values))
+    counts, edges = np.histogram(arr, bins=n_bins)
+    return {"bin_edges": edges.tolist(), "counts": counts.tolist()}
+
+
 def compute_histograms(bus_events: list) -> dict:
-    """Compute cross-leg timing histograms from raw bus events.
+    """Compute cross-leg timing histograms from raw bus events (single bundle).
 
     Args:
         bus_events: list of BusEvent objects as returned by ``load_bus_events()``.
@@ -222,19 +236,24 @@ def compute_histograms(bus_events: list) -> dict:
         returned when there are no samples for a channel.
     """
     vals = _extract_timing_values(bus_events)
+    return {k: _hist(v) for k, v in vals.items()}
 
-    def _hist(values: list[float]) -> dict:
-        if not values:
-            return {"bin_edges": [], "counts": []}
-        arr = np.array(values, dtype=float)
-        lo, hi = float(arr.min()), float(arr.max())
-        if lo == hi:
-            # All identical: single bin spanning ±0.5 to avoid zero-width range.
-            return {"bin_edges": [lo - 0.5, hi + 0.5], "counts": [len(values)]}
-        n_bins = min(20, len(values))
-        counts, edges = np.histogram(arr, bins=n_bins)
-        return {"bin_edges": edges.tolist(), "counts": counts.tolist()}
 
+def compute_histograms_from_values(vals: dict[str, list[float]]) -> dict:
+    """Compute cross-leg timing histograms from pre-extracted per-bundle value lists.
+
+    Args:
+        vals: dict mapping channel key (``"gap_ms"``, ``"overlap_ms"``,
+              ``"ipu_ms"``) to a concatenated list of float values collected
+              PER BUNDLE via ``_extract_timing_values()``.  Concatenating value
+              lists (not raw events) preserves per-bundle span boundaries so
+              cross-bundle interleaving cannot fabricate phantom overlaps or
+              destroy real gaps.
+
+    Returns:
+        ``{"gap_ms": hist, "overlap_ms": hist, "ipu_ms": hist}`` where each
+        *hist* is ``{"bin_edges": [...], "counts": [...]}``.
+    """
     return {k: _hist(v) for k, v in vals.items()}
 
 
@@ -475,20 +494,27 @@ def main(argv: list[str] | None = None) -> int:
 
     rows: list[dict] = []
     row_dirs: list[Path] = []  # parallel to rows — tracks which dir each row came from
-    all_bus: list = []
-    failures = 0
+    # Per-bundle timing value lists, merged AFTER per-bundle extraction to avoid
+    # cross-bundle event interleaving that fabricates phantom overlaps/gaps.
+    all_timing_vals: dict[str, list[float]] = {"gap_ms": [], "overlap_ms": [], "ipu_ms": []}
+    failures: list[str] = []
     for raw_dir in args.artifacts_dirs:
         d = Path(raw_dir)
         try:
             rows.append(trial_kpis(raw_dir))
             row_dirs.append(d)
             if args.gate:
-                all_bus.extend(load_bus_events(d / "bus_events.jsonl"))
+                bundle_bus = load_bus_events(d / "bus_events.jsonl")
+                bundle_timing = _extract_timing_values(bundle_bus)
+                for k in all_timing_vals:
+                    all_timing_vals[k].extend(bundle_timing[k])
         except Exception as exc:  # noqa: BLE001 — one bad bundle must not kill the run
             print(f"error: {raw_dir}: {exc}", file=sys.stderr)
-            failures += 1
+            failures.append(raw_dir)
 
-    exit_code = 1 if failures and not rows else 0
+    # Under --gate, ANY bundle-load failure forces exit 1 (silent partial gates
+    # are dishonest — a missing/corrupt bundle could hide a real regression).
+    exit_code = 1 if (failures and not rows) or (args.gate and failures) else 0
 
     gate_output: dict | None = None
     if args.gate and rows:
@@ -529,9 +555,10 @@ def main(argv: list[str] | None = None) -> int:
         gate_output = {
             "verdicts": agg_verdicts,  # full suite — never filtered
             "suite": args.gate,
-            "histograms": compute_histograms(all_bus),
+            "histograms": compute_histograms_from_values(all_timing_vals),
             "_agg_kpis": agg_kpis,  # kept internally for table rendering; stripped from JSON
             "_gated_metrics": sorted(metric_subset) if metric_subset else None,
+            "_load_failures": failures,  # tracked for JSON disclosure below
         }
 
     if args.json:
@@ -553,6 +580,9 @@ def main(argv: list[str] | None = None) -> int:
             if gm is not None:
                 # Disclose that exit-code gate is narrowed to a subset of metrics
                 payload["gated_metrics"] = gm  # type: ignore[index]
+            lf = gate_output["_load_failures"]
+            if lf:
+                payload["load_failures"] = lf  # type: ignore[index]
         else:
             payload = clean
         print(json.dumps(payload, indent=2))
@@ -560,6 +590,9 @@ def main(argv: list[str] | None = None) -> int:
         print(render_table(rows))
         if gate_output:
             gm = gate_output["_gated_metrics"]
+            lf = gate_output["_load_failures"]
+            if lf:
+                print(f"\nFAILURES: {len(lf)} bundle(s) failed to load: {', '.join(lf)}")
             if gm:
                 header = (
                     f"=== KPI Gate: {args.gate} [exit-code gate limited to: {', '.join(gm)}] ==="

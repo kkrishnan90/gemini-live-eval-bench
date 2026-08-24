@@ -736,3 +736,172 @@ def test_v2_bundle_none_acoustic_is_fail(tmp_path: Path) -> None:
         f"expected fail for v2 bundle with None acoustic KPI, "
         f"got {data['verdicts']['leg_loudness_delta_db']!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# (f) I2 regression: per-bundle histogram extraction (no cross-bundle corruption)
+# ---------------------------------------------------------------------------
+
+
+def test_per_bundle_histogram_gap_count_two_bundles(tmp_path: Path) -> None:
+    """Two bundles with known gap counts: merged histogram = sum of per-bundle counts.
+
+    Regression for the cross-bundle histogram corruption bug where concatenating
+    all bus events before extraction interleaves spans across trials and can
+    fabricate phantom overlaps or destroy gaps.
+
+    Bundle A: 250 ms gaps, n_turns=3 → 5 gaps, 0 overlaps.
+    Bundle B: same pattern but different timestamps (starts at 1_000_000 ms offset)
+              → also 5 gaps, 0 overlaps.
+
+    Correct merged histogram: 10 gap counts, 0 overlap counts.
+    Old (broken) code: would interleave the two bundles' spans, potentially
+    fabricating overlaps and producing wrong gap counts.
+    """
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import _extract_timing_values, compute_histograms_from_values
+
+    bundle_a = _make_bundle(tmp_path, "hist_a", gap_ms=250.0, n_turns=3)
+    bundle_b = _make_bundle(tmp_path, "hist_b", gap_ms=250.0, n_turns=3)
+
+    merged_vals: dict[str, list[float]] = {"gap_ms": [], "overlap_ms": [], "ipu_ms": []}
+    for bundle in (bundle_a, bundle_b):
+        bus = load_bus_events(bundle / "bus_events.jsonl")
+        bv = _extract_timing_values(bus)
+        for k in merged_vals:
+            merged_vals[k].extend(bv[k])
+
+    hists = compute_histograms_from_values(merged_vals)
+
+    assert sum(hists["gap_ms"]["counts"]) == 10, (
+        f"expected 10 gaps (5 per bundle), got {sum(hists['gap_ms']['counts'])}"
+    )
+    assert sum(hists["overlap_ms"]["counts"]) == 0, (
+        f"expected 0 overlaps (sequential speech in both bundles), "
+        f"got {sum(hists['overlap_ms']['counts'])} — old code fabricates ≥1"
+    )
+
+
+def test_per_bundle_via_subprocess_two_bundles_no_overlaps(tmp_path: Path) -> None:
+    """Subprocess test: two sequential-speech bundles → --json histograms have 0 overlap counts.
+
+    This exercises the actual main() code path (not just the helper).
+    """
+    bundle_a = _make_bundle(tmp_path, "sub_a", gap_ms=250.0, n_turns=3)
+    bundle_b = _make_bundle(tmp_path, "sub_b", gap_ms=250.0, n_turns=3)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            str(bundle_b),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 0, f"stderr:\n{result.stderr}"
+    data = json.loads(result.stdout)
+    overlap_counts = sum(data["histograms"]["overlap_ms"]["counts"])
+    assert overlap_counts == 0, (
+        f"expected 0 overlap counts for two sequential-speech bundles, got {overlap_counts}"
+    )
+    gap_counts = sum(data["histograms"]["gap_ms"]["counts"])
+    assert gap_counts == 10, f"expected 10 gap counts (5 per bundle), got {gap_counts}"
+
+
+# ---------------------------------------------------------------------------
+# (g) I4: --gate fails on any bundle-load failure
+# ---------------------------------------------------------------------------
+
+
+def test_gate_load_failure_exits_one(tmp_path: Path) -> None:
+    """--gate exits 1 when ANY bundle fails to load, even if other bundles succeed.
+
+    Regression for the silent-partial-gate bug: the old logic only exited 1
+    when ALL bundles failed (``failures and not rows``).
+    """
+    bundle_a = _make_bundle(tmp_path, "good_bundle", gap_ms=250.0, n_turns=3)
+    nonexistent = str(tmp_path / "nonexistent_bundle")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            nonexistent,
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1, (
+        f"expected exit 1 on bundle-load failure under --gate; "
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+
+
+def test_gate_load_failure_disclosed_in_stdout(tmp_path: Path) -> None:
+    """When a bundle fails to load under --gate, the failure path appears in stdout."""
+    bundle_a = _make_bundle(tmp_path, "good_bundle2", gap_ms=250.0, n_turns=3)
+    nonexistent = str(tmp_path / "missing_bundle")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            nonexistent,
+            "--gate",
+            "realism",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1
+    assert "FAILURES" in result.stdout or "missing_bundle" in result.stdout, (
+        f"expected failure disclosure in stdout:\n{result.stdout}"
+    )
+
+
+def test_gate_load_failure_disclosed_in_json(tmp_path: Path) -> None:
+    """When a bundle fails to load under --gate --json, 'load_failures' field is present."""
+    bundle_a = _make_bundle(tmp_path, "good_bundle3", gap_ms=250.0, n_turns=3)
+    nonexistent = str(tmp_path / "json_missing_bundle")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            nonexistent,
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1
+    data = json.loads(result.stdout)
+    assert "load_failures" in data, (
+        f"expected 'load_failures' key in JSON output; got keys: {list(data.keys())}"
+    )
+    assert any("json_missing_bundle" in f for f in data["load_failures"]), (
+        f"expected missing bundle path in load_failures: {data['load_failures']}"
+    )
