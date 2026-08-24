@@ -493,6 +493,79 @@ async def test_silent_agent_times_out(tmp_path: Path) -> None:
     assert not [e for e in events if e["type"] == "agent_speech_start"]
 
 
+async def test_outer_deadline_flush_emits_bench_deadline_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """worker.py:744 finally-block flush emits interrupted with cause='bench_deadline'.
+
+    Strategy: a custom session yields setup_complete + a short PCM chunk
+    (< the 150 ms jitter target), then stalls.  The queue therefore holds
+    ``depth_ms > 0`` but never starts playing (jitter not met, turn never
+    marked complete).  The drain budget in _drain_agent_response exhausts;
+    policy._wait_for_speech_start then polls for its full silence_timeout
+    before giving up — pushing clock.now_ms() well past the trial deadline.
+    _converse_inner returns END_REASON_TIMEOUT at L1290; the outer finally
+    block at worker.py:744 sees queue.depth_ms > 0 and calls
+    queue.flush(cause="bench_deadline"), emitting the interrupted bus event.
+    """
+    disable_spontaneous_bargeins(monkeypatch)
+    clock = VirtualClock()
+
+    # 100 ms < 150 ms jitter target: playout never starts; depth_ms stays > 0
+    SHORT_PCM = b"\x00" * int(SAMPLE_RATE_AGENT * 0.1) * 2  # 100 ms silence
+
+    class StallAfterAudioSession(FakeLiveSession):
+        """Yields setup_complete + one short audio chunk, then stalls forever.
+
+        The stall simulates a server that has sent partial audio but not yet
+        sent generation_complete / turn_complete — so the queue is buffered
+        but playout is gated, and mark_turn_audio_complete is never called.
+        """
+
+        def __init__(self) -> None:
+            super().__init__(turns=[])
+
+        async def receive(self):  # type: ignore[override]
+            yield FakeServerMessage(setup_complete=FakeSetupComplete(session_id="sess-dl"))
+            yield audio_msg(SHORT_PCM)
+            await asyncio.Event().wait()  # stall: generation never completes
+            yield  # pragma: no cover
+
+    brain = FakeBrainClient(
+        [brain_response("What can I help you with today?")],
+        repeat_last=True,
+    )
+    live_client = FakeLiveClient(sessions=[StallAfterAudioSession()])
+
+    # Short deadline so the trial times out after the drain budget exhausts and
+    # the silence-timeout fires (total virtual time ≈ 500 ms TTS + 7500 ms
+    # drain budget + 10000 ms silence-timeout ≈ 18 000 ms).
+    spec = make_spec(tmp_path, trial_id="trial-dl-cause", max_duration_ms=8_000.0)
+    spec.artifacts_dir = tmp_path / "trial-dl-cause"
+
+    result = await drive_to_completion(
+        TrialWorker().run(
+            spec,
+            live_client=live_client,
+            genai_client=brain,
+            toolset=airline_toolset(),
+            tts_adapter=FakeTtsAdapter(),
+            clock=clock,
+            db_ignore_fields=AIRLINE_IGNORE_FIELDS,
+        ),
+        clock,
+    )
+
+    assert result.end_reason == "timeout"
+    events = read_jsonl(spec.artifacts_dir / "bus_events.jsonl")
+    interrupts = [e for e in events if e["type"] == "interrupted"]
+    assert interrupts, "no interrupted event — worker.py:744 deadline flush did not fire"
+    # The outer finally-block at worker.py:744 must emit bench_deadline provenance.
+    assert interrupts[0]["cause"] == "bench_deadline", (
+        f"expected cause='bench_deadline', got {interrupts[0].get('cause')!r}"
+    )
+
+
 async def test_uplink_never_goes_silent_between_utterances(
     tmp_path: Path, happy_brain: FakeBrainClient
 ) -> None:
