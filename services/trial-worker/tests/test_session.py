@@ -387,7 +387,11 @@ async def test_uplink_sent_audit_event(tmp_path):
 
 
 async def test_downlink_recv_bucketing(tmp_path):
-    """Two audio messages in the same 500 ms bus window → ONE event, count=2, summed bytes."""
+    """Two audio messages in the same 500 ms bus window → ONE event, count=2, summed bytes.
+
+    Also verifies that bus_ms is anchored to the bucket-open time (first message)
+    and NOT to flush time, which can be later.
+    """
     # VirtualClock starts at 0; both messages land at bus_ms=0 (bucket 0) and are
     # flushed together when the session context exits.
     session = FakeLiveSession(
@@ -395,7 +399,11 @@ async def test_downlink_recv_bucketing(tmp_path):
     )
     rig = Rig(tmp_path, FakeLiveClient([session]))
     async with rig.leg.connect(rig.client):
+        # Both audio messages arrive while VirtualClock is at 0 ms.
         await rig.leg.drain_turn()
+        # Advance clock so that flush time (session exit) differs from bucket-open
+        # time; the bucket still belongs to key=0 (< 500 ms) so no mid-stream flush.
+        rig.clock.advance(200)
         rig.leg.stop()
 
     rows = rig.audit_rows()
@@ -403,3 +411,6 @@ async def test_downlink_recv_bucketing(tmp_path):
     assert len(recv_rows) == 1, f"expected 1 downlink_recv (bucketed), got {len(recv_rows)}"
     assert recv_rows[0]["count"] == 2
     assert recv_rows[0]["bytes"] == len(PCM_100MS) * 2
+    # bus_ms must reflect when the bucket opened (first message at 0 ms),
+    # not when the bucket was flushed on session exit (200 ms).
+    assert recv_rows[0]["bus_ms"] == 0.0

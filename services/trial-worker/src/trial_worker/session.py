@@ -28,7 +28,8 @@ call: we resume with the handle and simply continue streaming. Trials that
 reconnected are flagged via ``.resumed`` (a latency confound for metrics).
 
 All timestamps come from the injected clock (via the AuditLog); this module
-never reads time directly.
+never reads time directly, except ``wall_ms`` in IO audit buckets, which reads
+``time.monotonic()`` — see ``_flush_io_bucket``; diagnostics only, never replay input.
 """
 
 from __future__ import annotations
@@ -114,9 +115,21 @@ class AgentLeg:
         self.session_id: str | None = None
 
         # Per-direction rate-control state for _emit_io (500 ms bus-time buckets).
-        # key=-1 means "no open bucket yet"; bytes/count accumulate per bucket.
-        self._uplink_bucket: dict[str, Any] = {"key": -1, "bytes": 0, "count": 0}
-        self._downlink_bucket: dict[str, Any] = {"key": -1, "bytes": 0, "count": 0, "turn": None}
+        # key=-1 means "no open bucket yet"; open_bus_ms is the bus clock time of the
+        # first message that opened the bucket (emitted as bus_ms so it is accurate).
+        self._uplink_bucket: dict[str, Any] = {
+            "key": -1,
+            "open_bus_ms": 0.0,
+            "bytes": 0,
+            "count": 0,
+        }
+        self._downlink_bucket: dict[str, Any] = {
+            "key": -1,
+            "open_bus_ms": 0.0,
+            "bytes": 0,
+            "count": 0,
+            "turn": None,
+        }
 
     # ------------------------------------------------------------- lifecycle
 
@@ -355,6 +368,7 @@ class AgentLeg:
         else:
             self._flush_io_bucket(kind, bucket)
             bucket["key"] = bucket_key
+            bucket["open_bus_ms"] = bus_ms  # anchor bus_ms to first message in bucket
             bucket["bytes"] = nbytes
             bucket["count"] = 1
             if kind == "downlink_recv":
@@ -364,11 +378,13 @@ class AgentLeg:
         """Emit an aggregated IO event for a completed bucket and reset the bucket."""
         if bucket["count"] == 0:
             return
-        # wall_ms: wall-clock allowed HERE ONLY — diagnostics, not replay inputs.
+        # bus_ms is anchored to when the bucket opened (first message arrival time),
+        # not flush time — a rollover or session-exit flush can be up to 500 ms later.
+        # wall_ms is captured at flush; wall-clock allowed HERE ONLY — diagnostics,
+        # not replay inputs.
         wall_ms = time.monotonic() * 1000
-        bus_ms = self._clock.now_ms()
         kwargs: dict[str, Any] = {
-            "bus_ms": bus_ms,
+            "bus_ms": bucket["open_bus_ms"],
             "wall_ms": wall_ms,
             "bytes": bucket["bytes"],
             "count": bucket["count"],
@@ -377,6 +393,7 @@ class AgentLeg:
             kwargs["turn"] = bucket["turn"]
         self._audit.emit(kind, **kwargs)
         bucket["key"] = -1
+        bucket["open_bus_ms"] = 0.0
         bucket["bytes"] = 0
         bucket["count"] = 0
         if kind == "downlink_recv":
