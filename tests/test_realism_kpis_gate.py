@@ -436,3 +436,202 @@ def test_argparse_error_exits_two() -> None:
         cwd="/home/user/gemini-live-eval",
     )
     assert result.returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# (e) --baseline-allow legacy tests (Task 9)
+# ---------------------------------------------------------------------------
+
+import struct  # noqa: E402 — needed only in this section
+import wave as _wave  # noqa: E402
+
+
+def _write_wav(path: Path, amplitude: float, n_samples: int = 8000, rate: int = 8000) -> None:
+    """Write a mono 16-bit WAV with constant amplitude in [-1, 1]."""
+    sample = int(max(-32768, min(32767, amplitude * 32767)))
+    with _wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack(f"<{n_samples}h", *([sample] * n_samples)))
+
+
+def _make_legacy_bundle_no_wavs(tmp_path: Path, name: str) -> Path:
+    """Legacy bundle: no WAVs, manifest without format_version, minimal events."""
+    bundle = tmp_path / name
+    bundle.mkdir()
+    # Manifest without format_version (legacy)
+    (bundle / "manifest.json").write_text(json.dumps({"channels": {}}), encoding="utf-8")
+    # Minimal bus events so the bundle loads without error
+    events: list[dict] = []
+    t = 0.0
+    for _ in range(2):
+        events.append({"timestamp_ms": t, "type": "user_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "user_speech_end"})
+        t += 300.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_end"})
+        t += 300.0
+    _write_jsonl(bundle / "bus_events.jsonl", events)
+    _write_jsonl(bundle / "audit_log.jsonl", [])
+    return bundle
+
+
+def _make_legacy_bundle_loud_user(tmp_path: Path, name: str) -> Path:
+    """Legacy bundle: loud user.wav + near-silent agent.wav → leg_loudness_delta_db >> 6 dB.
+
+    user RMS ≈ 0 dBFS, agent RMS ≈ −90 dBFS → delta ≈ +90 dB → outside [−6, 6] → 'fail'.
+    Manifest has no format_version (legacy bundle).
+    """
+    bundle = tmp_path / name
+    bundle.mkdir()
+    (bundle / "manifest.json").write_text(json.dumps({"channels": {}}), encoding="utf-8")
+    events: list[dict] = []
+    t = 0.0
+    for _ in range(2):
+        events.append({"timestamp_ms": t, "type": "user_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "user_speech_end"})
+        t += 300.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_end"})
+        t += 300.0
+    _write_jsonl(bundle / "bus_events.jsonl", events)
+    _write_jsonl(bundle / "audit_log.jsonl", [])
+    # user.wav: loud (≈ 0 dBFS)
+    _write_wav(bundle / "user.wav", amplitude=0.99)
+    # agent.wav: near-silent (amplitude = 1/32767 ≈ −90 dBFS)
+    _write_wav(bundle / "agent.wav", amplitude=1.0 / 32767)
+    return bundle
+
+
+def _make_v2_bundle_no_wavs(tmp_path: Path, name: str) -> Path:
+    """v2 bundle (format_version=2): no WAVs → leg_loudness_delta_db is None."""
+    bundle = tmp_path / name
+    bundle.mkdir()
+    (bundle / "manifest.json").write_text(
+        json.dumps({"format_version": 2, "channels": {}}), encoding="utf-8"
+    )
+    events: list[dict] = []
+    t = 0.0
+    for _ in range(2):
+        events.append({"timestamp_ms": t, "type": "user_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "user_speech_end"})
+        t += 300.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_end"})
+        t += 300.0
+    _write_jsonl(bundle / "bus_events.jsonl", events)
+    _write_jsonl(bundle / "audit_log.jsonl", [])
+    return bundle
+
+
+def test_legacy_skip_none_acoustic_legacy_bundle(tmp_path: Path) -> None:
+    """Legacy bundle with no WAVs → leg_loudness_delta_db None → 'legacy-skip', not 'fail'.
+
+    Without WAVs, leg_loudness_delta_db is None.  Under --baseline-allow legacy the bundle
+    has no format_version, so the missing-evidence downgrade applies.
+
+    Design: --metrics leg_loudness_delta_db scopes the exit-code gate to the acoustic metric
+    only (the synthetic bundle has no text → speech_rate_wps fails, but we are testing the
+    acoustic downgrade, not speech-rate compliance).  The full verdicts still include all
+    scored-suite metrics, so the table shows the speech_rate_wps 'fail' — nothing is hidden.
+    """
+    bundle = _make_legacy_bundle_no_wavs(tmp_path, "legacy_no_wavs")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle),
+            "--gate",
+            "scored",
+            "--baseline-allow",
+            "legacy",
+            "--metrics",
+            "leg_loudness_delta_db",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    data = json.loads(result.stdout)
+    assert data["verdicts"]["leg_loudness_delta_db"] == "legacy-skip", (
+        f"expected legacy-skip, got {data['verdicts']['leg_loudness_delta_db']!r}\n"
+        f"full verdicts: {data['verdicts']}"
+    )
+
+
+def test_legacy_skip_nonnone_outofband_remains_fail(tmp_path: Path) -> None:
+    """Legacy bundle with non-None out-of-band leg_loudness_delta_db → 'fail', not 'legacy-skip'.
+
+    The honesty rule: 'legacy-skip' only applies when evidence is missing (None).
+    A real out-of-band value on a legacy bundle still fails.
+
+    Design: --metrics leg_loudness_delta_db scopes exit-code to the acoustic metric so that
+    the exit-1 assertion is unambiguously caused by the out-of-band acoustic value.
+    """
+    bundle = _make_legacy_bundle_loud_user(tmp_path, "legacy_loud_user")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle),
+            "--gate",
+            "scored",
+            "--baseline-allow",
+            "legacy",
+            "--metrics",
+            "leg_loudness_delta_db",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    # exit 1 because leg_loudness_delta_db is out-of-band and value is not None
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    data = json.loads(result.stdout)
+    assert data["verdicts"]["leg_loudness_delta_db"] == "fail", (
+        f"expected fail, got {data['verdicts']['leg_loudness_delta_db']!r}"
+    )
+
+
+def test_v2_bundle_none_acoustic_is_fail(tmp_path: Path) -> None:
+    """v2 bundle (format_version=2) with no WAVs → 'fail', not 'legacy-skip'.
+
+    'legacy-skip' requires the bundle to lack format_version >= 2.  A proper v2
+    bundle with a missing acoustic KPI gets the standard 'fail' verdict.
+
+    Design: --metrics leg_loudness_delta_db scopes exit-code to the acoustic metric.
+    """
+    bundle = _make_v2_bundle_no_wavs(tmp_path, "v2_no_wavs")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle),
+            "--gate",
+            "scored",
+            "--baseline-allow",
+            "legacy",
+            "--metrics",
+            "leg_loudness_delta_db",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    data = json.loads(result.stdout)
+    assert data["verdicts"]["leg_loudness_delta_db"] == "fail", (
+        f"expected fail for v2 bundle with None acoustic KPI, "
+        f"got {data['verdicts']['leg_loudness_delta_db']!r}"
+    )

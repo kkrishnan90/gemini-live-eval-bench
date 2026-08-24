@@ -49,6 +49,11 @@ FILLER_RE = re.compile(r"\b(?:u+m+|u+h+|e+r+m+)\b", re.IGNORECASE)
 
 FRAME_MS = 30.0  # RMS frame for acoustic KPIs
 
+# Metrics whose values are derived from WAV files (acoustic evidence).
+# These are eligible for the 'legacy-skip' downgrade when --baseline-allow legacy
+# is set and the bundle is a legacy artifact (manifest lacks format_version >= 2).
+ACOUSTIC_METRICS: frozenset[str] = frozenset({"snr_db_user", "leg_loudness_delta_db"})
+
 # dGSLM-convention inter-pausal unit (IPU) silence threshold: gaps ≤ this value
 # are treated as within-IPU hesitations; gaps > this split a new IPU.
 IPU_SILENCE_MS = 180.0
@@ -372,6 +377,63 @@ def _render_verdict_table(verdicts: dict[str, str], agg_kpis: dict[str, float | 
     return "\n".join(lines)
 
 
+def _is_legacy_bundle(directory: Path) -> bool:
+    """Return True if the bundle manifest lacks format_version >= 2.
+
+    A missing, unreadable, or malformed manifest is treated as legacy.
+    """
+    manifest = directory / "manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        fv = data.get("format_version")
+        if fv is None:
+            return True
+        return int(fv) < 2
+    except (FileNotFoundError, json.JSONDecodeError, ValueError, TypeError, OSError):
+        return True  # unreadable / missing → assume legacy
+
+
+def _apply_legacy_skip(
+    agg_verdicts: dict[str, str],
+    agg_kpis: dict[str, float | None],
+    rows: list[dict],
+    dirs: list[Path],
+) -> dict[str, str]:
+    """Replace 'fail' with 'legacy-skip' for acoustic metrics with missing evidence
+    in legacy bundles only.
+
+    Honesty rule — 'legacy-skip' is applied iff ALL of the following hold:
+    - The metric is in ACOUSTIC_METRICS.
+    - The aggregate KPI value is None (all per-trial values were None → no evidence).
+    - The verdict is 'fail' (not 'n/a').
+    - Every per-trial bundle that yielded None for this metric is a legacy bundle
+      (manifest lacks format_version >= 2).
+
+    A non-None out-of-band value always remains 'fail', even for legacy bundles.
+    """
+    legacy_flags = [_is_legacy_bundle(d) for d in dirs]
+    result = dict(agg_verdicts)
+
+    for metric in ACOUSTIC_METRICS:
+        if result.get(metric) != "fail":
+            continue  # only downgrade 'fail' verdicts
+        if agg_kpis.get(metric) is not None:
+            # Aggregate is non-None: the failure is from an out-of-band value,
+            # not from missing evidence — do NOT downgrade.
+            continue
+        # Aggregate is None (all per-trial values were None).
+        # Downgrade only if every bundle with None for this metric is a legacy bundle.
+        has_none_on_non_legacy = any(
+            not is_legacy
+            for row, is_legacy in zip(rows, legacy_flags, strict=True)
+            if row.get(metric) is None
+        )
+        if not has_none_on_non_legacy:
+            result[metric] = "legacy-skip"
+
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("artifacts_dirs", nargs="+", help="trial artifact bundles")
@@ -395,15 +457,31 @@ def main(argv: list[str] | None = None) -> int:
             "are still evaluated; this flag filters which failures trigger exit 1."
         ),
     )
+    parser.add_argument(
+        "--baseline-allow",
+        choices=["legacy"],
+        default=None,
+        dest="baseline_allow",
+        help=(
+            "Downgrade acoustic-metric 'fail' verdicts to 'legacy-skip' when the "
+            "failure is caused solely by missing evidence (None value) in legacy "
+            "bundles (manifest lacks format_version >= 2).  Non-None out-of-band "
+            "values always remain 'fail'.  Timing/transcript metrics are not "
+            "affected.  'legacy-skip' is displayed in the verdict table, recorded "
+            "in JSON, and does NOT trigger exit 1."
+        ),
+    )
     args = parser.parse_args(argv)
 
     rows: list[dict] = []
+    row_dirs: list[Path] = []  # parallel to rows — tracks which dir each row came from
     all_bus: list = []
     failures = 0
     for raw_dir in args.artifacts_dirs:
         d = Path(raw_dir)
         try:
             rows.append(trial_kpis(raw_dir))
+            row_dirs.append(d)
             if args.gate:
                 all_bus.extend(load_bus_events(d / "bus_events.jsonl"))
         except Exception as exc:  # noqa: BLE001 — one bad bundle must not kill the run
@@ -432,6 +510,11 @@ def main(argv: list[str] | None = None) -> int:
         # Evaluate aggregate medians through the same evaluate() path (not weakened).
         # agg_verdicts always contains ALL suite metrics — never filtered.
         agg_verdicts: dict[str, str] = evaluate(agg_kpis, args.gate)
+
+        # --baseline-allow legacy: downgrade acoustic 'fail' verdicts to 'legacy-skip'
+        # when the failure is caused solely by missing evidence in legacy bundles.
+        if args.baseline_allow == "legacy":
+            agg_verdicts = _apply_legacy_skip(agg_verdicts, agg_kpis, rows, row_dirs)
 
         # Use gated_verdicts ONLY for the exit-code decision; verdicts reported are always full.
         gated_verdicts = (

@@ -51,6 +51,26 @@ jobs:
             echo "libs/schemas/tests not present; skipping."
           fi
 
+  realism-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync workspace
+        run: uv sync --all-packages
+        continue-on-error: false
+      - name: Run realism KPI gate
+        run: make realism-gate
+      - name: Upload KPI JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kpis
+          path: /tmp/kpis.json
+
   terraform:
     runs-on: ubuntu-latest
     steps:

@@ -1,6 +1,6 @@
 COMPOSE ?= docker compose
 
-.PHONY: dev dev-down dev-logs test test-integration lint fmt verify-release-ready
+.PHONY: dev dev-down dev-logs test test-integration lint fmt verify-release-ready realism-gate
 
 dev: ## Start local dev stack (postgres, gcs, pubsub) and wait for health
 	$(COMPOSE) up -d
@@ -27,3 +27,6 @@ fmt: ## Ruff format
 
 verify-release-ready: ## Verify immutable source identity and all release quality gates
 	uv run python scripts/verify_release_ready.py
+
+realism-gate: ## Run realism KPI gate over fixture bundles (exits 1 on real failures)
+	uv run python scripts/realism_kpis.py artifacts/live-trial-1 artifacts/live-trial-2 artifacts/live-trial-5 artifacts/live-pert-combined --gate scored --baseline-allow legacy --json > /tmp/kpis.json
