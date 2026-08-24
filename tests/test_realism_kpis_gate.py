@@ -1,0 +1,337 @@
+"""Tests for realism_kpis.py --gate flag and timing histogram extraction (Task 8).
+
+TDD: written before implementation.
+
+Bundle design:
+- bundle_a: alternating user/agent turns with 250 ms gaps (pause_ratio ≈ 0.17,
+  within the realism band 0.10–0.45) — used for histogram shape and exit-0 tests.
+- bundle_b: same structure but with 8 s gaps (pause_ratio ≈ 0.87, far outside band)
+  — used for the exit-1 / fail-verdict tests.
+
+Exit-code-0 design: without WAVs, leg_loudness_delta_db is None → 'fail' under the
+full realism suite.  Rather than creating synthetic WAV files, we add the documented
+``--metrics`` subset flag and gate only on ``pause_ratio`` for the exit-0 assertion.
+This is transparent: evaluate() is never weakened; --metrics merely narrows which
+aggregate verdicts trigger exit 1.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+# ---------------------------------------------------------------------------
+# Bundle fixture helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_jsonl(path: Path, records: list[dict]) -> None:
+    path.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+
+
+def _make_bundle(tmp_path: Path, name: str, gap_ms: float, n_turns: int = 3) -> Path:
+    """Minimal artifact bundle — alternating user/agent turns, no WAVs.
+
+    Each turn: user speaks 1 000 ms, silence of *gap_ms*, agent speaks 1 000 ms,
+    silence of *gap_ms*, repeat.
+
+    With n_turns=3 and gap_ms=250 the final agent_speech_end lands at 7 250 ms:
+        duration_ms = 7 250; speech_ms = 6 000; pause_ratio ≈ 0.172 (PASS).
+    With n_turns=3 and gap_ms=8 000 the final agent_speech_end lands at 46 000 ms:
+        duration_ms = 46 000; speech_ms = 6 000; pause_ratio ≈ 0.870 (FAIL).
+    """
+    bundle = tmp_path / name
+    bundle.mkdir()
+
+    events: list[dict] = []
+    t = 0.0
+    for _ in range(n_turns):
+        events.append({"timestamp_ms": t, "type": "user_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "user_speech_end"})
+        t += gap_ms
+        events.append({"timestamp_ms": t, "type": "agent_speech_start"})
+        t += 1000.0
+        events.append({"timestamp_ms": t, "type": "agent_speech_end"})
+        t += gap_ms
+
+    _write_jsonl(bundle / "bus_events.jsonl", events)
+    _write_jsonl(bundle / "audit_log.jsonl", [])  # empty — no acoustic or audit KPIs
+    return bundle
+
+
+@pytest.fixture
+def bundle_a(tmp_path: Path) -> Path:
+    """250 ms gaps → pause_ratio ≈ 0.17 (within realism band)."""
+    return _make_bundle(tmp_path, "bundle_a", gap_ms=250.0, n_turns=3)
+
+
+@pytest.fixture
+def bundle_b(tmp_path: Path) -> Path:
+    """8 000 ms gaps → pause_ratio ≈ 0.87 (far outside realism band)."""
+    return _make_bundle(tmp_path, "bundle_b", gap_ms=8000.0, n_turns=3)
+
+
+# ---------------------------------------------------------------------------
+# (a) Histogram extraction counts
+# ---------------------------------------------------------------------------
+
+
+def test_histogram_gap_count_bundle_a(bundle_a: Path) -> None:
+    """With 3 turns there are exactly 5 cross-leg gap measurements.
+
+    Span sequence (user→agent→user→agent→user→agent):
+      user_end→agent_start ×3, agent_end→user_start ×2 = 5 gaps.
+    The final agent span has no subsequent user span, so no 6th gap is emitted.
+    """
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import compute_histograms
+
+    bus = load_bus_events(bundle_a / "bus_events.jsonl")
+    hists = compute_histograms(bus)
+    assert sum(hists["gap_ms"]["counts"]) == 5
+
+
+def test_histogram_gap_count_bundle_b(bundle_b: Path) -> None:
+    """Bundle B also produces exactly 5 cross-leg gaps."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import compute_histograms
+
+    bus = load_bus_events(bundle_b / "bus_events.jsonl")
+    hists = compute_histograms(bus)
+    assert sum(hists["gap_ms"]["counts"]) == 5
+
+
+def test_histogram_structure_keys(bundle_a: Path) -> None:
+    """compute_histograms returns gap_ms, overlap_ms, ipu_ms with bin_edges+counts."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import compute_histograms
+
+    bus = load_bus_events(bundle_a / "bus_events.jsonl")
+    hists = compute_histograms(bus)
+    for key in ("gap_ms", "overlap_ms", "ipu_ms"):
+        assert key in hists, f"missing key {key!r}"
+        h = hists[key]
+        assert "bin_edges" in h and "counts" in h
+        # Either both empty or len(edges) == len(counts) + 1
+        if h["bin_edges"] or h["counts"]:
+            assert len(h["bin_edges"]) == len(h["counts"]) + 1
+
+
+def test_histogram_gap_values_bundle_a(bundle_a: Path) -> None:
+    """All five gaps in bundle A are exactly 250 ms."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import _extract_timing_values
+
+    bus = load_bus_events(bundle_a / "bus_events.jsonl")
+    vals = _extract_timing_values(bus)
+    assert len(vals["gap_ms"]) == 5
+    assert all(abs(g - 250.0) < 0.5 for g in vals["gap_ms"])
+
+
+def test_histogram_gap_values_bundle_b(bundle_b: Path) -> None:
+    """All five gaps in bundle B are exactly 8 000 ms."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import _extract_timing_values
+
+    bus = load_bus_events(bundle_b / "bus_events.jsonl")
+    vals = _extract_timing_values(bus)
+    assert len(vals["gap_ms"]) == 5
+    assert all(abs(g - 8000.0) < 0.5 for g in vals["gap_ms"])
+
+
+def test_histogram_no_overlaps_in_sequential_speech(bundle_a: Path) -> None:
+    """Sequential (non-overlapping) speech yields an empty overlap_ms histogram."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import _extract_timing_values
+
+    bus = load_bus_events(bundle_a / "bus_events.jsonl")
+    vals = _extract_timing_values(bus)
+    assert vals["overlap_ms"] == []
+
+
+def test_histogram_ipu_count_bundle_a(bundle_a: Path) -> None:
+    """Bundle A: 3 user spans + 3 agent spans separated by >180 ms = 6 IPUs."""
+    from eval_metrics import load_bus_events
+
+    from scripts.realism_kpis import _extract_timing_values
+
+    bus = load_bus_events(bundle_a / "bus_events.jsonl")
+    vals = _extract_timing_values(bus)
+    assert len(vals["ipu_ms"]) == 6
+    assert all(abs(d - 1000.0) < 0.5 for d in vals["ipu_ms"])
+
+
+# ---------------------------------------------------------------------------
+# (b) gap_median_ms KPI values
+# ---------------------------------------------------------------------------
+
+
+def test_gap_median_ms_bundle_a(bundle_a: Path) -> None:
+    """Bundle A gap_median_ms ≈ 250 ms."""
+    from scripts.realism_kpis import trial_kpis
+
+    kpis = trial_kpis(bundle_a)
+    assert "gap_median_ms" in kpis
+    assert kpis["gap_median_ms"] is not None
+    assert abs(kpis["gap_median_ms"] - 250.0) < 1.0
+
+
+def test_gap_median_ms_bundle_b(bundle_b: Path) -> None:
+    """Bundle B gap_median_ms ≈ 8 000 ms."""
+    from scripts.realism_kpis import trial_kpis
+
+    kpis = trial_kpis(bundle_b)
+    assert kpis["gap_median_ms"] is not None
+    assert abs(kpis["gap_median_ms"] - 8000.0) < 1.0
+
+
+def test_gap_median_ms_null_when_no_speech(tmp_path: Path) -> None:
+    """Bundle with no speech events → gap_median_ms is None."""
+    bundle = tmp_path / "nospeech"
+    bundle.mkdir()
+    _write_jsonl(bundle / "bus_events.jsonl", [{"timestamp_ms": 0.0, "type": "setup_complete"}])
+    _write_jsonl(bundle / "audit_log.jsonl", [])
+
+    from scripts.realism_kpis import trial_kpis
+
+    kpis = trial_kpis(bundle)
+    assert kpis["gap_median_ms"] is None
+
+
+# ---------------------------------------------------------------------------
+# (c) --gate verdict tests: bundle B fails; gap_median_ms always n/a
+# ---------------------------------------------------------------------------
+
+
+def test_gate_realism_bundle_b_fails_pause_ratio(bundle_b: Path) -> None:
+    """Bundle B pause_ratio ≈ 0.87 — outside 0.10–0.45 band → verdict 'fail'."""
+    from eval_metrics import evaluate
+
+    from scripts.realism_kpis import trial_kpis
+
+    kpis = trial_kpis(bundle_b)
+    verdicts = evaluate(kpis, "realism")
+    assert verdicts["pause_ratio"] == "fail", f"expected fail, got {verdicts['pause_ratio']!r}"
+
+
+def test_gate_gap_median_ms_always_na(bundle_b: Path) -> None:
+    """gap_median_ms is a reserved band → verdict is always 'n/a' regardless of value."""
+    from eval_metrics import evaluate
+
+    from scripts.realism_kpis import trial_kpis
+
+    kpis = trial_kpis(bundle_b)
+    assert kpis["gap_median_ms"] is not None  # field is computed (8000 ms)
+    verdicts = evaluate(kpis, "realism")
+    assert verdicts["gap_median_ms"] == "n/a"
+
+
+# ---------------------------------------------------------------------------
+# (d) Exit-code tests via subprocess
+# ---------------------------------------------------------------------------
+
+
+def test_exit_code_zero_with_pause_ratio_subset(bundle_a: Path) -> None:
+    """--gate realism --metrics pause_ratio exits 0 when bundle A pause_ratio passes.
+
+    Design rationale: without WAVs, leg_loudness_delta_db is None → 'fail' under the
+    full realism suite.  The --metrics flag narrows which metrics trigger exit 1 without
+    weakening evaluate() — all bands are still evaluated, only the exit-code gate uses
+    the subset.  Bundle A pause_ratio ≈ 0.172 is inside the 0.10–0.45 band → PASS.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_a),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+def test_exit_code_one_on_bundle_b_pause_ratio(bundle_b: Path) -> None:
+    """--gate realism --metrics pause_ratio exits 1 when bundle B pause_ratio fails."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_b),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+def test_json_gate_output_structure_and_gap_verdict(bundle_b: Path) -> None:
+    """--json --gate output contains verdicts/suite/histograms; gap_median_ms is 'n/a'."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/realism_kpis.py",
+            str(bundle_b),
+            "--gate",
+            "realism",
+            "--metrics",
+            "pause_ratio,gap_median_ms",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 1  # pause_ratio fails
+    data = json.loads(result.stdout)
+    assert "verdicts" in data, "missing 'verdicts' key"
+    assert "suite" in data, "missing 'suite' key"
+    assert "histograms" in data, "missing 'histograms' key"
+    assert data["suite"] == "realism"
+    assert data["verdicts"]["gap_median_ms"] == "n/a"
+    assert data["verdicts"]["pause_ratio"] == "fail"
+    for hist_key in ("gap_ms", "overlap_ms", "ipu_ms"):
+        assert hist_key in data["histograms"], f"missing histogram key {hist_key!r}"
+
+
+def test_backward_compat_no_gate_exits_zero(bundle_a: Path) -> None:
+    """Without --gate the script exits 0 (backward compatible)."""
+    result = subprocess.run(
+        [sys.executable, "scripts/realism_kpis.py", str(bundle_a)],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 0, f"stderr:\n{result.stderr}"
+
+
+def test_argparse_error_exits_two() -> None:
+    """Unknown CLI flag → argparse exits 2 (disambiguated from gate-fail exit 1)."""
+    result = subprocess.run(
+        [sys.executable, "scripts/realism_kpis.py", "--unknown-flag"],
+        capture_output=True,
+        text=True,
+        cwd="/home/user/gemini-live-eval",
+    )
+    assert result.returncode == 2

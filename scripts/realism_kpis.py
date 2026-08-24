@@ -34,7 +34,10 @@ from pathlib import Path
 
 import numpy as np
 from eval_metrics import (
+    REALISM_SUITE,
+    SCORED_SUITE,
     build_trace,
+    evaluate,
     interruption_counts,
     interruption_density,
     load_audit_events,
@@ -45,6 +48,10 @@ from eval_metrics import (
 FILLER_RE = re.compile(r"\b(?:u+m+|u+h+|e+r+m+)\b", re.IGNORECASE)
 
 FRAME_MS = 30.0  # RMS frame for acoustic KPIs
+
+# dGSLM-convention inter-pausal unit (IPU) silence threshold: gaps ≤ this value
+# are treated as within-IPU hesitations; gaps > this split a new IPU.
+IPU_SILENCE_MS = 180.0
 
 
 def read_wav_mono(path: Path) -> tuple[np.ndarray, int] | None:
@@ -129,6 +136,103 @@ def _overlap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> floa
     return total
 
 
+def _extract_timing_values(bus_events: list) -> dict[str, list[float]]:
+    """Extract raw timing lists for gaps, overlaps, and IPU durations.
+
+    Gaps: delta from one leg's *_speech_end to the immediately following
+    *_speech_start of the other leg.  Computed by sorting all spans by start
+    time and, for each span, finding the next span of the opposite leg.
+
+    Overlaps: when the next other-leg span starts *before* the current span
+    ends (negative gap), the absolute value is recorded in ``overlap_ms``.
+
+    IPUs (Inter-Pausal Units): same-leg spans are merged when the silence
+    between consecutive spans is ≤ ``IPU_SILENCE_MS``; each merged group is
+    one IPU whose duration is end − start of the group.
+    """
+    user_spans: list[tuple[float, float]] = []
+    agent_spans: list[tuple[float, float]] = []
+    open_user: float | None = None
+    open_agent: float | None = None
+
+    for e in sorted(bus_events, key=lambda ev: ev.timestamp_ms):
+        t = e.timestamp_ms
+        if e.type == "user_speech_start":
+            open_user = t
+        elif e.type == "user_speech_end" and open_user is not None:
+            user_spans.append((open_user, t))
+            open_user = None
+        elif e.type == "agent_speech_start":
+            open_agent = t
+        elif e.type in ("agent_speech_end", "interrupted") and open_agent is not None:
+            agent_spans.append((open_agent, t))
+            open_agent = None
+
+    # Cross-leg gaps / overlaps: sorted by span start; for each span find the
+    # chronologically next span of the opposite leg and compute the delta
+    # (start_other − end_this).  Positive → silence gap; negative → overlap.
+    all_spans = [(s, e, "user") for s, e in user_spans] + [(s, e, "agent") for s, e in agent_spans]
+    all_spans.sort(key=lambda x: x[0])
+
+    gap_vals: list[float] = []
+    overlap_vals: list[float] = []
+
+    for i, (_s1, e1, leg1) in enumerate(all_spans):
+        other = "agent" if leg1 == "user" else "user"
+        for _s2, _e2, leg2 in all_spans[i + 1 :]:
+            if leg2 == other:
+                delta = _s2 - e1
+                if delta >= 0:
+                    gap_vals.append(delta)
+                else:
+                    overlap_vals.append(-delta)
+                break
+
+    # IPUs: within each leg, merge consecutive spans when silence ≤ IPU_SILENCE_MS.
+    ipu_durations: list[float] = []
+    for spans in (sorted(user_spans), sorted(agent_spans)):
+        if not spans:
+            continue
+        cur_s, cur_e = spans[0]
+        for s, e in spans[1:]:
+            if s - cur_e > IPU_SILENCE_MS:
+                ipu_durations.append(cur_e - cur_s)
+                cur_s, cur_e = s, e
+            else:
+                cur_e = max(cur_e, e)
+        ipu_durations.append(cur_e - cur_s)
+
+    return {"gap_ms": gap_vals, "overlap_ms": overlap_vals, "ipu_ms": ipu_durations}
+
+
+def compute_histograms(bus_events: list) -> dict:
+    """Compute cross-leg timing histograms from raw bus events.
+
+    Args:
+        bus_events: list of BusEvent objects as returned by ``load_bus_events()``.
+
+    Returns:
+        ``{"gap_ms": hist, "overlap_ms": hist, "ipu_ms": hist}`` where each
+        *hist* is ``{"bin_edges": [...], "counts": [...]}``.  Empty lists are
+        returned when there are no samples for a channel.
+    """
+    vals = _extract_timing_values(bus_events)
+
+    def _hist(values: list[float]) -> dict:
+        if not values:
+            return {"bin_edges": [], "counts": []}
+        arr = np.array(values, dtype=float)
+        lo, hi = float(arr.min()), float(arr.max())
+        if lo == hi:
+            # All identical: single bin spanning ±0.5 to avoid zero-width range.
+            return {"bin_edges": [lo - 0.5, hi + 0.5], "counts": [len(values)]}
+        n_bins = min(20, len(values))
+        counts, edges = np.histogram(arr, bins=n_bins)
+        return {"bin_edges": edges.tolist(), "counts": counts.tolist()}
+
+    return {k: _hist(v) for k, v in vals.items()}
+
+
 def speech_spans(
     events: list,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
@@ -192,6 +296,13 @@ def trial_kpis(directory: str | Path) -> dict:
         if user_x is not None and agent_x is not None
         else None
     )
+
+    # gap_median_ms: median of positive cross-leg floor-change gaps (ms).
+    # Null when no complete turn transitions exist in the bundle.
+    timing = _extract_timing_values(bus)
+    gap_vals = timing["gap_ms"]
+    gap_median_ms: float | None = float(np.median(gap_vals)) if gap_vals else None
+
     return {
         "trial_id": d.name,
         "duration_s": round(duration_ms / 1000.0, 3),
@@ -206,6 +317,7 @@ def trial_kpis(directory: str | Path) -> dict:
         "caller_barge_ins": counts["caller_barge_ins"],
         "backchannels": counts["backchannels"],
         "interruption_density_per_min": interruption_density(bus, duration_ms),
+        "gap_median_ms": round(gap_median_ms, 3) if gap_median_ms is not None else None,
     }
 
 
@@ -222,6 +334,7 @@ _COLUMNS: list[tuple[str, str, object]] = [
     ("barge", "caller_barge_ins", str),
     ("bc", "backchannels", str),
     ("interr/min", "interruption_density_per_min", lambda v: f"{v:.2f}"),
+    ("gap_med_ms", "gap_median_ms", lambda v: f"{v:.0f}"),
 ]
 
 
@@ -246,20 +359,95 @@ def render_table(rows: list[dict]) -> str:
     return "\n".join([line, "-" * len(line), body]) if rows else line
 
 
+def _render_verdict_table(verdicts: dict[str, str], agg_kpis: dict[str, float | None]) -> str:
+    """Plain-text verdict table: metric | aggregate value | verdict."""
+    if not verdicts:
+        return "(no metrics evaluated)"
+    max_len = max(len(k) for k in verdicts)
+    lines = []
+    for metric, verdict in verdicts.items():
+        val = agg_kpis.get(metric)
+        val_str = f"{val:.4g}" if val is not None else "null"
+        lines.append(f"  {metric:<{max_len}}  {val_str:>12}  {verdict}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("artifacts_dirs", nargs="+", help="trial artifact bundles")
     parser.add_argument("--json", action="store_true", help="dump machine-readable JSON")
+    parser.add_argument(
+        "--gate",
+        choices=["scored", "realism"],
+        default=None,
+        help=(
+            "Evaluate KPIs against the named suite and print a verdict table. "
+            "Aggregate rule: median of each metric across all trials, then evaluate. "
+            "Exits 1 if any aggregate metric verdict is 'fail', else 0."
+        ),
+    )
+    parser.add_argument(
+        "--metrics",
+        default=None,
+        help=(
+            "Comma-separated subset of metric names to include in the gate verdict "
+            "(default: all suite metrics).  Does not weaken evaluate() — all bands "
+            "are still evaluated; this flag filters which failures trigger exit 1."
+        ),
+    )
     args = parser.parse_args(argv)
 
     rows: list[dict] = []
+    all_bus: list = []
     failures = 0
     for raw_dir in args.artifacts_dirs:
+        d = Path(raw_dir)
         try:
             rows.append(trial_kpis(raw_dir))
+            if args.gate:
+                all_bus.extend(load_bus_events(d / "bus_events.jsonl"))
         except Exception as exc:  # noqa: BLE001 — one bad bundle must not kill the run
             print(f"error: {raw_dir}: {exc}", file=sys.stderr)
             failures += 1
+
+    exit_code = 1 if failures and not rows else 0
+
+    gate_output: dict | None = None
+    if args.gate and rows:
+        metric_subset: set[str] | None = (
+            {m.strip() for m in args.metrics.split(",") if m.strip()} if args.metrics else None
+        )
+
+        # Aggregate: median of each metric's values across all trials, then evaluate.
+        suite = SCORED_SUITE if args.gate == "scored" else REALISM_SUITE
+        agg_kpis: dict[str, float | None] = {}
+        for band in suite:
+            if band.metric in agg_kpis:
+                continue
+            values = [
+                r[band.metric] for r in rows if band.metric in r and r[band.metric] is not None
+            ]
+            agg_kpis[band.metric] = float(np.median(values)) if values else None
+
+        # Evaluate aggregate medians through the same evaluate() path (not weakened).
+        agg_verdicts: dict[str, str] = evaluate(agg_kpis, args.gate)
+
+        # Apply optional metric subset filter for exit-code determination.
+        gated_verdicts = (
+            {k: v for k, v in agg_verdicts.items() if k in metric_subset}
+            if metric_subset
+            else agg_verdicts
+        )
+
+        if any(v == "fail" for v in gated_verdicts.values()):
+            exit_code = 1
+
+        gate_output = {
+            "verdicts": gated_verdicts,
+            "suite": args.gate,
+            "histograms": compute_histograms(all_bus),
+            "_agg_kpis": agg_kpis,  # kept internally for table rendering; stripped before JSON
+        }
 
     if args.json:
         clean = [
@@ -269,10 +457,23 @@ def main(argv: list[str] | None = None) -> int:
             }
             for row in rows
         ]
-        print(json.dumps(clean, indent=2))
+        if gate_output:
+            payload: object = {
+                "kpis": clean,
+                "verdicts": gate_output["verdicts"],
+                "suite": gate_output["suite"],
+                "histograms": gate_output["histograms"],
+            }
+        else:
+            payload = clean
+        print(json.dumps(payload, indent=2))
     else:
         print(render_table(rows))
-    return 1 if failures and not rows else 0
+        if gate_output:
+            print(f"\n=== KPI Gate: {args.gate} ===")
+            print(_render_verdict_table(gate_output["verdicts"], gate_output["_agg_kpis"]))
+
+    return exit_code
 
 
 if __name__ == "__main__":
