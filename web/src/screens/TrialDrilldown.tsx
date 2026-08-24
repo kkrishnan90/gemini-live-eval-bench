@@ -468,6 +468,20 @@ export function TrialDrilldown({ fixtureMode = false }: { fixtureMode?: boolean 
           <span className="mono">{bundle?.busEvents}</span>).
         </div>
       )}
+      {/* Task 5: uplink receipt honesty — banner when unconfirmed delivery spans exist */}
+      {model && model.unconfirmedSpans.length > 0 && (() => {
+        const totalMs = model.unconfirmedSpans.reduce((s, sp) => s + sp.durMs, 0)
+        return (
+          <div
+            className="card"
+            style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}
+            role="alert"
+          >
+            {(totalMs / 1000).toFixed(1)} s of caller audio has unconfirmed delivery
+            {' '}(recorded during session reconnect — uplink delivery not verified)
+          </div>
+        )
+      })()}
 
       {model && (
         <>

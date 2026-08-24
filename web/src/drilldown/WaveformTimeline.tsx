@@ -38,6 +38,19 @@ export function starvedExtents(
   return seg.starvedSpans.map((sp) => ({ startMs: sp.startMs, endMs: sp.startMs + sp.durMs }))
 }
 
+/**
+ * Task 5: compute absolute extents for uplink_delivery_unconfirmed spans.
+ * startMs is the span start (grid time of the first swallowed chunk);
+ * endMs = startMs + durMs.
+ *
+ * Exported so unit tests can exercise the geometry without touching the canvas.
+ */
+export function unconfirmedExtents(
+  spans: Array<{ startMs: number; durMs: number }>,
+): Array<{ startMs: number; endMs: number }> {
+  return spans.map((sp) => ({ startMs: sp.startMs, endMs: sp.startMs + sp.durMs }))
+}
+
 const LANE_H = 96
 const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
@@ -167,6 +180,10 @@ export function WaveformTimeline({
       /** Playout starvation — audible silence gap (network/generation stall).
        *  Distinct amber tint from the red unplayed-tail shading. */
       starved: dark ? 'rgba(230,165,50,0.45)' : 'rgba(200,130,20,0.35)',
+      /** Uplink delivery unconfirmed — caller audio sent into a dead socket
+       *  during session reconnect; delivery not verified.  Same amber family
+       *  as starvation but on the user lane. */
+      unconfirmed: dark ? 'rgba(230,165,50,0.45)' : 'rgba(200,130,20,0.35)',
       simBrain: dark ? 'rgba(144,133,233,0.5)' : 'rgba(74,58,167,0.35)',
       playhead: dark ? '#ffffff' : '#0b0b0b',
       surface: dark ? '#1a1a19' : '#fcfcfb',
@@ -197,6 +214,17 @@ export function WaveformTimeline({
       const end = span.busEndMs ?? span.busStartMs + 200
       g.fillStyle = colors.simBrain
       g.fillRect(xOf(span.busStartMs), LANE_H - 4, Math.max(2, xOf(end) - xOf(span.busStartMs)), 3)
+    }
+
+    // Task 5: uplink delivery unconfirmed — thin amber strip near the top of
+    // the user lane.  These spans mark windows where the mic was sending audio
+    // into a dead socket (session reconnect); delivery was not confirmed.
+    for (const extent of unconfirmedExtents(model.unconfirmedSpans)) {
+      const x0 = xOf(extent.startMs)
+      const x1 = xOf(extent.endMs)
+      const w = Math.max(2, x1 - x0)
+      g.fillStyle = colors.unconfirmed
+      g.fillRect(x0, 0, w, LANE_H)
     }
 
     // ruler
@@ -478,6 +506,39 @@ export function WaveformTimeline({
             />
           )
         })}
+      </div>
+      {/* Task 5: Unconfirmed delivery span overlay — tooltip buttons over the user lane */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: 0,
+          height: LANE_H,
+          pointerEvents: 'none',
+        }}
+      >
+        {unconfirmedExtents(model.unconfirmedSpans).map((extent, i) => (
+          <button
+            key={`unconfirmed-${i}`}
+            type="button"
+            title="recorded, delivery unconfirmed (session reconnect) — audio was captured but the uplink was down"
+            aria-label={`Unconfirmed delivery at ${fmtMs(extent.startMs)}`}
+            onClick={() => onSeek(extent.startMs)}
+            style={{
+              position: 'absolute',
+              left: `calc(${(extent.startMs / durationSafe) * 100}%)`,
+              width: `calc(${((extent.endMs - extent.startMs) / durationSafe) * 100}%)`,
+              top: 0,
+              height: LANE_H,
+              background: 'transparent',
+              border: 'none',
+              cursor: 'pointer',
+              pointerEvents: 'auto',
+              minWidth: 4,
+            }}
+          />
+        ))}
       </div>
       {/* Starvation span overlay: tooltip buttons positioned over the agent lane */}
       <div

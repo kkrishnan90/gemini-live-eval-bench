@@ -758,3 +758,57 @@ describe('buildTimeline — formatVersion and timelineOriginMs', () => {
     expect(m.userAlignment).toBeUndefined()
   })
 })
+
+// ---------------------------------------------------------------------------
+// Task 5: uplink receipt honesty — uplink_delivery_unconfirmed spans
+// ---------------------------------------------------------------------------
+
+describe('buildTimeline — uplink_delivery_unconfirmed spans', () => {
+  it('collects a single event into unconfirmedSpans (startMs = timestamp_ms, durMs = duration_ms)', () => {
+    const bus: BusEvent[] = [
+      { timestamp_ms: 1000, type: 'uplink_delivery_unconfirmed', duration_ms: 60, chunks: 3 },
+    ]
+    const model = buildTimeline(null, bus, [])
+    expect(model.unconfirmedSpans).toHaveLength(1)
+    expect(model.unconfirmedSpans[0]).toEqual({ startMs: 1000, durMs: 60 })
+  })
+
+  it('collects multiple events and preserves order (bus is sorted)', () => {
+    const bus: BusEvent[] = [
+      { timestamp_ms: 500, type: 'uplink_delivery_unconfirmed', duration_ms: 40, chunks: 2 },
+      { timestamp_ms: 2000, type: 'uplink_delivery_unconfirmed', duration_ms: 60, chunks: 3 },
+    ]
+    const model = buildTimeline(null, bus, [])
+    expect(model.unconfirmedSpans).toHaveLength(2)
+    expect(model.unconfirmedSpans[0]).toEqual({ startMs: 500, durMs: 40 })
+    expect(model.unconfirmedSpans[1]).toEqual({ startMs: 2000, durMs: 60 })
+  })
+
+  it('returns an empty array when no uplink_delivery_unconfirmed events exist', () => {
+    const model = buildTimeline(null, [], [])
+    expect(model.unconfirmedSpans).toEqual([])
+  })
+
+  it('ignores events with missing or non-numeric duration_ms gracefully', () => {
+    const bus: BusEvent[] = [
+      { timestamp_ms: 100, type: 'uplink_delivery_unconfirmed', chunks: 1 }, // no duration_ms
+      { timestamp_ms: 200, type: 'uplink_delivery_unconfirmed', duration_ms: 20, chunks: 1 },
+    ]
+    const model = buildTimeline(null, bus, [])
+    // The event with missing duration_ms gets durMs: 0 (graceful fallback)
+    expect(model.unconfirmedSpans).toHaveLength(2)
+    expect(model.unconfirmedSpans[0]).toEqual({ startMs: 100, durMs: 0 })
+    expect(model.unconfirmedSpans[1]).toEqual({ startMs: 200, durMs: 20 })
+  })
+
+  it('does not affect other model fields (userSegments, agentSegments unchanged)', () => {
+    const bus: BusEvent[] = [
+      { timestamp_ms: 1000, type: 'uplink_delivery_unconfirmed', duration_ms: 60, chunks: 3 },
+      { timestamp_ms: 500, type: 'user_speech_start', turn_index: 1, duration_ms: 2000 },
+      { timestamp_ms: 2500, type: 'user_speech_end', turn_index: 1, sent_ms: 2000 },
+    ]
+    const model = buildTimeline(null, bus, [])
+    expect(model.unconfirmedSpans).toHaveLength(1)
+    expect(model.userSegments).toHaveLength(1)
+  })
+})

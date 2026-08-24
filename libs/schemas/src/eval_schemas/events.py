@@ -32,6 +32,13 @@ class BusEventType(StrEnum):
     INTERRUPTED = "interrupted"  # flush marker: played_ms/unplayed_ms + cause vocab below
     UNDERRUN = "underrun"
     PERTURBATION = "perturbation"  # perturbation parameters in effect
+    # Task 5: uplink receipt honesty — emitted when a send-swallow run ends
+    # (first successful send after ≥1 swallowed chunk during a session reconnect)
+    # or at MicStream.aclose() if a run is still open.  Fields: timestamp_ms
+    # (grid time of the FIRST swallowed chunk — span START, not end), duration_ms,
+    # chunks.  The `cause` field is absent; the span represents a best-effort
+    # window, not a playout cut.
+    UPLINK_DELIVERY_UNCONFIRMED = "uplink_delivery_unconfirmed"
 
 
 class BusEvent(PermissiveModel):

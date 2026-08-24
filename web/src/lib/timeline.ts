@@ -162,6 +162,12 @@ export interface TimelineModel {
   /** How the user-wav audio is placed on the timeline (populated by Task 5).
    *  undefined until a re-anchor pass runs. */
   userAlignment?: 'origin' | 'concat' | 'anchored' | 'unaligned'
+  /** Task 5: uplink receipt honesty — windows where the mic sent audio into a
+   *  dead socket (session reconnect) and the delivery is unconfirmed.
+   *  startMs = bus time of the FIRST swallowed chunk (span start).
+   *  durMs = total duration of the unconfirmed window.
+   *  Sourced from `uplink_delivery_unconfirmed` bus events. */
+  unconfirmedSpans: Array<{ startMs: number; durMs: number }>
 }
 
 export function parseJsonl(text: string): BusEvent[] {
@@ -462,6 +468,15 @@ function toolMarkers(audit: BusEvent[]): ToolMarker[] {
     }))
 }
 
+/** Task 5: collect uplink_delivery_unconfirmed events into unconfirmed spans.
+ *  timestamp_ms on the event is the span START (first swallowed chunk's grid
+ *  time — the emitter anchors at start, not end). */
+function uplink_unconfirmed_spans(bus: BusEvent[]): Array<{ startMs: number; durMs: number }> {
+  return bus
+    .filter((e) => e.type === 'uplink_delivery_unconfirmed')
+    .map((e) => ({ startMs: e.timestamp_ms, durMs: num(e.duration_ms) ?? 0 }))
+}
+
 function simBrainSpans(bus: BusEvent[]): SimBrainSpan[] {
   const spans: SimBrainSpan[] = []
   let open: SimBrainSpan | null = null
@@ -666,6 +681,7 @@ export function buildTimeline(
     transcript: transcript(bus, audit, users, agents),
     formatVersion: manifest?.format_version ?? null,
     timelineOriginMs: manifest?.channels?.user?.timeline_origin_ms ?? null,
+    unconfirmedSpans: uplink_unconfirmed_spans(bus),
   }
 }
 

@@ -14,7 +14,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { hatchExtent, starvedExtents, WaveformTimeline } from './WaveformTimeline'
+import { hatchExtent, starvedExtents, unconfirmedExtents, WaveformTimeline } from './WaveformTimeline'
 import type { AgentSegment, Interruption, TimelineModel } from '../lib/timeline'
 
 /** Build a minimal interrupted AgentSegment for test use. */
@@ -138,7 +138,7 @@ describe('hatchExtent — unplayed-tail geometry', () => {
 // ---------------------------------------------------------------------------
 
 /** Minimal TimelineModel for rendering marker buttons. */
-function mkModel(interruptions: Interruption[]): TimelineModel {
+function mkModel(interruptions: Interruption[], unconfirmedSpans: TimelineModel['unconfirmedSpans'] = []): TimelineModel {
   return {
     durationMs: 10_000,
     userSegments: [],
@@ -149,6 +149,7 @@ function mkModel(interruptions: Interruption[]): TimelineModel {
     transcript: [],
     formatVersion: null,
     timelineOriginMs: null,
+    unconfirmedSpans,
   }
 }
 
@@ -238,6 +239,7 @@ describe('starvedExtents — starvation span geometry', () => {
       transcript: [],
       formatVersion: null,
       timelineOriginMs: null,
+      unconfirmedSpans: [],
     }
     const defaultProps = {
       userBuffer: null,
@@ -272,6 +274,7 @@ describe('starvedExtents — starvation span geometry', () => {
       transcript: [],
       formatVersion: null,
       timelineOriginMs: null,
+      unconfirmedSpans: [],
     }
     const defaultProps = {
       userBuffer: null,
@@ -289,5 +292,67 @@ describe('starvedExtents — starvation span geometry', () => {
     expect(btns[0]!.getAttribute('title')).not.toMatch(/playout starved 300 ms/)
     // Second span: 200 ms
     expect(btns[1]!.getAttribute('title')).toMatch(/playout starved 200 ms/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Task 5: uplink receipt honesty — unconfirmedExtents pure helper + badge strip
+// ---------------------------------------------------------------------------
+
+describe('unconfirmedExtents — span geometry helper', () => {
+  it('maps each span to { startMs, endMs } = { startMs, startMs + durMs }', () => {
+    const spans = [{ startMs: 1000, durMs: 60 }]
+    expect(unconfirmedExtents(spans)).toEqual([{ startMs: 1000, endMs: 1060 }])
+  })
+
+  it('handles multiple spans', () => {
+    const spans = [
+      { startMs: 500, durMs: 40 },
+      { startMs: 2000, durMs: 60 },
+    ]
+    expect(unconfirmedExtents(spans)).toEqual([
+      { startMs: 500, endMs: 540 },
+      { startMs: 2000, endMs: 2060 },
+    ])
+  })
+
+  it('returns empty array for no spans', () => {
+    expect(unconfirmedExtents([])).toEqual([])
+  })
+})
+
+describe('WaveformTimeline — uplink_delivery_unconfirmed tooltip buttons on user lane', () => {
+  const defaultProps = {
+    userBuffer: null,
+    agentBuffer: null,
+    userSlices: [] as never[],
+    playheadMs: 0,
+    onSeek: () => {},
+    dark: false,
+  }
+
+  it('renders a tooltip button for each unconfirmed span with correct aria-label', () => {
+    const model = mkModel([], [{ startMs: 1000, durMs: 60 }])
+    render(<WaveformTimeline model={model} {...defaultProps} />)
+    const btn = screen.getByRole('button', { name: /unconfirmed delivery/i })
+    expect(btn).toBeInTheDocument()
+    expect(btn.getAttribute('title')).toMatch(/recorded, delivery unconfirmed/i)
+    expect(btn.getAttribute('title')).toMatch(/session reconnect/i)
+  })
+
+  it('renders one button per span (two spans = two buttons)', () => {
+    const model = mkModel([], [
+      { startMs: 1000, durMs: 60 },
+      { startMs: 3000, durMs: 40 },
+    ])
+    render(<WaveformTimeline model={model} {...defaultProps} />)
+    const btns = screen.getAllByRole('button', { name: /unconfirmed delivery/i })
+    expect(btns).toHaveLength(2)
+  })
+
+  it('renders no unconfirmed buttons when there are no spans', () => {
+    const model = mkModel([], [])
+    render(<WaveformTimeline model={model} {...defaultProps} />)
+    expect(screen.queryByRole('button', { name: /unconfirmed delivery/i })).toBeNull()
   })
 })

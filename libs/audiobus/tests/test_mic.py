@@ -202,6 +202,114 @@ async def test_stream_underrun_reported_not_hidden():
     assert ends[0]["sent_ms"] == pytest.approx(80.0)
 
 
+# ---------------------------------------------------------------------------
+# Task 5: receipt honesty — uplink_delivery_unconfirmed events
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_swallowed_sends_emit_unconfirmed_span():
+    """3 consecutive failed sends → one uplink_delivery_unconfirmed event when
+    the next send succeeds.  timestamp_ms = grid time of the FIRST swallowed
+    chunk (span start).  duration_ms == 3 * chunk_ms.  chunks == 3."""
+    clock, sink = VirtualClock(), CollectSink()
+    remaining = [3]  # first 3 sends raise an exception
+
+    async def send(chunk):
+        if remaining[0] > 0:
+            remaining[0] -= 1
+            raise OSError("session disconnected")
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    await drive(clock, 6 * 20.0)  # 6 grid ticks
+    await mic.aclose()
+
+    spans = [e for e in sink.events if e["type"] == "uplink_delivery_unconfirmed"]
+    assert len(spans) == 1
+    assert spans[0]["chunks"] == 3
+    assert spans[0]["duration_ms"] == pytest.approx(3 * mic.chunk_ms)
+
+
+@pytest.mark.asyncio
+async def test_aclose_flushes_open_swallow_run():
+    """If aclose() is called while a swallow run is still open (all sends kept
+    failing), one uplink_delivery_unconfirmed event must be emitted at close."""
+    clock, sink = VirtualClock(), CollectSink()
+
+    async def send(chunk):
+        raise OSError("session disconnected")
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    await drive(clock, 4 * 20.0)  # 4 chunks swallowed
+    await mic.aclose()
+
+    spans = [e for e in sink.events if e["type"] == "uplink_delivery_unconfirmed"]
+    assert len(spans) == 1
+    assert spans[0]["chunks"] == 4
+    assert spans[0]["duration_ms"] == pytest.approx(4 * mic.chunk_ms)
+
+
+@pytest.mark.asyncio
+async def test_two_swallow_runs_emit_two_events():
+    """Two disjoint reconnect windows → two separate uplink_delivery_unconfirmed
+    events, one per run."""
+    clock, sink = VirtualClock(), CollectSink()
+    # schedule: success, FAIL, FAIL, success, success, FAIL, FAIL, FAIL, success
+    schedule = [False, True, True, False, False, True, True, True, False]
+    idx = [0]
+
+    async def send(chunk):
+        i = idx[0]
+        idx[0] += 1
+        if i < len(schedule) and schedule[i]:
+            raise OSError("session disconnected")
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    await drive(clock, 9 * 20.0)
+    await mic.aclose()
+
+    spans = [e for e in sink.events if e["type"] == "uplink_delivery_unconfirmed"]
+    assert len(spans) == 2
+    assert spans[0]["chunks"] == 2
+    assert spans[1]["chunks"] == 3
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_span_timestamp_is_first_swallowed_chunk():
+    """timestamp_ms must equal the grid time of the first swallowed chunk
+    (span start semantics, deliberate — the emitter controls the convention)."""
+    clock, sink = VirtualClock(), CollectSink()
+    # chunk 0 succeeds, chunks 1-2 fail, chunk 3 succeeds
+    schedule = [False, True, True, False]
+    idx = [0]
+    grid_origin = [None]
+
+    async def send(chunk):
+        i = idx[0]
+        idx[0] += 1
+        # Capture the clock time at the very first call (chunk 0 send = just after origin)
+        if i == 0:
+            grid_origin[0] = clock.now_ms()
+        if i < len(schedule) and schedule[i]:
+            raise OSError("session disconnected")
+
+    mic = MicStream(clock, sink, send)
+    mic.start()
+    await drive(clock, 4 * 20.0)
+    await mic.aclose()
+
+    spans = [e for e in sink.events if e["type"] == "uplink_delivery_unconfirmed"]
+    assert len(spans) == 1
+    # span start = grid time of chunk 1 (one chunk_ms after chunk 0)
+    expected_start = (grid_origin[0] or 0.0) + mic.chunk_ms
+    assert spans[0]["timestamp_ms"] == pytest.approx(expected_start, abs=1.0)
+    assert spans[0]["chunks"] == 2
+    assert spans[0]["duration_ms"] == pytest.approx(2 * mic.chunk_ms)
+
+
 @pytest.mark.asyncio
 async def test_on_raw_receives_pre_chain_chunks():
     """on_raw fires with the raw grid chunk BEFORE the perturbation chain runs

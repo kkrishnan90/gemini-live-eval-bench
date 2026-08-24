@@ -118,8 +118,18 @@ class MicStream:
         self._current: _Utterance | None = None
         self._stopped = False
         self._task: asyncio.Task[None] | None = None
+        # Task 5: uplink receipt honesty — track consecutive send-swallow runs.
+        # _swallow_started_ms is the grid time of the FIRST swallowed chunk
+        # (span start, not end — deliberate convention; the emitter controls it).
+        self._swallow_started_ms: float | None = None
+        self._swallow_chunks: int = 0
 
     # ------------------------------------------------------------- lifecycle
+
+    @property
+    def chunk_ms(self) -> float:
+        """Duration of one grid chunk in milliseconds."""
+        return self._chunk_ms
 
     def start(self) -> asyncio.Task[None]:
         self._task = asyncio.ensure_future(self._run())
@@ -131,6 +141,17 @@ class MicStream:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        # Task 5: if a swallow run is still open at close time, disclose it now
+        # so callers are never left without a receipt for the unconfirmed window.
+        if self._swallow_started_ms is not None:
+            self._sink.emit(
+                "uplink_delivery_unconfirmed",
+                self._swallow_started_ms,
+                duration_ms=self._swallow_chunks * self._chunk_ms,
+                chunks=self._swallow_chunks,
+            )
+            self._swallow_started_ms = None
+            self._swallow_chunks = 0
         # Drain in-flight and queued utterances so speak() / speak_stream()
         # callers are never left blocked forever on their utt.finished futures.
         if self._current is not None:
@@ -237,12 +258,26 @@ class MicStream:
             if out:
                 try:
                     await self._send(out)
+                    # First successful send after a swallow run: close the span
+                    # and disclose it via uplink_delivery_unconfirmed.
+                    if self._swallow_started_ms is not None:
+                        self._sink.emit(
+                            "uplink_delivery_unconfirmed",
+                            self._swallow_started_ms,
+                            duration_ms=self._swallow_chunks * self._chunk_ms,
+                            chunks=self._swallow_chunks,
+                        )
+                        self._swallow_started_ms = None
+                        self._swallow_chunks = 0
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 — session mid-reconnect:
                     # best-effort send; the recording side is the caller's
-                    # responsibility (record before send).
-                    pass
+                    # responsibility (record before send). The span is disclosed
+                    # via uplink_delivery_unconfirmed when connectivity resumes.
+                    if self._swallow_started_ms is None:
+                        self._swallow_started_ms = grid_ms
+                    self._swallow_chunks += 1
             n += 1
 
     def _next_chunk(self, grid_ms: float) -> bytes:
