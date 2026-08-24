@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import logging
 from typing import Any
 
 from eval_mocks import MockTool, ScenarioDB
@@ -26,6 +27,8 @@ from eval_schemas import ToolDef
 
 from .llm import DEFAULT_BRAIN_MODEL, LLM_TIMEOUT_S, generate_json
 from .models import WorkflowGraph
+
+logger = logging.getLogger(__name__)
 
 MOCKGEN_STAGE_MARKER = "STAGE: mock-generation"
 
@@ -150,12 +153,19 @@ _SAFE_BUILTINS: dict[str, Any] = {
 }  # fmt: skip
 
 
-def compile_mocks(source: str) -> list[MockTool]:
+def compile_mocks(source: str, declared_tools: list[ToolDef] | None = None) -> list[MockTool]:
     """Compile a (HUMAN-REVIEWED) mock module source into a toolset.
 
     Executes ``source`` with a restricted namespace: ``MockTool``, ``deepcopy``
     and a minimal builtin set. Raises :class:`MockCompileError` on syntax
     errors, execution errors, or a missing/invalid ``build_toolset``.
+
+    When ``declared_tools`` is given, every compiled tool's schema is
+    overridden with the declared :class:`ToolDef` parameters of the same name:
+    downstream validation always replays against the GENERATED mock's schema,
+    so an over-tight invented schema would reject contract-valid expected
+    calls. The declared contract is authoritative; tools without a matching
+    declaration keep their generated schema.
     """
     namespace: dict[str, Any] = {
         "__builtins__": dict(_SAFE_BUILTINS),
@@ -175,6 +185,33 @@ def compile_mocks(source: str) -> list[MockTool]:
         raise MockCompileError(f"build_toolset() raised: {exc}") from exc
     if not isinstance(toolset, list) or not all(isinstance(t, MockTool) for t in toolset):
         raise MockCompileError("build_toolset() must return list[MockTool]")
+    return _reconcile_schemas(toolset, declared_tools or [])
+
+
+def _reconcile_schemas(toolset: list[MockTool], declared_tools: list[ToolDef]) -> list[MockTool]:
+    """Override generated schemas with the declared contract, per tool name.
+
+    The drafted mock may invent extra required fields its ``ToolDef`` never
+    declared; since executor validation uses the generated schema, such drift
+    turns contract-valid expected calls into ``schema_invalid`` and burns
+    every generation attempt. Mirrors ``build_placeholder_toolset``, which
+    already copies ``ToolDef.parameters`` verbatim.
+    """
+    if not declared_tools:
+        return toolset
+    declared = {
+        t.name: dict(t.parameters) if t.parameters else {"type": "object"} for t in declared_tools
+    }
+    for tool in toolset:
+        schema = declared.get(tool.name)
+        if schema is None or schema == tool.parameters_schema:
+            continue
+        logger.info(
+            "mockgen: overriding generated parameters_schema for %r with the declared "
+            "ToolDef parameters",
+            tool.name,
+        )
+        tool.parameters_schema = schema
     return toolset
 
 

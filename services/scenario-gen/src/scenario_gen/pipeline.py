@@ -180,7 +180,10 @@ async def generate_pool(
     toolset: list[MockTool] = []
     if resolve_runtime_toolset({"domain": _use_case_domain(use_case)}) is None:
         report.mock_source = await draft_mocks(clients.brain, tools, graph, model=brain_model)
-        toolset = compile_mocks(report.mock_source)
+        # Declared ToolDef parameters win over invented draft schemas: executor
+        # validation replays against the generated schema, so drift would
+        # reject contract-valid expected calls.
+        toolset = compile_mocks(report.mock_source, declared_tools=tools)
 
     pool: list[Scenario] = []
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from conftest import TELCO_MOCK_SOURCE, make_single_scenario
 from eval_mocks import MockTool, MockToolExecutor, ScenarioDB, canonical_hash_of, task_completion
+from eval_schemas import ToolDef
 from fakes import FakeGenAIClient
 from scenario_gen.mockgen import (
     MockCompileError,
@@ -13,6 +14,58 @@ from scenario_gen.mockgen import (
     draft_mocks,
 )
 from scenario_gen.models import WorkflowGraph
+
+#: Draft invented required item fields the declared contract never had.
+DIVERGENT_MOCK_SOURCE = """\
+def _add_item(db, args):
+    return {"added": True}
+
+def _ping(db, args):
+    return {"pong": True}
+
+def build_toolset():
+    return [
+        MockTool(
+            name="add_item",
+            description="Add an item to the cart.",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "quantity": {"type": "integer"},
+                            },
+                            "required": ["name", "quantity"],
+                        },
+                    }
+                },
+                "required": ["items"],
+            },
+            fn=_add_item,
+            writes=True,
+        ),
+        MockTool(
+            name="ping",
+            description="Unmatched drafted tool.",
+            parameters_schema={"type": "object", "required": ["x"]},
+            fn=_ping,
+            writes=False,
+        ),
+    ]
+"""
+
+#: Loose declared contract: items are generic objects, nothing required.
+LOOSE_DECLARED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {"type": "array", "items": {"type": "object"}},
+        "delivery": {"type": "boolean"},
+    },
+}
 
 
 def test_compile_hand_written_source():
@@ -105,3 +158,38 @@ async def test_draft_mocks_returns_reviewable_source(telco_use_case):
     assert source == TELCO_MOCK_SOURCE
     # generated source is reviewable code, and compiles after review
     assert compile_mocks(source)
+
+
+def test_compile_mocks_declared_contract_overrides_generated_schema():
+    declared = [
+        ToolDef(
+            name="add_item",
+            description="Add an item to the cart.",
+            parameters=LOOSE_DECLARED_SCHEMA,
+        )
+    ]
+    toolset = compile_mocks(DIVERGENT_MOCK_SOURCE, declared_tools=declared)
+    by_name = {t.name: t for t in toolset}
+
+    # matching name: the invented over-tight schema is replaced verbatim
+    assert by_name["add_item"].parameters_schema == LOOSE_DECLARED_SCHEMA
+    # no declared match: generated schema kept as-is
+    assert by_name["ping"].parameters_schema == {"type": "object", "required": ["x"]}
+
+
+async def test_loose_declared_schema_accepts_contract_valid_args():
+    declared = [
+        ToolDef(
+            name="add_item",
+            description="Add an item to the cart.",
+            parameters=LOOSE_DECLARED_SCHEMA,
+        )
+    ]
+    toolset = compile_mocks(DIVERGENT_MOCK_SOURCE, declared_tools=declared)
+    scenario = make_single_scenario("AC001")
+    executor = MockToolExecutor(toolset, ScenarioDB(scenario), scenario)
+
+    args = {"items": [{"size": "large", "toppings": ["x"]}], "delivery": True}
+    result = await executor.execute("t1", "add_item", args)
+    assert "error" not in result
+    assert executor.call_log[-1].classification == "valid"
