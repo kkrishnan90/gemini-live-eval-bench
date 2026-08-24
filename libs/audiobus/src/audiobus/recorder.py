@@ -262,7 +262,7 @@ class TrialRecorder:
         """Generate conversation.wav, a diagnostic mono sum.
 
         Default: MONO dual-leg sum — ``clip(user_resampled_to_24k +
-        agent_heard)`` sample-wise. This is a diagnostic mix of two different
+        agent_heard)`` sample-wise. This is a diagnostic mono sum of two different
         listening perspectives (model-ear user leg + caller-ear agent leg); NOT
         a physically recordable signal. A true single-perspective master lands
         in Phase 3. With ``stereo_master=True`` the legacy center-weighted matrix
