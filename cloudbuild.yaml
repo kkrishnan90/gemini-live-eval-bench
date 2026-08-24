@@ -15,7 +15,7 @@ options:
 substitutions:
   _REGION: us-central1
   _PROJECT_ID: account-pocs
-  _REPO: us-central1-docker.pkg.dev/${PROJECT_ID}/gemini-live-eval-images
+  _REPO: ${_REGION}-docker.pkg.dev/${_PROJECT_ID}/gemini-live-eval-images
   _IMAGE_TAG: sha-local
 
 images:
