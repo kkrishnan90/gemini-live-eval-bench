@@ -142,9 +142,14 @@ async def test_two_turn_conversation(tmp_path):
         "usage_metadata",
         "output_transcription",
         "usage_metadata",
+        # Both audio messages (one per turn) land in the same 500 ms bus-time
+        # bucket (bus_ms stays < 500 ms during the test) and are flushed as one
+        # aggregated downlink_recv event when the session context exits.
+        "downlink_recv",
     ]
-    # ordered per turn, and turn indices advance
-    assert [r["turn"] for r in rows] == [0, 0, 0, 0, 0, 0, 1, 1]
+    # ordered per turn, and turn indices advance; downlink_recv carries the
+    # turn of the first audio message that opened the bucket (turn 0).
+    assert [r["turn"] for r in rows] == [0, 0, 0, 0, 0, 0, 1, 1, 0]
     assert rows[0]["session"]["session_id"] == "sess-1"
     assert rows[5]["usage"]["total_token_count"] == 11
     assert rows[7]["usage"]["total_token_count"] == 22
@@ -347,3 +352,54 @@ async def test_audit_log_close_idempotent_and_counts(tmp_path):
         audit.emit("go_away")
     rows = [json.loads(line) for line in (tmp_path / "a.jsonl").read_text().splitlines()]
     assert [r["timestamp_ms"] for r in rows] == [5.0, 10.0]
+
+
+# --------------- Task 6: socket-arrival audit events (uplink_sent / downlink_recv) ------
+
+
+async def test_downlink_recv_audit_event(tmp_path):
+    """Two audio messages from server → ≥1 downlink_recv audit event with bytes > 0."""
+    session = FakeLiveSession(
+        turns=[[audio_msg(PCM_100MS), audio_msg(PCM_100MS), turn_complete_msg()]]
+    )
+    rig = Rig(tmp_path, FakeLiveClient([session]))
+    async with rig.leg.connect(rig.client):
+        await rig.leg.drain_turn()
+        rig.leg.stop()
+
+    rows = rig.audit_rows()
+    recv_rows = [r for r in rows if r["type"] == "downlink_recv"]
+    assert recv_rows, "expected ≥1 downlink_recv event"
+    assert recv_rows[0]["bytes"] > 0
+
+
+async def test_uplink_sent_audit_event(tmp_path):
+    """After a send_audio call → ≥1 uplink_sent audit event."""
+    session = FakeLiveSession(turns=[])
+    rig = Rig(tmp_path, FakeLiveClient([session]))
+    async with rig.leg.connect(rig.client):
+        await rig.leg.send_audio(PCM_100MS)
+        rig.leg.stop()
+
+    rows = rig.audit_rows()
+    sent_rows = [r for r in rows if r["type"] == "uplink_sent"]
+    assert sent_rows, "expected ≥1 uplink_sent event"
+
+
+async def test_downlink_recv_bucketing(tmp_path):
+    """Two audio messages in the same 500 ms bus window → ONE event, count=2, summed bytes."""
+    # VirtualClock starts at 0; both messages land at bus_ms=0 (bucket 0) and are
+    # flushed together when the session context exits.
+    session = FakeLiveSession(
+        turns=[[audio_msg(PCM_100MS), audio_msg(PCM_100MS), turn_complete_msg()]]
+    )
+    rig = Rig(tmp_path, FakeLiveClient([session]))
+    async with rig.leg.connect(rig.client):
+        await rig.leg.drain_turn()
+        rig.leg.stop()
+
+    rows = rig.audit_rows()
+    recv_rows = [r for r in rows if r["type"] == "downlink_recv"]
+    assert len(recv_rows) == 1, f"expected 1 downlink_recv (bucketed), got {len(recv_rows)}"
+    assert recv_rows[0]["count"] == 2
+    assert recv_rows[0]["bytes"] == len(PCM_100MS) * 2

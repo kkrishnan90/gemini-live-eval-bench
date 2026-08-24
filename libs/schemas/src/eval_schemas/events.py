@@ -67,6 +67,13 @@ class AuditEventType(StrEnum):
     SESSION_RESUMPTION = "session_resumption"
     INPUT_TRANSCRIPTION = "input_transcription"
     OUTPUT_TRANSCRIPTION = "output_transcription"
+    # Task 6: socket-arrival timing diagnostics — rate-controlled at one event per
+    # 500 ms bus-time bucket per direction, carrying summed bytes and message count.
+    # ``wall_ms`` in these events is time.monotonic()*1000 at flush time; wall-clock
+    # is allowed HERE ONLY because these rows are pure diagnostics and never feed
+    # replay reconstruction.
+    UPLINK_SENT = "uplink_sent"  # PCM chunks dispatched to the Live API
+    DOWNLINK_RECV = "downlink_recv"  # audio payloads received from the Live API
 
 
 class AuditEvent(PermissiveModel):

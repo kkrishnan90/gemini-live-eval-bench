@@ -34,6 +34,7 @@ never reads time directly.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -112,6 +113,11 @@ class AgentLeg:
         self.resumed = False
         self.session_id: str | None = None
 
+        # Per-direction rate-control state for _emit_io (500 ms bus-time buckets).
+        # key=-1 means "no open bucket yet"; bytes/count accumulate per bucket.
+        self._uplink_bucket: dict[str, Any] = {"key": -1, "bytes": 0, "count": 0}
+        self._downlink_bucket: dict[str, Any] = {"key": -1, "bytes": 0, "count": 0, "turn": None}
+
     # ------------------------------------------------------------- lifecycle
 
     @asynccontextmanager
@@ -125,6 +131,9 @@ class AgentLeg:
         finally:
             self._stopped = True
             await self._close_session()
+            # Flush any open IO buckets before flushing the audit log file.
+            self._flush_io_bucket("uplink_sent", self._uplink_bucket)
+            self._flush_io_bucket("downlink_recv", self._downlink_bucket)
             self._audit.flush()
 
     def stop(self) -> None:
@@ -217,6 +226,7 @@ class AgentLeg:
         data = message.data  # concatenated inline audio bytes (SDK property)
         if data:
             self._playout.feed(data, turn_hint=self._turn)
+            self._emit_io("downlink_recv", len(data), self._turn)
 
         if content.input_transcription is not None:
             self._emit_transcription("input_transcription", content.input_transcription)
@@ -292,6 +302,7 @@ class AgentLeg:
                 audio=types.Blob(data=chunk, mime_type=AUDIO_IN_MIME)
             )
         )
+        self._emit_io("uplink_sent", len(chunk), None)
 
     async def end_audio_stream(self) -> None:
         """Flush Vertex's cached realtime input when the synthetic mic pauses.
@@ -322,6 +333,54 @@ class AgentLeg:
         except (errors.APIError, ConnectionClosed) as exc:
             await self._reconnect(f"send_api_error: {exc}")
             await op()
+
+    def _emit_io(self, kind: str, nbytes: int, turn: int | None) -> None:
+        """Rate-limited IO timing helper: aggregate into 500 ms bus-time buckets.
+
+        Emits one ``uplink_sent`` or ``downlink_recv`` audit event per 500 ms
+        bus-time bucket per direction, carrying summed ``bytes`` and message
+        ``count``.  A bucket is flushed when the first message of a newer bucket
+        arrives, or when the session context exits (see ``connect``).
+
+        ``wall_ms = time.monotonic() * 1000`` — wall-clock is allowed HERE ONLY
+        because these rows are pure diagnostics and never feed replay
+        reconstruction; see AuditEventType.UPLINK_SENT / DOWNLINK_RECV.
+        """
+        bus_ms = self._clock.now_ms()
+        bucket_key = int(bus_ms / 500)
+        bucket = self._uplink_bucket if kind == "uplink_sent" else self._downlink_bucket
+        if bucket["key"] == bucket_key:
+            bucket["bytes"] += nbytes
+            bucket["count"] += 1
+        else:
+            self._flush_io_bucket(kind, bucket)
+            bucket["key"] = bucket_key
+            bucket["bytes"] = nbytes
+            bucket["count"] = 1
+            if kind == "downlink_recv":
+                bucket["turn"] = turn
+
+    def _flush_io_bucket(self, kind: str, bucket: dict[str, Any]) -> None:
+        """Emit an aggregated IO event for a completed bucket and reset the bucket."""
+        if bucket["count"] == 0:
+            return
+        # wall_ms: wall-clock allowed HERE ONLY — diagnostics, not replay inputs.
+        wall_ms = time.monotonic() * 1000
+        bus_ms = self._clock.now_ms()
+        kwargs: dict[str, Any] = {
+            "bus_ms": bus_ms,
+            "wall_ms": wall_ms,
+            "bytes": bucket["bytes"],
+            "count": bucket["count"],
+        }
+        if kind == "downlink_recv":
+            kwargs["turn"] = bucket["turn"]
+        self._audit.emit(kind, **kwargs)
+        bucket["key"] = -1
+        bucket["bytes"] = 0
+        bucket["count"] = 0
+        if kind == "downlink_recv":
+            bucket["turn"] = None
 
     # ------------------------------------------------------------ resumption
 
