@@ -216,15 +216,15 @@ export function WaveformTimeline({
       g.fillRect(xOf(span.busStartMs), LANE_H - 4, Math.max(2, xOf(end) - xOf(span.busStartMs)), 3)
     }
 
-    // Task 5: uplink delivery unconfirmed — thin amber strip near the top of
-    // the user lane.  These spans mark windows where the mic was sending audio
-    // into a dead socket (session reconnect); delivery was not confirmed.
+    // Task 5: uplink delivery unconfirmed — thin amber strip at the top of
+    // the user lane (3 px, same pattern as simBrain strip at the bottom).
+    // These spans mark windows where the mic was sending audio into a dead
+    // socket (session reconnect); delivery was not confirmed.
     for (const extent of unconfirmedExtents(model.unconfirmedSpans)) {
       const x0 = xOf(extent.startMs)
       const x1 = xOf(extent.endMs)
-      const w = Math.max(2, x1 - x0)
       g.fillStyle = colors.unconfirmed
-      g.fillRect(x0, 0, w, LANE_H)
+      g.fillRect(x0, 0, Math.max(2, x1 - x0), 3)
     }
 
     // ruler
