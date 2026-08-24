@@ -526,6 +526,95 @@ describe('parseJsonl', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Task 2: interruption provenance + cause-based classification
+// ---------------------------------------------------------------------------
+
+describe('interruption classification from cause field', () => {
+  /** Thin wrapper tagging an event for the bus or audit stream. */
+  type Tagged = { stream: 'bus' | 'audit'; event: BusEvent }
+
+  /** Build a bus `interrupted` event, optionally with a Task-1 `cause` field. */
+  function busInterrupted(opts: {
+    busMs: number
+    cause?: string
+    played_ms?: number
+    unplayed_ms?: number
+  }): Tagged {
+    const event: BusEvent = {
+      timestamp_ms: opts.busMs,
+      type: 'interrupted',
+      ...(opts.cause !== undefined ? { cause: opts.cause } : {}),
+      ...(opts.played_ms !== undefined ? { played_ms: opts.played_ms } : {}),
+      ...(opts.unplayed_ms !== undefined ? { unplayed_ms: opts.unplayed_ms } : {}),
+    }
+    return { stream: 'bus', event }
+  }
+
+  /** Build an arbitrary audit-stream event. */
+  function auditEvent(opts: { type: string; busMs: number }): Tagged {
+    return { stream: 'audit', event: { timestamp_ms: opts.busMs, type: opts.type } }
+  }
+
+  /** Build an audit-stream `interrupted` notice (Live API server yield). */
+  function auditInterrupted(opts: { busMs: number }): Tagged {
+    return { stream: 'audit', event: { timestamp_ms: opts.busMs, type: 'interrupted' } }
+  }
+
+  /** Split tagged events into (manifest=null, busEvents, auditEvents) for buildTimeline. */
+  function mkEvents(tagged: Tagged[]): [null, BusEvent[], BusEvent[]] {
+    const bus = tagged.filter((t) => t.stream === 'bus').map((t) => t.event)
+    const audit = tagged.filter((t) => t.stream === 'audit').map((t) => t.event)
+    return [null, bus, audit]
+  }
+
+  it('classifies cause=server_yield with no committed barge-in as model_yield', () => {
+    const t = buildTimeline(
+      ...mkEvents([busInterrupted({ busMs: 5000, cause: 'server_yield', played_ms: 800, unplayed_ms: 400 })]),
+    )
+    expect(t.interruptions).toHaveLength(1)
+    expect(t.interruptions[0]?.kind).toBe('model_yield')
+    expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('classifies cause=server_yield during a committed barge-in window as caller_bargein', () => {
+    // simulator_barge_in_trigger audit event within 2000 ms before the cut
+    const t = buildTimeline(
+      ...mkEvents([
+        auditEvent({ type: 'simulator_barge_in_trigger', busMs: 4500 }),
+        busInterrupted({ busMs: 5000, cause: 'server_yield', played_ms: 800, unplayed_ms: 400 }),
+      ]),
+    )
+    expect(t.interruptions[0]?.kind).toBe('caller_bargein')
+    expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('classifies bench causes as bench_cut', () => {
+    for (const cause of ['bench_deadline', 'bench_bargein_backstop']) {
+      const t = buildTimeline(...mkEvents([busInterrupted({ busMs: 5000, cause })]))
+      expect(t.interruptions[0]?.kind).toBe('bench_cut')
+      expect(t.interruptions[0]?.provenance).toBe('cause')
+    }
+  })
+
+  it('legacy bundles (no cause) keep the old heuristic and mark provenance=heuristic', () => {
+    const t = buildTimeline(...mkEvents([busInterrupted({ busMs: 5000 })]))
+    expect(t.interruptions[0]?.kind).toBe('caller_bargein') // old behavior preserved
+    expect(t.interruptions[0]?.provenance).toBe('heuristic')
+  })
+
+  it('does NOT suppress a model_yield near a bench_cut (dedupe removed for caused events)', () => {
+    const t = buildTimeline(
+      ...mkEvents([
+        busInterrupted({ busMs: 5000, cause: 'bench_deadline' }),
+        auditInterrupted({ busMs: 5200 }), // Live API notice 200 ms later
+      ]),
+    )
+    // bench_cut from the bus event, model_yield from the audit notice — both kept
+    expect(t.interruptions.map((i) => i.kind).sort()).toEqual(['bench_cut', 'model_yield'])
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Task 3: formatVersion + timelineOriginMs on TimelineModel
 // ---------------------------------------------------------------------------
 

@@ -64,17 +64,30 @@ export interface UserSegment {
 
 export interface Interruption {
   busMs: number
-  /** Two very different events share the `interrupted` type name:
-   *  - caller_bargein: a bus `interrupted` event — the scripted caller spoke
-   *    over the agent and PLAYOUT WAS CUT (carries played/unplayed ms; the
-   *    unplayed tail is the hatched shading). Only barge-in conditions
-   *    produce these.
-   *  - model_yield: an audit-log `interrupted` notice from the Live API
-   *    server — its VAD heard the caller (or noise that sounded like the
-   *    caller) while the model was answering, so the model's in-flight
-   *    answer was cancelled before it ever played. Nothing was cut from the
-   *    played audio; noisy trials show these with no barge-in condition. */
-  kind: 'caller_bargein' | 'model_yield'
+  /** Three distinct interruption kinds, classified from the `cause` field
+   *  (Task 1) when present, else from heuristic observation:
+   *
+   *  - caller_bargein: the scripted caller spoke over the agent and PLAYOUT
+   *    WAS CUT (carries played/unplayed ms; the unplayed tail is the hatched
+   *    shading). Sourced from a bus `interrupted` event whose `cause` is
+   *    `server_yield` AND a `simulator_barge_in_trigger` audit event exists
+   *    within the preceding 2000 ms, OR from a legacy bundle (no `cause`)
+   *    where the old heuristic applies.
+   *  - model_yield: the Live API server heard the caller (or noise) while the
+   *    model was answering; the in-flight answer was cancelled before it ever
+   *    played. Nothing was cut from the played audio. Sourced from an
+   *    audit-log `interrupted` notice, or from a bus `interrupted` with
+   *    `cause === 'server_yield'` and no committed barge-in trigger nearby.
+   *  - bench_cut: the eval bench itself cut the agent (deadline or
+   *    barge-in backstop), not a genuine caller barge-in. Sourced from a bus
+   *    `interrupted` with `cause === 'bench_deadline'` or
+   *    `cause === 'bench_bargein_backstop'`. */
+  kind: 'caller_bargein' | 'model_yield' | 'bench_cut'
+  /** How this classification was derived:
+   *  - 'cause': the bus event carried a Task-1 `cause` field — ground truth.
+   *  - 'heuristic': no `cause` field (legacy bundle) — reconstructed from
+   *    event timing and position, same as the pre-Task-1 logic. */
+  provenance: 'cause' | 'heuristic'
   playedMs: number | null
   unplayedMs: number | null
   segmentIndex: number | null // index into agent segments, when attributable
@@ -283,8 +296,17 @@ const INTERRUPT_ATTACH_TOLERANCE_MS = 250
 
 /** An audit-log server notice within this window of a bus playout cut is the
  *  same barge-in seen from the server's side — keep ONE caller_bargein
- *  marker, not a second model_yield on top of it. */
+ *  marker, not a second model_yield on top of it.
+ *
+ *  NOTE: dedupe is applied ONLY when the bus cut has provenance:'heuristic'
+ *  (legacy bundles). When provenance:'cause' is present the bus event and the
+ *  audit notice are independent facts and both are emitted — the server yield
+ *  is a genuine independent observation even when a bench cut fired. */
 const INTERRUPT_DEDUPE_WINDOW_MS = 1000
+
+/** How far before a bus `interrupted` event (in bus time) we look for a
+ *  `simulator_barge_in_trigger` audit event to confirm the cause. */
+const BARGE_IN_TRIGGER_LOOKBACK_MS = 2000
 
 function attachInterruptions(
   segments: AgentSegment[],
@@ -292,7 +314,9 @@ function attachInterruptions(
   audit: BusEvent[],
 ): Interruption[] {
   const out: Interruption[] = []
-  // (a) bus `interrupted` = playout cuts: scripted caller barge-ins.
+  // (a) bus `interrupted` = playout cuts. Classification depends on the
+  //     Task-1 `cause` field when present (provenance:'cause'); legacy bundles
+  //     with no `cause` fall through to the old heuristic (provenance:'heuristic').
   for (const e of bus) {
     if (e.type !== 'interrupted') continue
     const busMs = e.timestamp_ms
@@ -315,13 +339,39 @@ function attachInterruptions(
     }
     const playedMs = num(e.played_ms)
     const unplayedMs = num(e.unplayed_ms)
-    const marker: Interruption = {
-      busMs,
-      kind: 'caller_bargein',
-      playedMs,
-      unplayedMs,
-      segmentIndex,
+
+    // Determine kind + provenance from the cause field (Task 1).
+    const cause = typeof e.cause === 'string' ? e.cause : undefined
+    let kind: Interruption['kind']
+    let provenance: Interruption['provenance']
+
+    if (cause !== undefined && cause !== 'unspecified') {
+      provenance = 'cause'
+      if (cause === 'bench_deadline' || cause === 'bench_bargein_backstop') {
+        kind = 'bench_cut'
+      } else if (cause === 'server_yield') {
+        // server_yield = model self-interrupted. Classify as caller_bargein iff
+        // a committed simulator barge-in trigger exists within the lookback
+        // window (the trigger is what actually caused the model to yield).
+        const hasCommittedBargeIn = audit.some(
+          (a) =>
+            a.type === 'simulator_barge_in_trigger' &&
+            a.timestamp_ms <= busMs &&
+            busMs - a.timestamp_ms <= BARGE_IN_TRIGGER_LOOKBACK_MS,
+        )
+        kind = hasCommittedBargeIn ? 'caller_bargein' : 'model_yield'
+      } else {
+        // Unknown future cause: keep existing heuristic default.
+        kind = 'caller_bargein'
+      }
+    } else {
+      // No cause (legacy bundle) or cause='unspecified': heuristic path —
+      // bus `interrupted` was historically always a scripted barge-in.
+      provenance = 'heuristic'
+      kind = 'caller_bargein'
     }
+
+    const marker: Interruption = { busMs, kind, provenance, playedMs, unplayedMs, segmentIndex }
     if (segmentIndex !== null) {
       const seg = segments[segmentIndex]
       if (seg) {
@@ -339,17 +389,26 @@ function attachInterruptions(
   // (b) audit `interrupted` = Live API server notices: the model yielded to
   // the caller and its in-flight answer was cancelled — nothing was cut from
   // the played audio, so these never attach to a segment (no hatching).
-  // A notice within the dedupe window of a bus cut IS that barge-in: skip it.
+  //
+  // Dedupe: an audit notice within INTERRUPT_DEDUPE_WINDOW_MS of a bus cut
+  // that has provenance:'heuristic' IS that barge-in seen from the server's
+  // side — skip it to avoid a second marker. When the bus marker is
+  // provenance:'cause', the two events are independent facts and BOTH are
+  // emitted (e.g. a bench_cut fires but the server also sent a notice).
   for (const e of audit) {
     if (e.type !== 'interrupted') continue
     const busMs = e.timestamp_ms
     const isSameCut = out.some(
-      (m) => m.kind === 'caller_bargein' && Math.abs(m.busMs - busMs) <= INTERRUPT_DEDUPE_WINDOW_MS,
+      (m) =>
+        m.provenance === 'heuristic' &&
+        m.kind === 'caller_bargein' &&
+        Math.abs(m.busMs - busMs) <= INTERRUPT_DEDUPE_WINDOW_MS,
     )
     if (isSameCut) continue
     out.push({
       busMs,
       kind: 'model_yield',
+      provenance: 'heuristic',
       playedMs: num(e.played_ms),
       unplayedMs: num(e.unplayed_ms),
       segmentIndex: null,

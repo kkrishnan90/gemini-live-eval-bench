@@ -13,8 +13,9 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { hatchExtent } from './WaveformTimeline'
-import type { AgentSegment } from '../lib/timeline'
+import { render, screen } from '@testing-library/react'
+import { hatchExtent, WaveformTimeline } from './WaveformTimeline'
+import type { AgentSegment, Interruption, TimelineModel } from '../lib/timeline'
 
 /** Build a minimal interrupted AgentSegment for test use. */
 function interruptedSeg(
@@ -34,6 +35,7 @@ function interruptedSeg(
     interruption: {
       busMs: busStartMs + playedMs,
       kind: 'caller_bargein',
+      provenance: 'heuristic',
       playedMs,
       unplayedMs,
       segmentIndex: 0,
@@ -89,6 +91,7 @@ describe('hatchExtent — unplayed-tail geometry', () => {
       interruption: {
         busMs: 20000,
         kind: 'caller_bargein',
+        provenance: 'heuristic',
         playedMs: null,
         unplayedMs: 7000,
         segmentIndex: 0,
@@ -101,5 +104,76 @@ describe('hatchExtent — unplayed-tail geometry', () => {
     // Ensure the math is relative to busStartMs, not hard-coded
     const seg = interruptedSeg(5000, 1500, 3000)
     expect(hatchExtent(seg, 60000)).toEqual({ startMs: 6500, endMs: 9500 })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Task 2: marker rendering per interruption kind
+//
+// jsdom has no canvas implementation, so we skip canvas drawing assertions.
+// The JSX marker buttons are DOM elements, though, and are testable. Each
+// Interruption.kind maps to a distinct aria-label prefix used by the buttons.
+// ---------------------------------------------------------------------------
+
+/** Minimal TimelineModel for rendering marker buttons. */
+function mkModel(interruptions: Interruption[]): TimelineModel {
+  return {
+    durationMs: 10_000,
+    userSegments: [],
+    agentSegments: [],
+    interruptions,
+    toolMarkers: [],
+    simBrain: [],
+    transcript: [],
+    formatVersion: null,
+    timelineOriginMs: null,
+  }
+}
+
+/** Build a bare Interruption marker for render tests. */
+function mkInterruption(
+  kind: Interruption['kind'],
+  provenance: Interruption['provenance'] = 'cause',
+  busMs = 5000,
+): Interruption {
+  return { busMs, kind, provenance, playedMs: null, unplayedMs: null, segmentIndex: null }
+}
+
+describe('WaveformTimeline — interruption marker buttons per kind', () => {
+  const defaultProps = {
+    userBuffer: null,
+    agentBuffer: null,
+    userSlices: [] as never[],
+    playheadMs: 0,
+    onSeek: () => {},
+    dark: false,
+  }
+
+  it('renders a caller_bargein button with barge-in aria-label', () => {
+    render(<WaveformTimeline model={mkModel([mkInterruption('caller_bargein')])} {...defaultProps} />)
+    expect(screen.getByRole('button', { name: /caller barge-in/i })).toBeInTheDocument()
+  })
+
+  it('renders a model_yield button with model-yielded aria-label', () => {
+    render(<WaveformTimeline model={mkModel([mkInterruption('model_yield')])} {...defaultProps} />)
+    expect(screen.getByRole('button', { name: /model yielded/i })).toBeInTheDocument()
+  })
+
+  it('renders a bench_cut button with bench-cut aria-label', () => {
+    render(<WaveformTimeline model={mkModel([mkInterruption('bench_cut')])} {...defaultProps} />)
+    expect(screen.getByRole('button', { name: /bench cut/i })).toBeInTheDocument()
+  })
+
+  it('renders heuristic-provenance markers with a dashed title suffix', () => {
+    render(
+      <WaveformTimeline
+        model={mkModel([mkInterruption('caller_bargein', 'heuristic')])}
+        {...defaultProps}
+      />,
+    )
+    // The button must exist and its title/aria-label should indicate reconstruction.
+    const btn = screen.getByRole('button', { name: /caller barge-in/i })
+    expect(btn).toBeInTheDocument()
+    expect(btn.getAttribute('title')).toMatch(/reconstructed/i)
   })
 })

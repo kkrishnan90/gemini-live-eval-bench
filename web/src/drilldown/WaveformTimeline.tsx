@@ -378,6 +378,16 @@ export function WaveformTimeline({
           />
         ))}
         {model.interruptions.map((m, i) => {
+          const heuristic = m.provenance === 'heuristic'
+          const left = `calc(${(m.busMs / durationSafe) * 100}% - 5px)`
+          const base = {
+            position: 'absolute' as const,
+            left,
+            top: 0,
+            padding: 0,
+            cursor: 'pointer',
+            pointerEvents: 'auto' as const,
+          }
           if (m.kind === 'caller_bargein') {
             const detail = [
               m.playedMs !== null ? `played ${fmtMs(m.playedMs)}` : null,
@@ -385,52 +395,70 @@ export function WaveformTimeline({
             ]
               .filter(Boolean)
               .join(', ')
+            const suffix = heuristic ? ' (reconstructed — legacy bundle, no cause field)' : ''
             return (
               <button
                 key={`intr-${i}`}
                 type="button"
-                title={`Caller barged in — agent audio cut at this point${detail ? ` (${detail})` : ''}`}
+                title={`Caller barged in — agent audio cut at this point${detail ? ` (${detail})` : ''}${suffix}`}
                 aria-label={`Caller barge-in at ${fmtMs(m.busMs)}`}
                 onClick={() => onSeek(m.busMs)}
                 style={{
-                  position: 'absolute',
-                  left: `calc(${(m.busMs / durationSafe) * 100}% - 5px)`,
-                  top: 0,
+                  ...base,
                   width: 0,
                   height: 0,
                   borderLeft: '5px solid transparent',
                   borderRight: '5px solid transparent',
-                  borderTop: '9px solid var(--critical)',
+                  borderTop: `9px solid var(--critical)`,
                   background: 'transparent',
-                  padding: 0,
-                  cursor: 'pointer',
-                  pointerEvents: 'auto',
+                  // Heuristic markers use a dashed border to signal reconstruction.
+                  outline: heuristic ? '1.5px dashed var(--critical)' : 'none',
+                  outlineOffset: '2px',
+                }}
+              />
+            )
+          }
+          if (m.kind === 'bench_cut') {
+            // Square outline: the eval bench cut the agent (deadline or
+            // barge-in backstop), not a genuine caller barge-in. Never hatches.
+            return (
+              <button
+                key={`intr-${i}`}
+                type="button"
+                title="Bench cut — the eval bench forced a playout stop (deadline or barge-in backstop); this is an eval artifact, not a genuine caller barge-in"
+                aria-label={`Bench cut at ${fmtMs(m.busMs)}`}
+                onClick={() => onSeek(m.busMs)}
+                style={{
+                  ...base,
+                  width: 9,
+                  height: 9,
+                  border: '2px solid var(--critical)',
+                  borderRadius: 0,
+                  background: 'transparent',
                 }}
               />
             )
           }
           // model_yield: the Live API server heard the caller while the model
-          // was answering; the early answer was cancelled, nothing was cut
-          // from the played audio — hollow amber circle, not a red triangle.
+          // was answering; the early answer was cancelled, nothing was cut from
+          // the played audio — hollow amber circle, not a red triangle.
+          const heuristicSuffix = heuristic
+            ? ' (reconstructed — legacy bundle, no cause field)'
+            : ''
           return (
             <button
               key={`intr-${i}`}
               type="button"
-              title="Model yielded — it was answering when it heard the caller still speaking; that early answer was cancelled and never played"
+              title={`Model yielded — it was answering when it heard the caller still speaking; that early answer was cancelled and never played${heuristicSuffix}`}
               aria-label={`Model yielded at ${fmtMs(m.busMs)}`}
               onClick={() => onSeek(m.busMs)}
               style={{
-                position: 'absolute',
-                left: `calc(${(m.busMs / durationSafe) * 100}% - 5px)`,
-                top: 0,
+                ...base,
                 width: 9,
                 height: 9,
                 borderRadius: '50%',
-                border: '2px solid var(--warning)',
+                border: `2px ${heuristic ? 'dashed' : 'solid'} var(--warning)`,
                 background: 'transparent',
-                padding: 0,
-                cursor: 'pointer',
-                pointerEvents: 'auto',
               }}
             />
           )
@@ -448,8 +476,19 @@ export function WaveformTimeline({
             <span className="swatch" style={{ background: 'var(--good)' }} /> tool response
           </span>
           <span>
-            <span className="swatch" style={{ background: 'var(--critical)' }} /> caller barge-in /
-            unheard audio
+            <span
+              className="swatch"
+              style={{
+                background: 'transparent',
+                width: 0,
+                height: 0,
+                borderLeft: '5px solid transparent',
+                borderRight: '5px solid transparent',
+                borderTop: '9px solid var(--critical)',
+                display: 'inline-block',
+              }}
+            />{' '}
+            caller barged in / unheard audio
           </span>
           <span>
             <span
@@ -460,7 +499,29 @@ export function WaveformTimeline({
                 borderRadius: '50%',
               }}
             />{' '}
-            model yielded to caller
+            model yielded (server)
+          </span>
+          <span>
+            <span
+              className="swatch"
+              style={{
+                background: 'transparent',
+                border: '2px solid var(--critical)',
+                borderRadius: 0,
+              }}
+            />{' '}
+            bench cut (deadline/backstop)
+          </span>
+          <span>
+            <span
+              className="swatch"
+              style={{
+                background: 'transparent',
+                border: '2px dashed var(--warning)',
+                borderRadius: '50%',
+              }}
+            />{' '}
+            reconstructed (legacy)
           </span>
           <span>
             <span className="swatch" style={{ background: colors.simBrain }} /> sim brain thinking
