@@ -1,0 +1,134 @@
+{"timestamp_ms":20034.943056001794,"type":"input_transcription","turn":0,"text":"Hi my name is Kenji Nakamura.","finished":true,"payload":{}}
+{"timestamp_ms":20035.075731007964,"type":"interrupted","turn":0,"payload":{}}
+{"timestamp_ms":20035.31321400078,"type":"usage_metadata","turn":0,"usage":{"prompt_token_count":330,"response_token_count":7,"total_token_count":337,"prompt_tokens_details":[{"modality":"AUDIO","token_count":75},{"modality":"TEXT","token_count":255}],"response_tokens_details":[{"modality":"TEXT","token_count":7}]},"payload":{}}
+{"timestamp_ms":20035.562409000704,"type":"session_resumption","turn":1,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":540},"payload":{}}
+{"timestamp_ms":20634.693077008706,"type":"input_transcription","turn":1,"text":"I have a booking with a confirmation code QF7HK2 and I'd like to change my flight, please.","finished":true,"payload":{}}
+{"timestamp_ms":20843.236376007553,"type":"output_transcription","turn":1,"text":"Hello, Mr.","payload":{}}
+{"timestamp_ms":21089.265781003633,"type":"output_transcription","turn":1,"text":" Nakamura.","payload":{}}
+{"timestamp_ms":21227.214140002616,"type":"output_transcription","turn":1,"text":" I can","payload":{}}
+{"timestamp_ms":21358.888418995775,"type":"output_transcription","turn":1,"text":" help","payload":{}}
+{"timestamp_ms":21409.980113006895,"type":"output_transcription","turn":1,"text":" with that.","payload":{}}
+{"timestamp_ms":21487.93602299702,"type":"output_transcription","turn":1,"text":" Just","payload":{}}
+{"timestamp_ms":21650.47896100441,"type":"output_transcription","turn":1,"text":" to confirm,","payload":{}}
+{"timestamp_ms":21829.807151996647,"type":"output_transcription","turn":1,"text":" the confirmation","payload":{}}
+{"timestamp_ms":22011.422291005147,"type":"output_transcription","turn":1,"text":" code","payload":{}}
+{"timestamp_ms":22107.722925997223,"type":"output_transcription","turn":1,"text":" is","payload":{}}
+{"timestamp_ms":22176.958315001684,"type":"output_transcription","turn":1,"text":" Q","payload":{}}
+{"timestamp_ms":22324.901643005433,"type":"output_transcription","turn":1,"text":" F","payload":{}}
+{"timestamp_ms":22475.53526700358,"type":"output_transcription","turn":1,"text":" 7","payload":{}}
+{"timestamp_ms":22619.131472005392,"type":"output_transcription","turn":1,"text":" H","payload":{}}
+{"timestamp_ms":22944.97169900569,"type":"output_transcription","turn":1,"text":" K","payload":{}}
+{"timestamp_ms":23004.307939001592,"type":"output_transcription","turn":1,"text":" 2?","payload":{}}
+{"timestamp_ms":23170.15580800944,"type":"tool_call","turn":1,"tool_name":"verify_identity","tool_call_id":"d5f82c34-2246-4cba-9748-63974af6b755","arguments":{"confirmation_code":"QF7HK2","last_name":"Nakamura"},"payload":{}}
+{"timestamp_ms":23170.67834699992,"type":"tool_response","turn":1,"tool_name":"verify_identity","tool_call_id":"d5f82c34-2246-4cba-9748-63974af6b755","response":{"verified":true,"auth_tier":1},"payload":{}}
+{"timestamp_ms":23170.8196499967,"type":"output_transcription","turn":1,"finished":true,"payload":{}}
+{"timestamp_ms":23176.40973100788,"type":"usage_metadata","turn":1,"usage":{"prompt_token_count":571,"response_token_count":273,"total_token_count":844,"prompt_tokens_details":[{"modality":"AUDIO","token_count":288},{"modality":"TEXT","token_count":283}],"response_tokens_details":[{"modality":"TEXT","token_count":69},{"modality":"AUDIO","token_count":204}]},"payload":{}}
+{"timestamp_ms":43334.21280400944,"type":"session_resumption","turn":2,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":1105},"payload":{}}
+{"timestamp_ms":43334.38657299848,"type":"output_transcription","turn":2,"text":"Great, your","payload":{}}
+{"timestamp_ms":43335.4890000046,"type":"output_transcription","turn":2,"text":" identity","payload":{}}
+{"timestamp_ms":43336.17556300305,"type":"output_transcription","turn":2,"text":" is verified.","payload":{}}
+{"timestamp_ms":43336.791991008795,"type":"output_transcription","turn":2,"text":" How can","payload":{}}
+{"timestamp_ms":43337.37150899833,"type":"output_transcription","turn":2,"text":" I help","payload":{}}
+{"timestamp_ms":43338.18239500397,"type":"output_transcription","turn":2,"text":" you with","payload":{}}
+{"timestamp_ms":43338.4287480003,"type":"output_transcription","turn":2,"text":" your booking?","payload":{}}
+{"timestamp_ms":43338.94534299907,"type":"output_transcription","turn":2,"finished":true,"payload":{}}
+{"timestamp_ms":43339.35301400197,"type":"usage_metadata","turn":2,"usage":{"prompt_token_count":834,"response_token_count":110,"total_token_count":944,"prompt_tokens_details":[{"modality":"AUDIO","token_count":492},{"modality":"TEXT","token_count":342}],"response_tokens_details":[{"modality":"AUDIO","token_count":94},{"modality":"TEXT","token_count":16}]},"payload":{}}
+{"timestamp_ms":69800.70933800016,"type":"session_resumption","turn":3,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":1105},"payload":{}}
+{"timestamp_ms":69800.85850899923,"type":"input_transcription","turn":3,"text":"Yes, that's correct.","finished":true,"payload":{}}
+{"timestamp_ms":69801.00692500127,"type":"tool_call","turn":3,"tool_name":"lookup_booking","tool_call_id":"d5791e50-9fbc-4116-966b-f354a7ea1005","arguments":{"confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":69801.3098710071,"type":"tool_response","turn":3,"tool_name":"lookup_booking","tool_call_id":"d5791e50-9fbc-4116-966b-f354a7ea1005","response":{"booking":{"passenger":"Kenji Nakamura","last_name":"Nakamura","flight_id":"FL100","status":"confirmed"}},"payload":{}}
+{"timestamp_ms":69801.4584670018,"type":"output_transcription","turn":3,"finished":true,"payload":{}}
+{"timestamp_ms":69801.7753620079,"type":"usage_metadata","turn":3,"usage":{"prompt_token_count":999,"response_token_count":17,"total_token_count":1016,"prompt_tokens_details":[{"modality":"AUDIO","token_count":634},{"modality":"TEXT","token_count":365}],"response_tokens_details":[{"modality":"TEXT","token_count":17}]},"payload":{}}
+{"timestamp_ms":69802.35175399866,"type":"session_resumption","turn":4,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":1826},"payload":{}}
+{"timestamp_ms":69802.45465500047,"type":"input_transcription","turn":4,"text":"QF7HK2","finished":true,"payload":{}}
+{"timestamp_ms":69802.53165999602,"type":"output_transcription","turn":4,"text":"Please wait.","payload":{}}
+{"timestamp_ms":69803.13350800134,"type":"output_transcription","turn":4,"finished":true,"payload":{}}
+{"timestamp_ms":69803.53098800697,"type":"usage_metadata","turn":4,"usage":{"prompt_token_count":1150,"response_token_count":29,"total_token_count":1179,"prompt_tokens_details":[{"modality":"AUDIO","token_count":754},{"modality":"TEXT","token_count":396}],"response_tokens_details":[{"modality":"AUDIO","token_count":22},{"modality":"TEXT","token_count":7}]},"payload":{}}
+{"timestamp_ms":76422.65877799946,"type":"session_resumption","turn":5,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":2072},"payload":{}}
+{"timestamp_ms":76422.77248299797,"type":"output_transcription","turn":5,"text":"I found","payload":{}}
+{"timestamp_ms":76423.39546700532,"type":"output_transcription","turn":5,"text":" your booking.","payload":{}}
+{"timestamp_ms":76423.65258700738,"type":"input_transcription","turn":5,"text":"I'm currently booked on flight FL100 and I would like to move my booking to the 1540 flight which is FL200. Could you help me make that change and send me an email confirmation, please?","finished":true,"payload":{}}
+{"timestamp_ms":76423.89722399821,"type":"output_transcription","turn":5,"text":" You're currently","payload":{}}
+{"timestamp_ms":76424.42395699618,"type":"output_transcription","turn":5,"text":" scheduled","payload":{}}
+{"timestamp_ms":76424.78030199709,"type":"output_transcription","turn":5,"text":" on","payload":{}}
+{"timestamp_ms":76426.06351200084,"type":"output_transcription","turn":5,"text":" flight","payload":{}}
+{"timestamp_ms":76426.4894020016,"type":"output_transcription","turn":5,"text":" FL100.","payload":{}}
+{"timestamp_ms":76427.24446801003,"type":"output_transcription","turn":5,"text":" Are","payload":{}}
+{"timestamp_ms":76427.75049099873,"type":"output_transcription","turn":5,"text":" there","payload":{}}
+{"timestamp_ms":76427.98222501006,"type":"output_transcription","turn":5,"text":" any","payload":{}}
+{"timestamp_ms":76428.20008000126,"type":"output_transcription","turn":5,"text":" specific","payload":{}}
+{"timestamp_ms":76428.59064100776,"type":"output_transcription","turn":5,"text":" changes","payload":{}}
+{"timestamp_ms":76428.95561300975,"type":"output_transcription","turn":5,"text":" you'd like","payload":{}}
+{"timestamp_ms":76429.3159420049,"type":"output_transcription","turn":5,"text":" to make?","payload":{}}
+{"timestamp_ms":76430.14313800086,"type":"output_transcription","turn":5,"finished":true,"payload":{}}
+{"timestamp_ms":76430.55336200632,"type":"usage_metadata","turn":5,"usage":{"prompt_token_count":1238,"response_token_count":249,"total_token_count":1487,"prompt_tokens_details":[{"modality":"AUDIO","token_count":776},{"modality":"TEXT","token_count":462}],"response_tokens_details":[{"modality":"TEXT","token_count":79},{"modality":"AUDIO","token_count":170}]},"payload":{}}
+{"timestamp_ms":102347.26844300167,"type":"session_resumption","turn":6,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":3350},"payload":{}}
+{"timestamp_ms":102347.40469401004,"type":"tool_call","turn":6,"tool_name":"rebook_flight","tool_call_id":"65a6192f-10d0-41b3-8f41-c69db65a9d10","arguments":{"new_flight_id":"FL200","confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":102347.69430800225,"type":"tool_response","turn":6,"tool_name":"rebook_flight","tool_call_id":"65a6192f-10d0-41b3-8f41-c69db65a9d10","response":{"rebooked":true,"booking":{"passenger":"Kenji Nakamura","last_name":"Nakamura","flight_id":"FL200","status":"rebooked","updated_at":"2026-01-01T00:00:00Z"}},"payload":{}}
+{"timestamp_ms":102347.84015000332,"type":"output_transcription","turn":6,"finished":true,"payload":{}}
+{"timestamp_ms":102348.13896400738,"type":"usage_metadata","turn":6,"usage":{"prompt_token_count":1640,"response_token_count":20,"total_token_count":1660,"prompt_tokens_details":[{"modality":"AUDIO","token_count":1127},{"modality":"TEXT","token_count":513}],"response_tokens_details":[{"modality":"TEXT","token_count":20}]},"payload":{}}
+{"timestamp_ms":102348.34287100239,"type":"session_resumption","turn":7,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":3350},"payload":{}}
+{"timestamp_ms":102348.42902500532,"type":"input_transcription","turn":7,"text":"No problem. I can wait.","finished":true,"payload":{}}
+{"timestamp_ms":102348.52746099932,"type":"tool_call","turn":7,"tool_name":"rebook_flight","tool_call_id":"971e82be-5480-4887-a1b7-e126f63f1a94","arguments":{"new_flight_id":"FL200","confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":102348.78060800838,"type":"tool_response","turn":7,"tool_name":"rebook_flight","tool_call_id":"971e82be-5480-4887-a1b7-e126f63f1a94","response":{"rebooked":true,"booking":{"passenger":"Kenji Nakamura","last_name":"Nakamura","flight_id":"FL200","status":"rebooked","updated_at":"2026-01-01T00:00:00Z"}},"payload":{}}
+{"timestamp_ms":102348.91572399647,"type":"output_transcription","turn":7,"finished":true,"payload":{}}
+{"timestamp_ms":102349.16660199815,"type":"usage_metadata","turn":7,"usage":{"prompt_token_count":1930,"response_token_count":27,"total_token_count":1957,"prompt_tokens_details":[{"modality":"TEXT","token_count":586},{"modality":"AUDIO","token_count":1344}],"response_tokens_details":[{"modality":"TEXT","token_count":27}]},"payload":{}}
+{"timestamp_ms":102349.34779000469,"type":"session_resumption","turn":8,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":3664},"payload":{}}
+{"timestamp_ms":102641.33248300641,"type":"tool_call","turn":8,"tool_name":"send_confirmation","tool_call_id":"7fa266d0-4059-4a96-9c96-61670b14361f","arguments":{"confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":102641.6878910095,"type":"tool_response","turn":8,"tool_name":"send_confirmation","tool_call_id":"7fa266d0-4059-4a96-9c96-61670b14361f","response":{"sent":true},"payload":{}}
+{"timestamp_ms":102642.03480799915,"type":"output_transcription","turn":8,"finished":true,"payload":{}}
+{"timestamp_ms":102642.43814600923,"type":"usage_metadata","turn":8,"usage":{"prompt_token_count":2062,"response_token_count":10,"total_token_count":2072,"prompt_tokens_details":[{"modality":"AUDIO","token_count":1344},{"modality":"TEXT","token_count":718}],"response_tokens_details":[{"modality":"TEXT","token_count":10}]},"payload":{}}
+{"timestamp_ms":102652.15357200941,"type":"session_resumption","turn":9,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":4884},"payload":{}}
+{"timestamp_ms":102962.36912799941,"type":"tool_call","turn":9,"tool_name":"send_confirmation","tool_call_id":"2ca03a49-2bd4-41b9-9b05-8a40070a06aa","arguments":{"confirmation_code":"QF7HK2"},"payload":{}}
+{"timestamp_ms":102962.69953199953,"type":"tool_response","turn":9,"tool_name":"send_confirmation","tool_call_id":"2ca03a49-2bd4-41b9-9b05-8a40070a06aa","response":{"sent":true},"payload":{}}
+{"timestamp_ms":102963.01816400955,"type":"output_transcription","turn":9,"finished":true,"payload":{}}
+{"timestamp_ms":102963.42766500311,"type":"usage_metadata","turn":9,"usage":{"prompt_token_count":2168,"response_token_count":10,"total_token_count":2178,"prompt_tokens_details":[{"modality":"AUDIO","token_count":1344},{"modality":"TEXT","token_count":824}],"response_tokens_details":[{"modality":"TEXT","token_count":10}]},"payload":{}}
+{"timestamp_ms":102970.20546800923,"type":"session_resumption","turn":10,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":4900},"payload":{}}
+{"timestamp_ms":103161.56624900759,"type":"input_transcription","turn":10,"text":"Yes, I would like to move my booking to the 1540 flight which is FL200 and I'd also like to get an email confirmation once it's done.","finished":true,"payload":{}}
+{"timestamp_ms":103498.30017400382,"type":"output_transcription","turn":10,"text":"You're all","payload":{}}
+{"timestamp_ms":103660.69623999647,"type":"output_transcription","turn":10,"text":" set!","payload":{}}
+{"timestamp_ms":103820.38469299732,"type":"output_transcription","turn":10,"text":" You've been","payload":{}}
+{"timestamp_ms":103878.35617699602,"type":"output_transcription","turn":10,"text":" rebooked","payload":{}}
+{"timestamp_ms":104038.56253399863,"type":"output_transcription","turn":10,"text":" on flight","payload":{}}
+{"timestamp_ms":104123.20208500023,"type":"output_transcription","turn":10,"text":" FL200,","payload":{}}
+{"timestamp_ms":104368.5292230075,"type":"output_transcription","turn":10,"text":" and I've","payload":{}}
+{"timestamp_ms":104482.75647200353,"type":"output_transcription","turn":10,"text":" sent","payload":{}}
+{"timestamp_ms":104553.03466500482,"type":"output_transcription","turn":10,"text":" a confirmation","payload":{}}
+{"timestamp_ms":104676.7165689962,"type":"output_transcription","turn":10,"text":" email.","payload":{}}
+{"timestamp_ms":104780.75672000705,"type":"output_transcription","turn":10,"text":" Your","payload":{}}
+{"timestamp_ms":104932.55614199734,"type":"output_transcription","turn":10,"text":" confirmation","payload":{}}
+{"timestamp_ms":105088.75171000545,"type":"output_transcription","turn":10,"text":" code","payload":{}}
+{"timestamp_ms":105146.01707999827,"type":"output_transcription","turn":10,"text":" is","payload":{}}
+{"timestamp_ms":105222.96822200587,"type":"output_transcription","turn":10,"text":" Q","payload":{}}
+{"timestamp_ms":105347.31336400728,"type":"output_transcription","turn":10,"text":" F","payload":{}}
+{"timestamp_ms":105482.47226901003,"type":"output_transcription","turn":10,"text":" 7","payload":{}}
+{"timestamp_ms":105642.42401100637,"type":"output_transcription","turn":10,"text":" H","payload":{}}
+{"timestamp_ms":105758.12843900349,"type":"output_transcription","turn":10,"text":" K","payload":{}}
+{"timestamp_ms":105797.14528699697,"type":"output_transcription","turn":10,"text":" 2.","payload":{}}
+{"timestamp_ms":105962.94891700381,"type":"output_transcription","turn":10,"finished":true,"payload":{}}
+{"timestamp_ms":105970.25931900134,"type":"usage_metadata","turn":10,"usage":{"prompt_token_count":2222,"response_token_count":312,"total_token_count":2534,"prompt_tokens_details":[{"modality":"TEXT","token_count":878},{"modality":"AUDIO","token_count":1344}],"response_tokens_details":[{"modality":"AUDIO","token_count":231},{"modality":"TEXT","token_count":81}]},"payload":{}}
+{"timestamp_ms":123619.35713300772,"type":"session_resumption","turn":11,"session":{"resumable":true,"has_handle":true,"last_consumed_client_message_index":4914},"payload":{}}
+{"timestamp_ms":123619.47284599592,"type":"output_transcription","turn":11,"text":"You are","payload":{}}
+{"timestamp_ms":123619.94294900796,"type":"output_transcription","turn":11,"text":" now","payload":{}}
+{"timestamp_ms":123620.25572700077,"type":"output_transcription","turn":11,"text":" confirmed","payload":{}}
+{"timestamp_ms":123620.67925200972,"type":"output_transcription","turn":11,"text":" on flight","payload":{}}
+{"timestamp_ms":123621.11045200436,"type":"output_transcription","turn":11,"text":" FL200,","payload":{}}
+{"timestamp_ms":123623.2769729977,"type":"output_transcription","turn":11,"text":" and","payload":{}}
+{"timestamp_ms":123623.7661740015,"type":"output_transcription","turn":11,"text":" I've sent","payload":{}}
+{"timestamp_ms":123624.22232000972,"type":"output_transcription","turn":11,"text":" an email","payload":{}}
+{"timestamp_ms":123624.62311300624,"type":"output_transcription","turn":11,"text":" confirmation","payload":{}}
+{"timestamp_ms":123625.03038599971,"type":"output_transcription","turn":11,"text":" to your","payload":{}}
+{"timestamp_ms":123625.25761900179,"type":"output_transcription","turn":11,"text":" address","payload":{}}
+{"timestamp_ms":123625.4864980001,"type":"output_transcription","turn":11,"text":" on file.","payload":{}}
+{"timestamp_ms":123625.89447000937,"type":"output_transcription","turn":11,"text":" Your new","payload":{}}
+{"timestamp_ms":123626.41183999949,"type":"output_transcription","turn":11,"text":" confirmation","payload":{}}
+{"timestamp_ms":123626.77081300353,"type":"output_transcription","turn":11,"text":" code","payload":{}}
+{"timestamp_ms":123627.98227800522,"type":"output_transcription","turn":11,"text":" is","payload":{}}
+{"timestamp_ms":123628.23894900794,"type":"output_transcription","turn":11,"text":" Q","payload":{}}
+{"timestamp_ms":123628.61325600534,"type":"output_transcription","turn":11,"text":" F","payload":{}}
+{"timestamp_ms":123629.00573099614,"type":"output_transcription","turn":11,"text":" 7","payload":{}}
+{"timestamp_ms":123629.49314899743,"type":"output_transcription","turn":11,"text":" H","payload":{}}
+{"timestamp_ms":123629.86539700069,"type":"output_transcription","turn":11,"text":" K","payload":{}}
+{"timestamp_ms":123630.11137899593,"type":"output_transcription","turn":11,"text":" 2.","payload":{}}
+{"timestamp_ms":123630.67334399966,"type":"output_transcription","turn":11,"finished":true,"payload":{}}
+{"timestamp_ms":123631.11396299792,"type":"usage_metadata","turn":11,"usage":{"prompt_token_count":2523,"response_token_count":287,"total_token_count":2810,"prompt_tokens_details":[{"modality":"TEXT","token_count":920},{"modality":"AUDIO","token_count":1603}],"response_tokens_details":[{"modality":"AUDIO","token_count":248},{"modality":"TEXT","token_count":39}]},"payload":{}}

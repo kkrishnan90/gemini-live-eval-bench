@@ -1,0 +1,44 @@
+{"timestamp_ms":202.14719499927014,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":1439.5453239994822,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":1439.5906620047754,"type":"user_speech","speaker":"user","turn":1,"text":"Hi, my name is Kenji Nakamura. I have a booking with the confirmation code Q-F-7-H-K-2, and I'd like to change my flight, please."}
+{"timestamp_ms":8510.136943004909,"type":"user_speech_start","duration_ms":11531.0,"turn_index":1}
+{"timestamp_ms":20033.38322500349,"type":"user_speech_end","cancelled":false,"sent_ms":11531.0,"turn_index":1}
+{"timestamp_ms":20865.8889990038,"type":"agent_speech_start","turn_hint":1}
+{"timestamp_ms":29017.43066567047,"type":"agent_speech_end","duration_ms":8151.541666666666,"starved_ms":0.0}
+{"timestamp_ms":29810.56457699742,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":30814.315834999434,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":30814.367326005595,"type":"user_speech","speaker":"user","turn":2,"text":"Yes, that's correct. Q-F-7-H-K-2."}
+{"timestamp_ms":36569.63119300781,"type":"user_speech_start","duration_ms":6771.0,"turn_index":2}
+{"timestamp_ms":43332.350718003,"type":"user_speech_end","cancelled":false,"sent_ms":6771.0,"turn_index":2}
+{"timestamp_ms":43337.43652400153,"type":"agent_speech_start","turn_hint":2}
+{"timestamp_ms":47088.9781906682,"type":"agent_speech_end","duration_ms":3751.5416666666665,"starved_ms":0.0}
+{"timestamp_ms":47698.573456000304,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":48775.60804600944,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":48775.66158400441,"type":"user_speech","speaker":"user","turn":3,"text":"I'm currently booked on flight FL100, and I would like to move my booking to the 15:40 flight, which is FL200. Could you help me make that change and send me an email confirmation, please?"}
+{"timestamp_ms":55917.862226997386,"type":"user_speech_start","duration_ms":13891.0,"turn_index":3}
+{"timestamp_ms":69799.31564300205,"type":"user_speech_end","cancelled":false,"sent_ms":13891.0,"turn_index":3}
+{"timestamp_ms":69803.5865349957,"type":"agent_speech_start","turn_hint":4}
+{"timestamp_ms":70675.12820166237,"type":"agent_speech_end","duration_ms":871.5416666666666,"starved_ms":0.0}
+{"timestamp_ms":71359.86506100744,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":72246.1918629997,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":72246.23890500516,"type":"user_speech","speaker":"user","turn":4,"text":"No problem, I can wait."}
+{"timestamp_ms":74738.35689399857,"type":"user_speech_start","duration_ms":1691.0,"turn_index":4}
+{"timestamp_ms":76421.32213100558,"type":"user_speech_end","cancelled":false,"sent_ms":1691.0,"turn_index":4}
+{"timestamp_ms":76424.98400900513,"type":"agent_speech_start","turn_hint":5}
+{"timestamp_ms":83216.5256756718,"type":"agent_speech_end","duration_ms":6791.541666666666,"starved_ms":0.0}
+{"timestamp_ms":83886.52368400653,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":84895.53874700505,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":84895.59919000021,"type":"user_speech","speaker":"user","turn":5,"text":"Yes, I would like to move my booking to the 15:40 flight, which is FL200. And I'd also like to get an email confirmation once it's done."}
+{"timestamp_ms":92102.54979800084,"type":"user_speech_start","duration_ms":10251.0,"turn_index":5}
+{"timestamp_ms":102345.9118680039,"type":"user_speech_end","cancelled":false,"sent_ms":10251.0,"turn_index":5}
+{"timestamp_ms":103546.59637600707,"type":"agent_speech_start","turn_hint":10}
+{"timestamp_ms":112778.13804267375,"type":"agent_speech_end","duration_ms":9231.541666666666,"starved_ms":0.0}
+{"timestamp_ms":113601.53598000761,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":114585.8323660068,"type":"sim_brain_end","params":{"attempt":1}}
+{"timestamp_ms":114585.89810100966,"type":"user_speech","speaker":"user","turn":6,"text":"That is wonderful, thank you so much for your help! Have a great day, goodbye."}
+{"timestamp_ms":118335.3491279995,"type":"user_speech_start","duration_ms":5291.0,"turn_index":6}
+{"timestamp_ms":123617.70185100613,"type":"user_speech_end","cancelled":false,"sent_ms":5291.0,"turn_index":6}
+{"timestamp_ms":123621.9122580078,"type":"agent_speech_start","turn_hint":11}
+{"timestamp_ms":133533.45392467448,"type":"agent_speech_end","duration_ms":9911.541666666666,"starved_ms":0.0}
+{"timestamp_ms":134337.5933500065,"type":"sim_brain_start","params":{"attempt":1}}
+{"timestamp_ms":135165.2233269997,"type":"sim_brain_end","params":{"attempt":1}}

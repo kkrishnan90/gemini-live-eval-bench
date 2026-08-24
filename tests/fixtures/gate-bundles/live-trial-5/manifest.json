@@ -1,0 +1,21 @@
+{
+  "channels": {
+    "user": {
+      "filename": "user.wav",
+      "sample_rate": 16000,
+      "duration_ms": 103193.0,
+      "markers": []
+    },
+    "agent": {
+      "filename": "agent.wav",
+      "sample_rate": 24000,
+      "duration_ms": 20574.625,
+      "markers": []
+    }
+  },
+  "events": {
+    "filename": "bus_events.jsonl",
+    "count": 23
+  },
+  "bus_time_ms_at_close": 105540.48702199361
+}

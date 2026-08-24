@@ -28,5 +28,10 @@ fmt: ## Ruff format
 verify-release-ready: ## Verify immutable source identity and all release quality gates
 	uv run python scripts/verify_release_ready.py
 
-realism-gate: ## Run realism KPI gate over fixture bundles (exits 1 on real failures)
-	uv run python scripts/realism_kpis.py artifacts/live-trial-1 artifacts/live-trial-2 artifacts/live-trial-5 artifacts/live-pert-combined --gate scored --baseline-allow legacy --json > /tmp/kpis.json
+realism-gate: ## Run realism KPI gate over tracked fixture bundles (exits 1 on real failures)
+	uv run python scripts/realism_kpis.py \
+	  tests/fixtures/gate-bundles/live-trial-1 \
+	  tests/fixtures/gate-bundles/live-trial-2 \
+	  tests/fixtures/gate-bundles/live-trial-5 \
+	  tests/fixtures/gate-bundles/live-pert-combined \
+	  --gate scored --baseline-allow legacy --json > /tmp/kpis.json
