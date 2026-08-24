@@ -351,6 +351,15 @@ function attachInterruptions(
   audit: BusEvent[],
 ): Interruption[] {
   const out: Interruption[] = []
+  // Track bus timestamps of server_yield-derived markers (cause-provenance).
+  // session.py emits both a bus `interrupted` and an audit `interrupted` notice
+  // on the SAME flush for server_yield events, so the audit notice is NOT an
+  // independent fact — it is the same physical event seen from the server side.
+  // We dedupe audit notices near these markers exactly as we do for heuristic
+  // barge-ins.  bench_cut and other cause-provenance markers DO emit genuinely
+  // independent audit notices, so those are NOT deduped here.
+  const serverYieldBusMs = new Set<number>()
+
   // (a) bus `interrupted` = playout cuts. Classification depends on the
   //     Task-1 `cause` field when present (provenance:'cause'); legacy bundles
   //     with no `cause` fall through to the old heuristic (provenance:'heuristic').
@@ -397,6 +406,8 @@ function attachInterruptions(
             busMs - a.timestamp_ms <= BARGE_IN_TRIGGER_LOOKBACK_MS,
         )
         kind = hasCommittedBargeIn ? 'caller_bargein' : 'model_yield'
+        // Record this timestamp so the audit pass can skip the co-emitted notice.
+        serverYieldBusMs.add(busMs)
       } else {
         // Unknown future cause: keep existing heuristic default.
         kind = 'caller_bargein'
@@ -427,20 +438,32 @@ function attachInterruptions(
   // the caller and its in-flight answer was cancelled — nothing was cut from
   // the played audio, so these never attach to a segment (no hatching).
   //
-  // Dedupe: an audit notice within INTERRUPT_DEDUPE_WINDOW_MS of a bus cut
-  // that has provenance:'heuristic' IS that barge-in seen from the server's
-  // side — skip it to avoid a second marker. When the bus marker is
-  // provenance:'cause', the two events are independent facts and BOTH are
-  // emitted (e.g. a bench_cut fires but the server also sent a notice).
+  // Dedupe rules (skip the audit notice when it is NOT an independent fact):
+  //  1. Heuristic barge-ins: an audit notice within INTERRUPT_DEDUPE_WINDOW_MS
+  //     of a heuristic caller_bargein IS that barge-in seen from the server's
+  //     side — they are the same physical event (legacy bundles only).
+  //  2. server_yield-derived markers: session.py co-emits both a bus interrupted
+  //     event (cause='server_yield') and an audit interrupted notice on the same
+  //     flush — they are the same physical event, so the audit notice is a
+  //     duplicate.  Dedupe applies to both caller_bargein and model_yield markers
+  //     whose cause was server_yield.
+  //  bench_cut and other cause-provenance markers are genuinely independent
+  //  from any audit notice — both are kept.
   for (const e of audit) {
     if (e.type !== 'interrupted') continue
     const busMs = e.timestamp_ms
-    const isSameCut = out.some(
-      (m) =>
-        m.provenance === 'heuristic' &&
-        m.kind === 'caller_bargein' &&
-        Math.abs(m.busMs - busMs) <= INTERRUPT_DEDUPE_WINDOW_MS,
-    )
+    const isSameCut =
+      // Rule 1: heuristic barge-in
+      out.some(
+        (m) =>
+          m.provenance === 'heuristic' &&
+          m.kind === 'caller_bargein' &&
+          Math.abs(m.busMs - busMs) <= INTERRUPT_DEDUPE_WINDOW_MS,
+      ) ||
+      // Rule 2: server_yield-derived marker (cause-provenance)
+      [...serverYieldBusMs].some(
+        (serverMs) => Math.abs(serverMs - busMs) <= INTERRUPT_DEDUPE_WINDOW_MS,
+      )
     if (isSameCut) continue
     out.push({
       busMs,

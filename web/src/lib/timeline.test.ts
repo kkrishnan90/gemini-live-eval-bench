@@ -676,6 +676,52 @@ describe('interruption classification from cause field', () => {
     // bench_cut from the bus event, model_yield from the audit notice — both kept
     expect(t.interruptions.map((i) => i.kind).sort()).toEqual(['bench_cut', 'model_yield'])
   })
+
+  // I3: server_yield co-emits both a bus interrupted and an audit interrupted
+  // on the same flush — the audit notice must be deduped to ONE marker total.
+  it('dedupes audit notice near server_yield-derived caller_bargein → ONE marker', () => {
+    // server_yield + committed barge-in trigger → caller_bargein (cause-provenance)
+    // session.py also emits an audit interrupted notice on the same flush.
+    const t = buildTimeline(
+      ...mkEvents([
+        auditEvent({ type: 'simulator_barge_in_trigger', busMs: 4500 }),
+        busInterrupted({ busMs: 5000, cause: 'server_yield', played_ms: 800, unplayed_ms: 400 }),
+        auditInterrupted({ busMs: 5050 }), // co-emitted audit notice within dedupe window
+      ]),
+    )
+    // Only ONE marker: the caller_bargein from the bus event.
+    expect(t.interruptions).toHaveLength(1)
+    expect(t.interruptions[0]?.kind).toBe('caller_bargein')
+    expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('dedupes audit notice near server_yield-derived model_yield → ONE marker', () => {
+    // server_yield with no committed barge-in trigger → model_yield (cause-provenance)
+    // session.py also emits an audit interrupted notice on the same flush.
+    const t = buildTimeline(
+      ...mkEvents([
+        busInterrupted({ busMs: 5000, cause: 'server_yield', played_ms: 800, unplayed_ms: 400 }),
+        auditInterrupted({ busMs: 5050 }), // co-emitted audit notice within dedupe window
+      ]),
+    )
+    // Only ONE marker: the model_yield from the bus event.
+    expect(t.interruptions).toHaveLength(1)
+    expect(t.interruptions[0]?.kind).toBe('model_yield')
+    expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('keeps an audit notice that is OUTSIDE the dedupe window of a server_yield marker', () => {
+    // An audit notice more than INTERRUPT_DEDUPE_WINDOW_MS (1000 ms) away is a
+    // genuinely independent server observation and must NOT be deduped.
+    const t = buildTimeline(
+      ...mkEvents([
+        busInterrupted({ busMs: 5000, cause: 'server_yield', played_ms: 800, unplayed_ms: 400 }),
+        auditInterrupted({ busMs: 7000 }), // 2000 ms away — independent notice
+      ]),
+    )
+    expect(t.interruptions).toHaveLength(2)
+    expect(t.interruptions.map((i) => i.kind).sort()).toEqual(['model_yield', 'model_yield'])
+  })
 })
 
 // ---------------------------------------------------------------------------
