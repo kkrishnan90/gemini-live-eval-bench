@@ -218,14 +218,16 @@ gcloud run services describe gemini-live-eval-api --region us-central1 \
 **Target date:** TBD  
 **Prerequisite:** Infrastructure stable (Vertex gemini-live-2.5-flash-native-audio, v0.8.5+ recorder v3).
 
-**Goal:** Replace legacy artifact bundles with fresh v3 recordings that represent the current recorder format and reflect realistic scenario diversity.
+**Goal:** Capture ≥5 fresh v3 recordings of realistic scenarios and integrate them into the artifact fixtures, preserving existing legacy verification bundles.
 
-**Context:** All committed artifact bundles (live-trial-1..5, live-pert-combined) predate the v0.8 recorder; every replay is a heuristic reconstruction with alignment drift up to 17 seconds (finding §2.3). Fresh bundles are needed so that:
-- The trial drill-down demo in the web UI plays a real v3 recording, not a reconstruction.
-- The `clockTrueReplay.verify.test.ts` fixtures represent the current format.
-- Developers can verify the full record/playback pipeline without re-running live trials.
+**Context:** Current fixture baseline (web/src/lib/clockTrueReplay.verify.test.ts:41) anchors on three legacy bundles that predate v0.8 recorder and have documented alignment drift:
+- `probe-trial` — pure-concat vintage (used to verify WAV concat alignment)
+- `live-trial-5` — anchored vintage (~2.3 s drift over 105 s)
+- `live-pert-combined` — heaviest noise bed (~17.1 s drift over 145 s)
 
-**Scenario requirements:** Capture ≥5 bundles covering:
+These bundles remain in LEGACY_BUNDLES and are kept for regression testing (they anchor the legacy-alignment test cases). Fresh v3 bundles will be captured and added separately to artifacts/ for web demo playback; they do NOT replace the legacy verification fixtures.
+
+**Scenario requirements:** Capture ≥5 fresh v3 bundles covering:
 1. **clean** — no noise, no barge-in, nominal channel conditions.
 2. **cafe-6** — background babble/noise SNR ~6 dB (moderate degradation).
 3. **bargein-natural-p20** — caller barge-in (natural interrupt) ~20% confidence/intent.
@@ -233,26 +235,31 @@ gcloud run services describe gemini-live-eval-api --region us-central1 \
 5. **adversarial** — one of: heavy noise, rapid barge-ins, reconnect episode, server VAD yield, or goal-change mid-call.
 
 **Deliverable:**
-- ≥5 trial bundles in `artifacts/` (replacing live-trial-1..4; renaming live-trial-5 → legacy-reconstruction-demo with a README marker).
-- Each bundle contains: `manifest.json` (with `format_version` and `timeline_origin_ms`), `user.wav`, `agent.wav`, `bus_events.jsonl`, and other v3 recorder artifacts.
-- Updated `web/vite.config.ts` fixture list (comment noting the bundle names and scenario types).
-- Updated `web/src/lib/clockTrueReplay.verify.test.ts` to reference the new fixtures and pass all alignment tests.
+- ≥5 fresh v3 trial bundles, each with `manifest.json` (with `format_version` and `timeline_origin_ms`), `user.wav`, `agent.wav`, `bus_events.jsonl`, and other v3 recorder artifacts.
+- Web demo playback references these bundles via the fixture server (web/vite.config.ts, lines 19–38).
+- Legacy verification bundles (probe-trial, live-trial-5, live-pert-combined) remain in artifacts/ and in LEGACY_BUNDLES test array; no changes to clockTrueReplay.verify.test.ts.
 - Passing web test suite: `npm test --prefix web` ✓.
 
 **Runbook:**
 
-1. **Plan and schedule a live-trial run** with the five scenarios (or run scenarios in batch):
-   ```bash
-   # Example: run a small trial to generate a bundle in artifacts/live-trial-6/
-   python scripts/run_live_trial.py \
-       --scenario order-tracking \
-       --seed 42 \
-       --scene clean \
-       --out artifacts/demo-clean/
-   ```
-   Repeat for cafe-6, bargein-natural-p20, forced-underrun, and adversarial scenarios. (Real scenarios and flags depend on current scripts/run_live_trial.py — verify exact flags with `python scripts/run_live_trial.py --help`.)
+1. **Kickoff a small run through the API** to generate the five scenario bundles:
+   - Use the deployed stack: POST `/runs` with `launch=true` (see services/api/src/api/routers/runs.py).
+   - Or use the web Run Designer.
+   - Configure each run for one scenario type (clean, cafe-6, bargein-natural-p20, forced-underrun, adversarial).
 
-2. **Verify each bundle has v3 format:**
+2. **Wait for trials to reach SCORED state**, then copy bundles from GCS:
+   - Upload prefix is `trials/<run_id>/<trial_id>/` (services/orchestrator/src/orchestrator/scoring.py:235).
+   - Copy each bundle to local artifacts/:
+     ```bash
+     ARTIFACTS_BUCKET="gs://<project>-eval-assets"
+     
+     # Example: copy the clean scenario bundle
+     gcloud storage cp -r "${ARTIFACTS_BUCKET}/trials/<run_id>/<trial_id>/" artifacts/demo-clean/
+     
+     # Repeat for cafe-6, bargein-natural-p20, forced-underrun, adversarial
+     ```
+
+3. **Verify each bundle has v3 format:**
    ```bash
    for bundle in artifacts/demo-*/; do
      echo "Checking $bundle:"
@@ -263,80 +270,45 @@ gcloud run services describe gemini-live-eval-api --region us-central1 \
    ```
    All bundles should have `format_version` and `timeline_origin_ms` present.
 
-3. **Backup and rename legacy bundles:**
-   ```bash
-   # Rename live-trial-1..4 to legacy or delete them:
-   mv artifacts/live-trial-1 artifacts/legacy-live-trial-1
-   mv artifacts/live-trial-2 artifacts/legacy-live-trial-2
-   mv artifacts/live-trial-3 artifacts/legacy-live-trial-3
-   mv artifacts/live-trial-4 artifacts/legacy-live-trial-4
-   
-   # Rename live-trial-5:
-   mv artifacts/live-trial-5 artifacts/legacy-reconstruction-demo
-   
-   # Rename fresh bundles to live-trial-1..5:
-   mv artifacts/demo-clean artifacts/live-trial-1
-   mv artifacts/demo-cafe-6 artifacts/live-trial-2
-   mv artifacts/demo-bargein-natural-p20 artifacts/live-trial-3
-   mv artifacts/demo-forced-underrun artifacts/live-trial-4
-   mv artifacts/demo-adversarial artifacts/live-trial-5
-   ```
-
-4. **Document legacy bundle in README:**
-   ```bash
-   cat >> artifacts/legacy-reconstruction-demo/README.md << 'EOF'
-   # Legacy Reconstruction Demo
-   
-   This bundle (formerly live-trial-5) is a heuristic reconstruction from pre-v0.8 
-   recorder artifacts. Alignment drift: ~2.3 s over 105 s trial.
-   
-   Replaced by fresh v3 bundles (live-trial-1..5) in phase0 remediation (2026-08-24).
-   
-   Kept for historical reference only; do not use for evaluation.
-   EOF
-   ```
-
-5. **Update web fixtures in `web/vite.config.ts`:**
-   - The fixture server (lines 19–38) already serves `/artifacts/*`; no code change needed.
-   - Verify the bundle names in comments match the new live-trial-1..5 names.
-
-6. **Update test fixtures in `web/src/lib/clockTrueReplay.verify.test.ts`:**
-   - Line 41: Update `LEGACY_BUNDLES` tuple to include the new bundle names:
+4. **Document fixture baseline and disposition:**
+   - The existing test file (web/src/lib/clockTrueReplay.verify.test.ts:41) reads:
      ```typescript
-     const LEGACY_BUNDLES = ['live-trial-1', 'live-trial-2', 'live-trial-3', 'live-trial-4', 'live-trial-5'] as const
+     const LEGACY_BUNDLES = ['probe-trial', 'live-trial-5', 'live-pert-combined'] as const
      ```
-   - Add test cases for each bundle (examples at lines 218–268).
-   - Verify all have `manifest.json`, `bus_events.jsonl`, and `user.wav`.
+   - These three bundles are legacy verification fixtures; they remain in artifacts/ and in LEGACY_BUNDLES.
+   - Fresh v3 demo bundles (demo-clean, demo-cafe-6, etc.) are added to artifacts/ for web demo playback only; they are NOT added to LEGACY_BUNDLES because the legacy tests specifically verify heuristic reconstruction behavior on the v0.8-era bundles.
+   - The fixture server (web/vite.config.ts, lines 19–38) automatically serves all bundles in artifacts/ at `/artifacts/*` for web demo drill-down; no code changes needed.
 
-7. **Run web tests:**
+5. **Run web tests to confirm no regression:**
    ```bash
    npm test --prefix web
    ```
-   All alignment tests should pass without heuristic drift warnings.
-
-8. **Verify bundles are in git:**
-   ```bash
-   git status artifacts/
-   ```
-   (Note: `artifacts/` is not gitignored, so bundles are tracked. Confirm they will fit within GitHub's repo size limits; consider LFS if needed.)
+   The LEGACY_BUNDLES tests should continue to pass (they verify alignment on probe-trial, live-trial-5, live-pert-combined). Fresh v3 bundles are available for manual web demo inspection via the Run Designer.
 
 **Verification:**
 ```bash
-# Confirm new bundles exist and have v3 format:
-for i in 1 2 3 4 5; do
-  test -f artifacts/live-trial-$i/manifest.json && \
-  test -f artifacts/live-trial-$i/user.wav && \
-  test -f artifacts/live-trial-$i/bus_events.jsonl && \
-  echo "✓ live-trial-$i is v3 format" || echo "✗ live-trial-$i is missing files"
+# Confirm new v3 bundles exist and have correct format:
+for bundle in artifacts/demo-*/; do
+  basename "$bundle"
+  test -f "$bundle/manifest.json" && \
+  test -f "$bundle/user.wav" && \
+  test -f "$bundle/bus_events.jsonl" && \
+  echo "  ✓ v3 format" || echo "  ✗ missing files"
 done
 
-# Confirm legacy bundle is renamed and documented:
-test -d artifacts/legacy-reconstruction-demo && \
-test -f artifacts/legacy-reconstruction-demo/README.md && \
-echo "✓ legacy-reconstruction-demo documented"
+# Confirm legacy bundles are still present (regression check):
+for legacy in probe-trial live-trial-5 live-pert-combined; do
+  test -d "artifacts/$legacy" && \
+  echo "✓ $legacy preserved" || echo "✗ $legacy missing"
+done
 
-# Run web test suite and confirm alignment tests pass:
-npm test --prefix web 2>&1 | grep -E "PASS|FAIL"
+# Confirm LEGACY_BUNDLES test array is unchanged:
+grep "const LEGACY_BUNDLES" web/src/lib/clockTrueReplay.verify.test.ts | \
+  grep -q "probe-trial.*live-trial-5.*live-pert-combined" && \
+  echo "✓ LEGACY_BUNDLES baseline preserved"
+
+# Run web test suite and confirm legacy alignment tests pass:
+npm test --prefix web 2>&1 | grep -E "clock-true-replay|PASS|FAIL"
 ```
 
 ---
