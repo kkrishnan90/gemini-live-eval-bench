@@ -288,6 +288,7 @@ describe('silenceRegions + speechTimeMs', () => {
         wavStartMs: 0,
         durationMs: 4_000,
         starvedMs: 0,
+        starvedSpans: [],
         interruption: null,
       },
     ],

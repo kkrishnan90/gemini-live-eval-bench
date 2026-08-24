@@ -14,7 +14,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { hatchExtent, WaveformTimeline } from './WaveformTimeline'
+import { hatchExtent, starvedExtents, WaveformTimeline } from './WaveformTimeline'
 import type { AgentSegment, Interruption, TimelineModel } from '../lib/timeline'
 
 /** Build a minimal interrupted AgentSegment for test use. */
@@ -32,6 +32,7 @@ function interruptedSeg(
     wavStartMs: 0,
     durationMs: playedMs,
     starvedMs: 0,
+    starvedSpans: [],
     interruption: {
       busMs: busStartMs + playedMs,
       kind: 'caller_bargein',
@@ -53,6 +54,27 @@ function cleanSeg(busStartMs: number, durationMs: number): AgentSegment {
     wavStartMs: 0,
     durationMs,
     starvedMs: 0,
+    starvedSpans: [],
+    interruption: null,
+  }
+}
+
+/** Build a segment with starvation spans. */
+function starvedSeg(
+  busStartMs: number,
+  durationMs: number,
+  starvedSpans: Array<{ startMs: number; durMs: number }>,
+): AgentSegment {
+  const starvedMs = starvedSpans.reduce((s, sp) => s + sp.durMs, 0)
+  return {
+    index: 0,
+    turnHint: null,
+    busStartMs,
+    busEndMs: busStartMs + durationMs + starvedMs,
+    wavStartMs: 0,
+    durationMs,
+    starvedMs,
+    starvedSpans,
     interruption: null,
   }
 }
@@ -175,5 +197,60 @@ describe('WaveformTimeline — interruption marker buttons per kind', () => {
     const btn = screen.getByRole('button', { name: /caller barge-in/i })
     expect(btn).toBeInTheDocument()
     expect(btn.getAttribute('title')).toMatch(/reconstructed/i)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Task 4: starvation span geometry (starvedExtents pure helper)
+// ---------------------------------------------------------------------------
+
+describe('starvedExtents — starvation span geometry', () => {
+  it('returns an endMs for each starved span (startMs + durMs)', () => {
+    const seg = starvedSeg(1000, 1400, [{ startMs: 1400, durMs: 300 }])
+    expect(starvedExtents(seg)).toEqual([{ startMs: 1400, endMs: 1700 }])
+  })
+
+  it('handles multiple starvation spans', () => {
+    const seg = starvedSeg(0, 2700, [
+      { startMs: 500, durMs: 100 },
+      { startMs: 1200, durMs: 200 },
+    ])
+    expect(starvedExtents(seg)).toEqual([
+      { startMs: 500, endMs: 600 },
+      { startMs: 1200, endMs: 1400 },
+    ])
+  })
+
+  it('returns empty array when there are no starved spans', () => {
+    const seg = cleanSeg(0, 5000)
+    expect(starvedExtents(seg)).toEqual([])
+  })
+
+  it('renders starvation marker buttons with the correct tooltip text', () => {
+    const model: TimelineModel = {
+      durationMs: 10_000,
+      userSegments: [],
+      agentSegments: [starvedSeg(1000, 1400, [{ startMs: 1400, durMs: 300 }])],
+      interruptions: [],
+      toolMarkers: [],
+      simBrain: [],
+      transcript: [],
+      formatVersion: null,
+      timelineOriginMs: null,
+    }
+    const defaultProps = {
+      userBuffer: null,
+      agentBuffer: null,
+      userSlices: [] as never[],
+      playheadMs: 0,
+      onSeek: () => {},
+      dark: false,
+    }
+    render(<WaveformTimeline model={model} {...defaultProps} />)
+    const btn = screen.getByRole('button', { name: /playout starvation/i })
+    expect(btn).toBeInTheDocument()
+    expect(btn.getAttribute('title')).toMatch(/playout starved 300 ms/)
+    expect(btn.getAttribute('title')).toMatch(/network\/generation stall/)
+    expect(btn.getAttribute('title')).toMatch(/silence was audible/)
   })
 })

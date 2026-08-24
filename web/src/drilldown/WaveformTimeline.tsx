@@ -24,6 +24,20 @@ export function hatchExtent(
   return { startMs, endMs }
 }
 
+/**
+ * Compute the starvation sub-regions for an agent segment.
+ * Each span's startMs is the absolute bus time of the underrun event;
+ * endMs = startMs + durMs.  Returns an empty array when the segment has
+ * no starvation (the common case).
+ *
+ * Exported so unit tests can exercise the geometry without touching the canvas.
+ */
+export function starvedExtents(
+  seg: AgentSegment,
+): Array<{ startMs: number; endMs: number }> {
+  return seg.starvedSpans.map((sp) => ({ startMs: sp.startMs, endMs: sp.startMs + sp.durMs }))
+}
+
 const LANE_H = 96
 const RULER_H = 26
 const TOTAL_H = LANE_H * 2 + RULER_H
@@ -150,6 +164,9 @@ export function WaveformTimeline({
       grid: dark ? '#2c2c2a' : '#e1e0d9',
       ink: dark ? '#c3c2b7' : '#52514e',
       unplayed: dark ? 'rgba(230,103,103,0.4)' : 'rgba(208,59,59,0.3)',
+      /** Playout starvation — audible silence gap (network/generation stall).
+       *  Distinct amber tint from the red unplayed-tail shading. */
+      starved: dark ? 'rgba(230,165,50,0.45)' : 'rgba(200,130,20,0.35)',
       simBrain: dark ? 'rgba(144,133,233,0.5)' : 'rgba(74,58,167,0.35)',
       playhead: dark ? '#ffffff' : '#0b0b0b',
       surface: dark ? '#1a1a19' : '#fcfcfb',
@@ -256,6 +273,28 @@ export function WaveformTimeline({
         // cut point is still visible (the red triangle marker is separate).
         g.fillStyle = colors.unplayed
         g.fillRect(cutX, LANE_H + RULER_H, 2, LANE_H)
+      }
+    }
+
+    // Playout starvation spans: audible silence gaps (network/generation stall)
+    // painted in amber with a diagonal hatch distinct from the red unplayed-tail.
+    // The v2+ recorder gap-fills these with zeros so the silence IS in agent.wav.
+    for (const seg of model.agentSegments) {
+      for (const extent of starvedExtents(seg)) {
+        const x0 = xOf(extent.startMs)
+        const x1 = xOf(extent.endMs)
+        const w = Math.max(2, x1 - x0)
+        g.fillStyle = colors.starved
+        g.fillRect(x0, LANE_H + RULER_H, w, LANE_H)
+        // Diagonal hatching at the opposite angle to the unplayed hatch
+        g.strokeStyle = colors.starved
+        g.lineWidth = 1
+        for (let x = x0; x < x0 + w; x += 6) {
+          g.beginPath()
+          g.moveTo(x, LANE_H + RULER_H)
+          g.lineTo(Math.min(x0 + w, x + 6), LANE_H + RULER_H + LANE_H)
+          g.stroke()
+        }
       }
     }
 
@@ -439,6 +478,44 @@ export function WaveformTimeline({
             />
           )
         })}
+      </div>
+      {/* Starvation span overlay: tooltip buttons positioned over the agent lane */}
+      <div
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: LANE_H + RULER_H,
+          height: LANE_H,
+          pointerEvents: 'none',
+        }}
+      >
+        {model.agentSegments.flatMap((seg) =>
+          starvedExtents(seg).map((extent, i) => {
+            const totalMs = seg.starvedSpans.reduce((s, sp) => s + sp.durMs, 0)
+            return (
+              <button
+                key={`starved-${seg.index}-${i}`}
+                type="button"
+                title={`playout starved ${totalMs} ms (network/generation stall) — silence was audible`}
+                aria-label={`Playout starvation at ${fmtMs(extent.startMs)}`}
+                onClick={() => onSeek(extent.startMs)}
+                style={{
+                  position: 'absolute',
+                  left: `calc(${(extent.startMs / durationSafe) * 100}%)`,
+                  width: `calc(${((extent.endMs - extent.startMs) / durationSafe) * 100}%)`,
+                  top: 0,
+                  height: LANE_H,
+                  background: 'transparent',
+                  border: 'none',
+                  cursor: 'pointer',
+                  pointerEvents: 'auto',
+                  minWidth: 4,
+                }}
+              />
+            )
+          }),
+        )}
       </div>
       <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
         <span className="lane-label" style={{ color: colors.agent }}>

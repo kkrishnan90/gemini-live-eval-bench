@@ -442,24 +442,26 @@ describe('interruption kinds — caller barge-ins vs model-yield notices', () =>
 describe('agent segments — starvation and malformed inputs', () => {
   it('subtracts starved_ms when the extent must come from the end timestamp', () => {
     // agent_speech_end timestamps ride out jitter-buffer starvation; without
-    // duration_ms the extent is timestamp - start - starved_ms.
+    // duration_ms the played extent is timestamp - start - starved_ms (=10000),
+    // and busEndMs = busStart + played(10000) + starved(2000) = 12000.
     const bus: BusEvent[] = [
       { timestamp_ms: 0, type: 'agent_speech_start' },
       { timestamp_ms: 12000, type: 'agent_speech_end', starved_ms: 2000 },
     ]
     const model = buildTimeline(null, bus, [])
-    expect(model.agentSegments[0]?.busEndMs).toBe(10000)
+    expect(model.agentSegments[0]?.busEndMs).toBe(12000) // played(10000) + starved(2000)
     expect(model.agentSegments[0]?.durationMs).toBe(10000)
     expect(model.agentSegments[0]?.starvedMs).toBe(2000)
   })
 
   it('keeps duration_ms (already starvation-free) authoritative when present', () => {
+    // busEndMs = busStart + played(10000) + starved(2000) = 12000
     const bus: BusEvent[] = [
       { timestamp_ms: 0, type: 'agent_speech_start' },
       { timestamp_ms: 12000, type: 'agent_speech_end', duration_ms: 10000, starved_ms: 2000 },
     ]
     const model = buildTimeline(null, bus, [])
-    expect(model.agentSegments[0]?.busEndMs).toBe(10000)
+    expect(model.agentSegments[0]?.busEndMs).toBe(12000)
     expect(model.agentSegments[0]?.starvedMs).toBe(2000)
   })
 
@@ -522,6 +524,65 @@ describe('parseJsonl', () => {
       '{"timestamp_ms":1,"type":"a"}\n{"timestamp_ms":2,"type":"b"}\n{"timestamp_ms":3,"ty',
     )
     expect(events.map((e) => e.type)).toEqual(['a', 'b'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Task 4: playout starvation — underruns accumulate into starvedSpans and
+// painted/played extent equals played_ms + Σstarved_ms.
+// ---------------------------------------------------------------------------
+
+describe('agent segment starvation — underruns accumulate into starvedSpans', () => {
+  // Single-underrun: 1400 ms of audio played, 300 ms starvation gap, then
+  // speech ends. Total audible span = 1700 ms.
+  const bus: BusEvent[] = [
+    { timestamp_ms: 1000, type: 'agent_speech_start', turn_hint: 1 },
+    { timestamp_ms: 1400, type: 'underrun', starved_ms: 300 },
+    { timestamp_ms: 2700, type: 'agent_speech_end', duration_ms: 1400, starved_ms: 300 },
+  ]
+  const model = buildTimeline(null, bus, [])
+
+  it('agent segment extent includes starvation and exposes starved spans', () => {
+    const seg = model.agentSegments[0]!
+    expect(seg.busEndMs - seg.busStartMs).toBe(1700) // 1400 played + 300 starved
+    expect(seg.starvedSpans).toEqual([{ startMs: 1400, durMs: 300 }])
+  })
+
+  it('advances wavCursor by played_ms + starved_ms (agent.wav gap-fills starvation silence)', () => {
+    // Second utterance's wavStartMs must equal 1400 (played) + 300 (starved) = 1700
+    const twoUtterances: BusEvent[] = [
+      { timestamp_ms: 1000, type: 'agent_speech_start', turn_hint: 1 },
+      { timestamp_ms: 1400, type: 'underrun', starved_ms: 300 },
+      { timestamp_ms: 2700, type: 'agent_speech_end', duration_ms: 1400, starved_ms: 300 },
+      { timestamp_ms: 3000, type: 'agent_speech_start', turn_hint: 2 },
+      { timestamp_ms: 5000, type: 'agent_speech_end', duration_ms: 2000, starved_ms: 0 },
+    ]
+    const m2 = buildTimeline(null, twoUtterances, [])
+    expect(m2.agentSegments[1]?.wavStartMs).toBe(1700) // 1400 played + 300 starved
+  })
+
+  it('accumulates multiple underruns into multiple starvedSpans', () => {
+    const multi: BusEvent[] = [
+      { timestamp_ms: 0, type: 'agent_speech_start' },
+      { timestamp_ms: 500, type: 'underrun', starved_ms: 100 },
+      { timestamp_ms: 1200, type: 'underrun', starved_ms: 200 },
+      { timestamp_ms: 3000, type: 'agent_speech_end', duration_ms: 2700, starved_ms: 300 },
+    ]
+    const m = buildTimeline(null, multi, [])
+    expect(m.agentSegments[0]?.starvedSpans).toEqual([
+      { startMs: 500, durMs: 100 },
+      { startMs: 1200, durMs: 200 },
+    ])
+    expect(m.agentSegments[0]?.busEndMs).toBe(3000) // 0 + 2700 + 300
+  })
+
+  it('interrupted segments get an empty starvedSpans array', () => {
+    const cutBus: BusEvent[] = [
+      { timestamp_ms: 0, type: 'agent_speech_start' },
+      { timestamp_ms: 2000, type: 'interrupted', played_ms: 2000, unplayed_ms: 500 },
+    ]
+    const m = buildTimeline(null, cutBus, [])
+    expect(m.agentSegments[0]?.starvedSpans).toEqual([])
   })
 })
 

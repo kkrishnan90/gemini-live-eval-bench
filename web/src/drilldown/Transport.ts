@@ -143,10 +143,16 @@ export class Transport {
         if (slices.length > 0) {
           // Per-slice scheduling: math places each slice so that at bus time B
           // the audible sample is exactly wav position wavStart + (B − busStart).
-          // starved_ms splitting is out of scope (all repo bundles have 0 ms
-          // starvation; if a bundle ever has non-zero starved_ms the played WAV
-          // audio will still be correct — starvation only affects the painted
-          // timeline extent, not the WAV content).
+          //
+          // Starvation note (Task 4): WavSlice.durationMs = played audio only
+          // (= AgentSegment.durationMs, excludes starved_ms).  The v2+ recorder
+          // gap-fills starvation with silence zeros in agent.wav, so the WAV
+          // contains played_ms + starved_ms of content per utterance.  The
+          // legacy per-slice path does NOT account for this: each slice is
+          // scheduled for durationMs seconds and the trailing WAV silence plays
+          // through naturally at the correct bus-clock position.  Audio is
+          // therefore correct; the visual starvation shading is handled by
+          // AgentSegment.starvedSpans in WaveformTimeline (Task 4), not here.
           //
           // No origin correction here: WavSlice.wavStartMs is built from
           // cumulative event durations (origin-free), not from raw WAV time.

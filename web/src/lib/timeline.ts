@@ -101,6 +101,12 @@ export interface AgentSegment {
   wavStartMs: number // offset into agent.wav (as-played)
   durationMs: number
   starvedMs: number
+  /** Per-underrun starvation spans within this utterance.
+   *  Each entry records when a single underrun was emitted (startMs = underrun
+   *  event timestamp_ms in absolute bus time) and its duration (durMs).
+   *  The v2+ recorder gap-fills starvation with silence in agent.wav so the
+   *  gap IS audible during replay.  Empty array when no underruns occurred. */
+  starvedSpans: Array<{ startMs: number; durMs: number }>
   interruption: Interruption | null
 }
 
@@ -231,20 +237,32 @@ function agentSegments(bus: BusEvent[], manifest: TrialManifest | null): AgentSe
   let wavCursor = 0
   const flushMarks = agentFlushMarkersMs(manifest)
   let flushesSeen = 0
+  /** Underrun spans accumulated for the currently-open utterance. */
+  let pendingStarvedSpans: Array<{ startMs: number; durMs: number }> = []
 
-  const close = (durationMs: number, starvedMs: number) => {
+  const close = (
+    durationMs: number,
+    starvedMs: number,
+    starvedSpans: Array<{ startMs: number; durMs: number }>,
+  ) => {
     if (!pending) return
     segments.push({
       index: segments.length,
       turnHint: pending.turnHint,
       busStartMs: pending.busStartMs,
-      busEndMs: pending.busStartMs + durationMs,
+      // Painted extent = played audio + starvation gaps (the v2+ recorder
+      // gap-fills starvation with silence in agent.wav, so the audible span
+      // is played_ms + Σstarved_ms — matching the WAV content exactly).
+      busEndMs: pending.busStartMs + durationMs + starvedMs,
       wavStartMs: wavCursor,
       durationMs,
       starvedMs,
+      starvedSpans,
       interruption: null,
     })
-    wavCursor += durationMs
+    // Advance by played + starved: agent.wav contains both the PCM quanta and
+    // the silence zeros gap-filled by the recorder across each underrun gap.
+    wavCursor += durationMs + starvedMs
     pending = null
   }
 
@@ -254,8 +272,16 @@ function agentSegments(bus: BusEvent[], manifest: TrialManifest | null): AgentSe
       // event was lost. Close the dangling utterance with zero as-played
       // audio: the recorder writes the WAV only at end/flush, so consuming
       // wav time here would shift every later segment's audio.
-      close(0, 0)
+      close(0, 0, [])
       pending = { busStartMs: e.timestamp_ms, turnHint: num(e.turn_hint) }
+      pendingStarvedSpans = []
+    } else if (e.type === 'underrun' && pending) {
+      // Mid-utterance jitter-buffer underrun: record the span so the painter
+      // can shade it distinctly. startMs = event timestamp (absolute bus time).
+      const starvedMs = num(e.starved_ms) ?? 0
+      if (starvedMs > 0) {
+        pendingStarvedSpans.push({ startMs: e.timestamp_ms, durMs: starvedMs })
+      }
     } else if (e.type === 'agent_speech_end' && pending) {
       const starvedMs = num(e.starved_ms) ?? 0
       // duration_ms counts played audio only; the event timestamp is
@@ -263,13 +289,15 @@ function agentSegments(bus: BusEvent[], manifest: TrialManifest | null): AgentSe
       // fallback subtracts starved_ms to stay an as-played extent.
       const durationMs =
         num(e.duration_ms) ?? Math.max(0, e.timestamp_ms - pending.busStartMs - starvedMs)
-      close(durationMs, starvedMs)
+      close(durationMs, starvedMs, pendingStarvedSpans)
+      pendingStarvedSpans = []
     } else if (e.type === 'interrupted' && pending) {
       // Barge-in: playout was cut after played_ms; there will be no
       // agent_speech_end for this utterance. Only played_ms of audio reached
-      // the caller (and the WAV).
+      // the caller (and the WAV). Interrupted segments carry no starvation.
       const playedMs = num(e.played_ms) ?? Math.max(0, e.timestamp_ms - pending.busStartMs)
-      close(playedMs, 0)
+      close(playedMs, 0, [])
+      pendingStarvedSpans = []
       // The recorder pinned the wav position at this flush — authoritative
       // over cumulative bookkeeping when present.
       const mark = flushMarks[flushesSeen++]
