@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 # ---------------------------------------------------------------------------
 # Bundle fixture helpers
 # ---------------------------------------------------------------------------
@@ -262,7 +264,7 @@ def test_exit_code_zero_with_pause_ratio_subset(bundle_a: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
@@ -281,7 +283,7 @@ def test_exit_code_one_on_bundle_b_pause_ratio(bundle_b: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
@@ -305,7 +307,7 @@ def test_json_gate_output_structure_and_gap_verdict(bundle_b: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1  # pause_ratio fails
     data = json.loads(result.stdout)
@@ -341,7 +343,7 @@ def test_metrics_subset_full_verdicts_in_json(bundle_a: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0  # only pause_ratio gates exit-code; it passes for bundle A
     data = json.loads(result.stdout)
@@ -365,7 +367,7 @@ def test_metrics_subset_disclosure_in_json(bundle_a: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     data = json.loads(result.stdout)
     assert "gated_metrics" in data, "missing 'gated_metrics' disclosure field"
@@ -386,7 +388,7 @@ def test_metrics_subset_disclosure_in_stdout(bundle_a: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     # Header must mention the subset so operators know exit-code is narrowed
     assert "exit-code gate limited to" in result.stdout, (
@@ -409,7 +411,7 @@ def test_metrics_subset_full_verdicts_in_stdout(bundle_a: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert "leg_loudness_delta_db" in result.stdout, (
         f"leg_loudness_delta_db missing from verdict table:\n{result.stdout}"
@@ -422,7 +424,7 @@ def test_backward_compat_no_gate_exits_zero(bundle_a: Path) -> None:
         [sys.executable, "scripts/realism_kpis.py", str(bundle_a)],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"stderr:\n{result.stderr}"
 
@@ -433,7 +435,7 @@ def test_argparse_error_exits_two() -> None:
         [sys.executable, "scripts/realism_kpis.py", "--unknown-flag"],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 2
 
@@ -558,7 +560,7 @@ def test_legacy_skip_none_acoustic_legacy_bundle(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     data = json.loads(result.stdout)
@@ -593,7 +595,7 @@ def test_legacy_skip_nonnone_outofband_remains_fail(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     # exit 1 because leg_loudness_delta_db is out-of-band and value is not None
     assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
@@ -662,7 +664,7 @@ def test_aggregate_none_exclusion_mixed_legacy_bundles(tmp_path: Path) -> None:
         base_flags[:2] + [str(bundle_a)] + base_flags[2:],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert r_single.returncode == 0, (
         f"[single] expected exit 0 (legacy-skip); stdout:\n{r_single.stdout}\n"
@@ -678,7 +680,7 @@ def test_aggregate_none_exclusion_mixed_legacy_bundles(tmp_path: Path) -> None:
         base_flags[:2] + [str(bundle_a), str(bundle_b)] + base_flags[2:],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert r_mixed.returncode == 0, (
         f"[mixed] expected exit 0; stdout:\n{r_mixed.stdout}\nstderr:\n{r_mixed.stderr}"
@@ -728,7 +730,7 @@ def test_v2_bundle_none_acoustic_is_fail(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     data = json.loads(result.stdout)
@@ -805,7 +807,7 @@ def test_per_bundle_via_subprocess_two_bundles_no_overlaps(tmp_path: Path) -> No
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 0, f"stderr:\n{result.stderr}"
     data = json.loads(result.stdout)
@@ -844,7 +846,7 @@ def test_gate_load_failure_exits_one(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1, (
         f"expected exit 1 on bundle-load failure under --gate; "
@@ -868,7 +870,7 @@ def test_gate_load_failure_disclosed_in_stdout(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1
     assert "FAILURES" in result.stdout or "missing_bundle" in result.stdout, (
@@ -895,7 +897,7 @@ def test_gate_load_failure_disclosed_in_json(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
-        cwd="/home/user/gemini-live-eval",
+        cwd=REPO_ROOT,
     )
     assert result.returncode == 1
     data = json.loads(result.stdout)
