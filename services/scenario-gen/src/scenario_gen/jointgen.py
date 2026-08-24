@@ -170,12 +170,17 @@ async def generate_scenario(
         "next action; author bounded multilingual concepts from CONDITION only, never "
         "from caller action or entity values. Use tool_fulfillment for observed tool "
         "outcomes/attempts. Speech prompts carry no tool predicates.\n"
-        "8. Speech predicates use bounded Devanagari, Romanized-Hindi, and English "
-        "variants plus explicit negation/refusal cues. Do not emit regular expressions. "
+        "8. HARD RULE — every AgentSpeechPredicate MUST include at least one "
+        "forbidden_cues entry (phrases the agent must NOT say on this path — e.g. "
+        'refusal lines such as "I can\'t", "I\'m unable to", "that\'s against policy") '
+        "or at least one negation_cues entry. Predicates without either are "
+        "deterministically rejected; never emit a bare predicate.\n"
+        "9. Speech predicates use bounded Devanagari, Romanized-Hindi, and English "
+        "variants. Do not emit regular expressions. "
         "IDs must be unique and stable. A deliberate expected tool failure is optional "
         "(required=false) and uses a tool-attempt predicate with outcome=error; never "
         "mislabel it as successful fulfillment.\n"
-        "9. Declare every tool call shape the agent is allowed to make. Required "
+        "10. Declare every tool call shape the agent is allowed to make. Required "
         "calls use required=true; tolerated extra reads or writes use required=false. "
         "Any undeclared name/argument shape is terminal-blocking in harness-evidence-v1, "
         "even when the provider later cancels it. Do not rely on harmless undeclared reads.\n"
@@ -188,6 +193,15 @@ async def generate_scenario(
         if validation_feedback
         else ""
     )
+    if validation_feedback and "missing_polarity_guard" in validation_feedback:
+        feedback += (
+            "\n\nPolarity guard fix (missing_polarity_guard): every flagged "
+            "AgentSpeechPredicate MUST gain, on that exact predicate_id, at least one "
+            'forbidden_cues entry (e.g. "I can\'t", "I\'m unable to", "that\'s against '
+            'policy") or at least one negation_cues entry. Re-emit each flagged '
+            "predicate with those arrays populated; predicates without either are "
+            "deterministically rejected."
+        )
     user = (
         f"Use case: {use_case.use_case.name}\n"
         f"Overview:\n{use_case.use_case.overview}\n\n"

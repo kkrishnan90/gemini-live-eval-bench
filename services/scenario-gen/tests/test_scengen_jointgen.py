@@ -85,6 +85,39 @@ async def test_validation_feedback_reaches_next_generation_prompt(telco_use_case
     assert "account AC123 missing" in prompt
 
 
+async def test_system_prompt_requires_polarity_guard(telco_use_case):
+    client = FakeGenAIClient()
+    client.queue_json(single_payload("AC123"))
+    await generate_scenario(client, telco_use_case, WORKFLOW, entity_stress=0.5, seed=44)
+    system = client.calls[0].config.system_instruction
+    assert "every AgentSpeechPredicate MUST include at least one forbidden_cues" in system
+    assert "or at least one negation_cues entry" in system
+    assert "never emit a bare predicate" in system
+
+
+async def test_polarity_guard_feedback_adds_targeted_instruction(telco_use_case):
+    client = FakeGenAIClient()
+    client.queue_json(single_payload("AC123"))
+
+    await generate_scenario(
+        client,
+        telco_use_case,
+        WORKFLOW,
+        entity_stress=0.5,
+        seed=45,
+        validation_feedback=(
+            "missing_polarity_guard at node 'node_welcome': predicate "
+            "'welcome_speech' has no polarity/refusal cues"
+        ),
+    )
+
+    prompt = str(client.calls[0].contents)
+    assert "Polarity guard fix (missing_polarity_guard)" in prompt
+    assert "welcome_speech" in prompt  # original feedback still forwarded
+    assert "forbidden_cues" in prompt
+    assert "negation_cues" in prompt
+
+
 async def test_malformed_db_string_raises(telco_use_case):
     import pytest
     from scenario_gen.llm import GenerationError
