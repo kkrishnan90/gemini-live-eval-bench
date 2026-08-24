@@ -1,0 +1,27 @@
+# Never upload secrets or local junk to Cloud Build source buckets.
+credentials.json
+*.pem
+*-key.json
+key.json
+service-account*.json
+.env
+.env.*
+!.env.example
+.git/
+.github/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+web/dist/
+.terraform/
+*.tfstate*
+terraform.tfvars
+release-candidate.json
+release.tfvars.json
+release-record.json
+deployment-verification.json
+EvaBench.pdf
+image.png

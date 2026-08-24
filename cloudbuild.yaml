@@ -1,0 +1,44 @@
+# Image builds only. Deployment happens via Terraform (infra/) using the
+# digests produced here. Never run docker builds locally.
+#
+# Usage:
+#   gcloud builds submit --project account-pocs \
+#     --config cloudbuild.yaml \
+#     --substitutions _IMAGE_TAG=sha-$(git rev-parse HEAD)
+
+timeout: 2400s
+
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+
+substitutions:
+  _REGION: us-central1
+  _PROJECT_ID: account-pocs
+  _REPO: us-central1-docker.pkg.dev/${PROJECT_ID}/gemini-live-eval-images
+  _IMAGE_TAG: sha-local
+
+images:
+  - "${_REPO}/api:${_IMAGE_TAG}"
+  - "${_REPO}/orchestrator:${_IMAGE_TAG}"
+  - "${_REPO}/scenario-gen:${_IMAGE_TAG}"
+  - "${_REPO}/web:${_IMAGE_TAG}"
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    id: build-api
+    args: [build, -t, "${_REPO}/api:${_IMAGE_TAG}", -f, services/api/Dockerfile, .]
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-orchestrator
+    args: [build, -t, "${_REPO}/orchestrator:${_IMAGE_TAG}", -f, services/orchestrator/Dockerfile, .]
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-scenario-gen
+    waitFor: ["-"]
+    args: [build, -t, "${_REPO}/scenario-gen:${_IMAGE_TAG}", -f, services/scenario-gen/Dockerfile, .]
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-web
+    waitFor: ["-"]
+    args: [build, -t, "${_REPO}/web:${_IMAGE_TAG}", -f, web/Dockerfile, web]
