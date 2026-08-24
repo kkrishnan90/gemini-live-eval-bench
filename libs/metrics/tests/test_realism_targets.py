@@ -220,8 +220,8 @@ class TestEvaluateFunction:
     def test_evaluate_none_kpi_na_when_none_ok(self):
         """None KPI returns 'n/a' for reserved/scene-relative metrics."""
         kpis = {
-            "snr_db_user": None,  # reserved, none_ok=True
-            "gap_median_ms": None,  # reserved Phase 2, none_ok=True
+            "snr_db_user": None,  # reserved (Task 11), none_ok=True
+            "gap_median_ms": None,  # reserved Phase 2 FTO, none_ok=True
             "timing_miss_rate": None,  # reserved Phase 2, none_ok=True
         }
         result = evaluate(kpis, "realism")
@@ -247,19 +247,25 @@ class TestEvaluateFunction:
         kpis = {
             "timing_miss_rate": 0.05,  # Reserved -> 'n/a' even with value
             "gap_median_ms": 200.0,  # Reserved -> 'n/a' even in-band
+            "snr_db_user": 25.0,  # Reserved -> 'n/a' even for non-None value
         }
         result = evaluate(kpis, "realism")
         assert result.get("timing_miss_rate") == "n/a"
         assert result.get("gap_median_ms") == "n/a"
+        assert result.get("snr_db_user") == "n/a", (
+            "snr_db_user must be 'n/a' for non-None values (reserved until Task 11)"
+        )
 
         # With None values
         kpis = {
             "timing_miss_rate": None,  # Reserved -> 'n/a'
             "gap_median_ms": None,  # Reserved -> 'n/a'
+            "snr_db_user": None,  # Reserved -> 'n/a'
         }
         result = evaluate(kpis, "realism")
         assert result.get("timing_miss_rate") == "n/a"
         assert result.get("gap_median_ms") == "n/a"
+        assert result.get("snr_db_user") == "n/a"
 
     def test_evaluate_missing_kpi_key(self):
         """Missing KPI key is treated as None."""
@@ -307,9 +313,11 @@ class TestBriefBands:
         assert any(b.lo == -6.0 and b.hi == 6.0 and b.applies_to == "both" for b in bands)
 
     def test_snr_db_user_band_reserved(self):
-        """user_snr_db 'both' band present with none_ok=True."""
+        """snr_db_user 'both' band present, reserved=True and none_ok=True."""
         bands = [b for b in SCORED_SUITE + REALISM_SUITE if b.metric == "snr_db_user"]
         assert any(b.applies_to == "both" and b.none_ok is True for b in bands)
+        # reserved=True: always n/a until Task 11 corpus calibration
+        assert any(b.reserved is True for b in bands)
 
     def test_timing_miss_rate_reserved(self):
         """timing_miss_rate reserved band present with none_ok=True."""

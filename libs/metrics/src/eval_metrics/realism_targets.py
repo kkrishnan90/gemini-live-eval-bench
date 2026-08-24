@@ -126,6 +126,7 @@ _BANDS = (
         source="Brief: scene-declared ±4 dB SNR (reserved; Task 11 corpus calibration)",
         applies_to="both",
         none_ok=True,  # No scene -> 'n/a'
+        reserved=True,  # Reserved until Task 11 corpus calibration sets the band
     ),
     TargetBand(
         metric="timing_miss_rate",
@@ -142,7 +143,10 @@ _BANDS = (
         lo=100.0,
         hi=350.0,
         unit="ms",
-        source="Brief: 100–350 ms gap median (realism); reserved until Phase 2 emits it",
+        source=(
+            "Brief: 100–350 ms gap median (realism); reserved pending Phase 2 FTO semantics"
+            " (Task 8 emits the field; band activation deferred to Phase 2)"
+        ),
         applies_to="realism",
         none_ok=True,
         reserved=True,  # Reserved until Phase 2 emits field
