@@ -73,9 +73,19 @@ def has_alphanumeric_entity(text: str | None) -> bool:
     return bool(_ALPHANUMERIC_ENTITY_RE.search(text))
 
 
-def cognitive_think_pause(rng: random.Random | None = None) -> float:
+def cognitive_think_pause(rng: random.Random | int | str | None = None) -> float:
     """Draw a 2-4 s cognitive think-pause (in ms) when looking up/reciting entities."""
-    r = random.Random() if rng is None else rng
+    if rng is None:
+        r = random.Random()
+    elif isinstance(rng, random.Random):
+        r = rng
+    elif isinstance(rng, int):
+        r = random.Random(rng)
+    elif isinstance(rng, str):
+        import zlib
+        r = random.Random(zlib.crc32(rng.encode("utf-8")))
+    else:
+        r = random.Random()
     return r.uniform(*_THINK_PAUSE_RANGE_MS)
 
 

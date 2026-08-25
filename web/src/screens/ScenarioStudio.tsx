@@ -374,6 +374,29 @@ function GenerationJobsStrip({
 const STATUS_FILTERS = ['all', 'pending', 'approved', 'rejected', 'needs_edit'] as const
 const INTENT_FILTERS = ['all', 'single', 'multi', 'adversarial'] as const
 
+const DISMISSED_STORAGE_KEY = 'gemini-live-eval:dismissed-job-alerts'
+
+function loadDismissedIds(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(DISMISSED_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return new Set(parsed)
+    }
+  } catch {
+    // Ignore storage errors in test or SSR environments
+  }
+  return new Set()
+}
+
+function saveDismissedIds(ids: Set<string>): void {
+  try {
+    sessionStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify([...ids]))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function ScenarioStudio({ _pollMs }: { _pollMs?: number } = {}) {
   // null = automatic: start on "Needs review", fall back to "All" when empty.
   const [statusChoice, setStatusChoice] = useState<(typeof STATUS_FILTERS)[number] | null>(null)
@@ -384,8 +407,16 @@ export function ScenarioStudio({ _pollMs }: { _pollMs?: number } = {}) {
   // Generation-job observability ------------------------------------------------
   const qc = useQueryClient()
   const jobs = useGenerationJobs(20, _pollMs)
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set())
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => loadDismissedIds())
   const prevJobsRef = useRef<GenerationJobStatus[]>([])
+
+  const handleDismiss = (id: string) => {
+    setDismissedIds((prev) => {
+      const next = new Set([...prev, id])
+      saveDismissedIds(next)
+      return next
+    })
+  }
 
   useEffect(() => {
     const prev = prevJobsRef.current
@@ -422,7 +453,7 @@ export function ScenarioStudio({ _pollMs }: { _pollMs?: number } = {}) {
         <GenerationJobsStrip
           jobs={jobs.data}
           dismissedIds={dismissedIds}
-          onDismiss={(id) => setDismissedIds((s) => new Set([...s, id]))}
+          onDismiss={handleDismiss}
         />
       )}
 
