@@ -2,12 +2,56 @@
 
 from __future__ import annotations
 
+from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
+from pydantic import BaseModel
 from ..models import ArtifactLinksResponse, TrialDetail
 from ..storage import FakeGcsLinker, GcsStorageLinker, link_artifacts
 
 router = APIRouter(prefix="/trials", tags=["trials"])
+
+
+class RecordTrialRequest(BaseModel):
+    state: str = "scored"
+    end_reason: str | None = None
+    gate: dict[str, Any] | None = None
+    scores: dict[str, Any] | None = None
+    artifacts: dict[str, Any] | None = None
+    usage: dict[str, Any] | None = None
+
+
+@router.put("/{trial_id}/record", status_code=200)
+async def record_trial(
+    request: Request, trial_id: str, body: RecordTrialRequest
+) -> dict[str, Any]:
+    import sqlalchemy as sa
+    from orchestrator.db import trials, TrialState, _now
+
+    store = request.app.state.store
+    target_state = TrialState(body.state)
+    values = {
+        "state": target_state,
+        "updated_at": _now(),
+    }
+    if body.end_reason is not None:
+        values["end_reason"] = body.end_reason
+    if body.gate is not None:
+        values["gate"] = body.gate
+    if body.scores is not None:
+        values["scores"] = body.scores
+    if body.artifacts is not None:
+        values["artifacts"] = body.artifacts
+    if body.usage is not None:
+        values["usage"] = body.usage
+
+    async with store._session() as session, session.begin():
+        result = await session.execute(
+            sa.update(trials).where(trials.c.trial_id == trial_id).values(**values)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=404, detail=f"trial {trial_id!r} not found")
+    return {"ok": True, "trial_id": trial_id, "state": target_state.value}
 
 
 async def _row(request: Request, trial_id: str) -> dict:

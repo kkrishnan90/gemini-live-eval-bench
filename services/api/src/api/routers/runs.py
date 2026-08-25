@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from eval_aggregation import ThresholdSet, estimate_run, recompute
 from eval_schemas import Run, Scenario
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from orchestrator import plan_trials, resolve_perturbation
 from sqlalchemy.exc import IntegrityError
 
@@ -278,3 +278,17 @@ async def recompute_thresholds(
         per_trial=per_trial,
         cells=cells,
     )
+
+
+@router.delete("/{run_id}", status_code=204, response_class=Response)
+async def delete_run(request: Request, run_id: str) -> Response:
+    import sqlalchemy as sa
+    from orchestrator.db import runs, trials
+
+    store = request.app.state.store
+    async with store._session() as session, session.begin():
+        await session.execute(sa.delete(trials).where(trials.c.run_id == run_id))
+        result = await session.execute(sa.delete(runs).where(runs.c.run_id == run_id))
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail=f"run {run_id!r} not found")
+    return Response(status_code=204)
