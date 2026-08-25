@@ -227,6 +227,12 @@ async def generate_scenario(
             "have mutually distinct, non-overlapping speech concepts and variants that cannot "
             "match the same synthetic utterance."
         )
+    if validation_feedback and "result_path_not_found" in validation_feedback:
+        feedback += (
+            "\n\nResult path fix (result_path_not_found): Set result_path in required_tool_results "
+            "to one of the actual available keys returned by the tool (e.g. 'verified', 'auth_tier', 'order_id', "
+            "'claim_id', 'policy_number') and set expected_value to its exact returned JSON value."
+        )
     user = (
         f"Use case: {use_case.use_case.name}\n"
         f"Overview:\n{use_case.use_case.overview}\n\n"

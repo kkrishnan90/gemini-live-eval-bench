@@ -232,13 +232,18 @@ async def _check_evidence_replay(
                 continue
             matched = match_tool_result_predicate(result, predicate)
             if not matched.matched:
+                keys_hint = (
+                    f"; available mock result keys: {list(result.keys())}"
+                    if matched.rejection_reason == "result_path_not_found" and isinstance(result, dict)
+                    else ""
+                )
                 violations.append(
                     CheckViolation(
                         check="condition_evidence_invalid",
                         detail=(
                             f"node {node.node_id!r} expectation {expectation_id!r} "
                             f"failed exact result predicate {predicate.result_path!r}: "
-                            f"{matched.rejection_reason}; actual={matched.actual_value!r}"
+                            f"{matched.rejection_reason}{keys_hint}; actual={matched.actual_value!r}"
                         ),
                     )
                 )
