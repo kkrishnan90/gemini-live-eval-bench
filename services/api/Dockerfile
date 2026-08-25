@@ -22,7 +22,7 @@ COPY services/scenario-gen/ services/scenario-gen/
 # --all-packages (not --package): trial_worker.worker imports eval_mocks which
 # services/trial-worker/pyproject.toml does not declare yet (Phase-12 followup
 # for the service team); installing every workspace member sidesteps the gap.
-RUN uv sync --frozen --no-dev --all-packages
+RUN uv sync --no-dev --all-packages
 
 FROM python:3.12-slim-bookworm AS runtime
 RUN groupadd --system app && useradd --system --gid app --create-home --home-dir /home/app app

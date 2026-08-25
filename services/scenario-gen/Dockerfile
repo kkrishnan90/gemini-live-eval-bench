@@ -17,7 +17,7 @@ COPY services/api/ services/api/
 COPY services/orchestrator/ services/orchestrator/
 COPY services/trial-worker/ services/trial-worker/
 COPY services/scenario-gen/ services/scenario-gen/
-RUN uv sync --frozen --no-dev --package scenario-gen
+RUN uv sync --no-dev --package scenario-gen
 
 FROM python:3.12-slim-bookworm AS runtime
 RUN groupadd --system app && useradd --system --gid app --create-home --home-dir /home/app app
