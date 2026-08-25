@@ -9,7 +9,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml ./
 COPY libs/ libs/
 # Member-by-member: the empty services/judge-pipeline dir would break the
 # `services/*` workspace glob (see services/api/Dockerfile).

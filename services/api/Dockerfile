@@ -10,7 +10,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 # The uv workspace needs every member's pyproject to resolve; copy the whole
 # workspace (libs + services + lockfile) — artifacts/, datasets/ etc. stay out.
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml ./
 COPY libs/ libs/
 # services/ copied member-by-member: services/judge-pipeline exists as an
 # EMPTY directory in the repo (deferred Phase-12 followup) and an empty dir
