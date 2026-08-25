@@ -157,6 +157,48 @@ async def test_gemini_provider_exception_wrapped_as_tts_error():
         await adapter.synthesize("hi", GEMINI_PROFILE)
 
 
+def test_tts_style_config_multi_dimensional_composition():
+    from trial_worker.tts.gemini_tts import TtsStyleConfig
+
+    config = TtsStyleConfig(
+        role="elderly customer",
+        emotion="frustrated",
+        pace="slow, deliberate",
+        acoustic_environment="noisy airport terminal",
+        accent="strong French accent",
+    )
+    prompt = config.compose_prompt()
+    assert "Speak as a frustrated elderly customer" in prompt
+    assert "with a slow, deliberate pace" in prompt
+    assert "in a noisy airport terminal" in prompt
+    assert "with a strong French accent" in prompt
+
+
+async def test_gemini_tts_handles_bracketed_acoustic_tags_and_style_config():
+    from trial_worker.tts.gemini_tts import TtsStyleConfig
+
+    client = FakeGenaiClient(audio_response(make_sine_pcm(100, 24_000)))
+    adapter = GeminiTtsAdapter(client)
+
+    style_cfg = TtsStyleConfig(role="courier", emotion="hurried", pace="fast-paced")
+    raw_text = "[sighs] Look, I already gave you order ZO-4471KD [inhale] please check it"
+
+    await adapter.synthesize(raw_text, GEMINI_PROFILE, style_config=style_cfg)
+
+    contents = client.requests[0]["contents"]
+    # Verify acoustic tags are stripped from the spoken text
+    assert "[sighs]" not in contents
+    assert "[inhale]" not in contents
+    assert "Look, I already gave you order ZO-4471KD please check it" in contents
+
+    # Verify acoustic hints and multi-dimensional styling are in the prompt
+    assert "Speak as a hurried courier" in contents
+    assert "with a fast-paced pace" in contents
+    assert "with an audible sigh" in contents
+    assert "with an audible sharp breath" in contents
+
+
+
 # --------------------------------------------- fake Cloud TTS async client
 
 

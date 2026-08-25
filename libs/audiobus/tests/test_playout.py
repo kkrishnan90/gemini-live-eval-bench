@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import asyncio
 
+import numpy as np
 import pytest
-from audiobus.playout import PlayoutQueue
+from audiobus.playout import PlayoutQueue, apply_raised_cosine_decay, raised_cosine_decay
 from audiobus.types import SAMPLE_RATE_AGENT, ListSink, VirtualClock
 
 QUANTUM_MS = 20  # PlayoutQueue default accounting granularity
@@ -299,3 +300,97 @@ async def test_flush_default_cause_is_unspecified(queue, sink):
     queue.flush()
     evt = next(e for e in sink.events if e["type"] == "interrupted")
     assert evt["cause"] == "unspecified"
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 ACRE: Raised-Cosine Decay on Barge-In Tests
+# ---------------------------------------------------------------------------
+
+
+def test_raised_cosine_decay_shape_and_endpoints():
+    """Raised-cosine decay window starts at 1.0, ends smoothly near 0.0, monotonically decreasing."""
+    n = 4800  # 200 ms at 24 kHz
+    w = raised_cosine_decay(n)
+    assert len(w) == n
+    # Exact start at 1.0
+    assert w[0] == 1.0
+    # Symmetric mid-point: w[n/2] = 0.5 * (1 + cos(pi/2)) = 0.5
+    assert w[n // 2] == pytest.approx(0.5)
+    # Monotonically non-increasing
+    assert np.all(np.diff(w) <= 0)
+    # End sample near 0
+    assert 0.0 <= w[-1] < 0.002
+    # Smooth derivative (no sharp step jumps)
+    dw = np.abs(np.diff(w))
+    assert np.max(dw) < 0.001
+
+
+def test_apply_raised_cosine_decay_envelope():
+    """apply_raised_cosine_decay tapers PCM from full amplitude to 0 without pop clicks."""
+    sample_rate = 24_000
+    decay_ms = 200.0  # 4800 samples
+    # Constant 10000 amplitude audio
+    input_samples = np.full(9600, 10000, dtype=np.int16)
+    decayed_bytes = apply_raised_cosine_decay(input_samples.tobytes(), sample_rate, decay_ms)
+    decayed_samples = np.frombuffer(decayed_bytes, dtype=np.int16)
+
+    assert len(decayed_samples) == 4800
+    # Initial sample matches full amplitude
+    assert decayed_samples[0] == 10000
+    # Mid-sample is halved
+    assert decayed_samples[2400] == pytest.approx(5000, abs=10)
+    # Tail is near zero
+    assert abs(decayed_samples[-1]) <= 20
+    # Smooth sample-to-sample transitions throughout
+    assert np.max(np.abs(np.diff(decayed_samples))) < 10
+
+
+async def test_flush_produces_smooth_decay_tail(queue, clock, sink):
+    """Queue.flush() saves a smooth raised-cosine decay tail from buffered audio in last_decay_pcm."""
+    # Feed 600 ms of high-amplitude sine wave
+    sample_rate = SAMPLE_RATE_AGENT
+    n = int(600 * sample_rate / 1000)
+    t = np.arange(n) / sample_rate
+    sine = (np.sin(2 * np.pi * 440.0 * t) * 15000).astype(np.int16)
+    queue.feed(sine.tobytes())
+    queue.mark_turn_audio_complete()
+    await settle()
+
+    # Advance 100 ms (so 500 ms remain in buffer)
+    await advance(clock, 100)
+    assert queue.is_playing
+
+    # Interruption / barge-in occurs: flush with default 200 ms decay
+    res = queue.flush(cause="bench_bargein_backstop")
+    assert res is not None
+    assert queue.last_decay_pcm is not None
+
+    decay_samples = np.frombuffer(queue.last_decay_pcm, dtype=np.int16)
+    expected_decay_len = int(200 * sample_rate / 1000)  # 4800 samples
+    assert len(decay_samples) == expected_decay_len
+
+    # The tail of the decay envelope should taper smoothly to zero
+    tail = decay_samples[-100:]
+    assert np.max(np.abs(tail)) < 500  # Smoothly attenuated compared to 15000
+
+
+async def test_flush_custom_decay_duration(queue, clock, sink):
+    """Queue.flush(decay_ms=...) respects the caller-specified decay duration."""
+    sample_rate = SAMPLE_RATE_AGENT
+    sine = (np.sin(2 * np.pi * 440.0 * np.arange(24000) / sample_rate) * 10000).astype(np.int16)
+    queue.feed(sine.tobytes())
+    queue.mark_turn_audio_complete()
+    await settle()
+
+    # Flush with 150 ms decay
+    queue.flush(decay_ms=150.0)
+    assert queue.last_decay_pcm is not None
+    decay_samples = np.frombuffer(queue.last_decay_pcm, dtype=np.int16)
+    assert len(decay_samples) == int(150 * sample_rate / 1000)  # 3600 samples
+
+
+def test_apply_raised_cosine_decay_empty_input():
+    """apply_raised_cosine_decay handles empty input and zero decay gracefully."""
+    assert apply_raised_cosine_decay(b"", 24000, 200.0) == b""
+    assert apply_raised_cosine_decay(b"\x00\x01" * 100, 24000, 0.0) == b""
+

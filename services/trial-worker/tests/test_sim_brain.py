@@ -503,3 +503,71 @@ def test_end_call_discipline_untouched_by_noise(scenario: Scenario, persona: Per
     noisy = make_brain([], scenario, persona, noise_severity=1.0)[0].system_prompt()
     tail = "## Ending the call"
     assert clean[clean.index(tail) :] == noisy[noisy.index(tail) :]
+
+
+def test_system_prompt_affective_directives(scenario: Scenario, persona: Persona) -> None:
+    from trial_worker.simulator.state import AffectiveState
+
+    # Neutral
+    brain_neutral, _ = make_brain([], scenario, persona, affective_state=AffectiveState())
+    assert "## Current Emotional State: NEUTRAL" in brain_neutral.system_prompt()
+
+    # Frustrated
+    brain_frustrated, _ = make_brain(
+        [], scenario, persona, affective_state=AffectiveState(frustration=0.7)
+    )
+    prompt_frust = brain_frustrated.system_prompt()
+    assert "## Current Emotional State: FRUSTRATED" in prompt_frust
+    assert "frustration: 0.70" in prompt_frust
+    assert "exasperated" in prompt_frust
+
+    # Confused
+    brain_confused, _ = make_brain(
+        [], scenario, persona, affective_state=AffectiveState(confusion=0.8)
+    )
+    prompt_conf = brain_confused.system_prompt()
+    assert "## Current Emotional State: CONFUSED" in prompt_conf
+    assert "clarifying questions" in prompt_conf
+
+    # Hurried
+    brain_hurried, _ = make_brain(
+        [], scenario, persona, affective_state=AffectiveState(hurriedness=0.9)
+    )
+    prompt_hurr = brain_hurried.system_prompt()
+    assert "## Current Emotional State: HURRIED" in prompt_hurr
+    assert "hurriedness: 0.90" in prompt_hurr
+
+    # Relieved
+    brain_relieved, _ = make_brain(
+        [], scenario, persona, affective_state=AffectiveState(relief=0.6)
+    )
+    prompt_rel = brain_relieved.system_prompt()
+    assert "## Current Emotional State: RELIEVED" in prompt_rel
+    assert "thankful" in prompt_rel
+
+
+def test_system_prompt_pragmatics_and_rambling_anchors(scenario: Scenario, persona: Persona) -> None:
+    brain, _ = make_brain([], scenario, persona)
+    prompt = brain.system_prompt()
+
+    assert "### Surface Stylistic Realization & Pragmatics" in prompt
+    assert "Indirect speech acts" in prompt
+    assert "Safe episodic rambling anchors" in prompt
+    assert "Conversational cadence" in prompt
+
+
+async def test_brain_dynamic_affective_state_transition(scenario: Scenario, persona: Persona) -> None:
+    from trial_worker.simulator.state import AffectiveState
+
+    brain, client = make_brain([text_response("Hello")], scenario, persona)
+    assert "NEUTRAL" in brain.system_prompt()
+
+    # Transition to frustrated
+    brain.set_affective_state(AffectiveState(frustration=0.75))
+    assert "FRUSTRATED" in brain.system_prompt()
+
+    # Pass in next_utterance
+    turn = await brain.next_utterance("Can I have your name?", affective_state=AffectiveState(confusion=0.85))
+    assert turn.text == "Hello"
+    assert "CONFUSED" in brain.system_prompt()
+

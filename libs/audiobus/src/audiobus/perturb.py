@@ -10,9 +10,9 @@ Stage order: ROOM (matched-IR convolution of the voice, C3 — or legacy
 early-reflection taps) → NOISE (fixed-level acoustic bed; optionally the C2
 dynamic event scene) → AGC (ONE single-channel gain over voice + bed, like a
 real phone) → MIC_CHANNEL (band-limiting + room-tone floor) → DEGRADATION
-(the line: μ-law round-trip, chunk drops with PLC, jitter, optional ±3 dB
-volume fluctuation G1 last) → pacer. The AGC sits
-after the noise because a caller's phone AGC only ever sees the whole mix;
+(the line: codec transcoding [μ-law / AMR-WB], chunk drops / burst packet loss
+with PLC, cellular/VoIP jitter, optional ±3 dB volume fluctuation G1 last) → pacer.
+The AGC sits after the noise because a caller's phone AGC only ever sees the whole mix;
 its noise-floor-adaptive gate keeps it from chasing the bed, so vocal effort
 (Lombard) now measurably changes the delivered SNR instead of being
 renormalized away before mixing.
@@ -379,7 +379,6 @@ def load_bed(path: str | Path) -> bytes:
     Beds recorded at another sample rate are resampled via the same
     polyphase path as uphill TTS audio (`uplink.resample_to_16k`).
     """
-    # local import: uplink imports perturb (chain type), avoid the cycle.
     from audiobus.uplink import resample_to_16k
 
     with wave.open(str(path), "rb") as w:
@@ -445,7 +444,6 @@ def _stitch_nonrepeating_base(
             out[:length] = seg
             pos = length
             continue
-        # the new segment's head crossfades OVER the previous segment's tail
         ov = min(xf, length)
         out[pos - ov : pos] *= np.linspace(1.0, 0.0, ov)
         out[pos - ov : pos] += seg[:ov] * np.linspace(0.0, 1.0, ov)
@@ -623,8 +621,6 @@ class NoiseStage:
             if t_samples >= self._bed.size:
                 break
             k = int(rng_sched.integers(0, len(bursts)))
-            # F2: event peak within [ref × 1.0 … ×0.5] (≈ VAD-provocative),
-            # plus a small seeded jitter on the target before clamping.
             target = ref * 10.0 ** (rng_sched.uniform(-6.0, 0.0) / 20.0)
             target *= 10.0 ** (rng_sched.uniform(-0.5, 0.5) / 20.0)
             target = float(np.clip(target, ref * 0.5, ref * 1.05))
@@ -712,6 +708,41 @@ def mulaw_decode(codes: np.ndarray) -> np.ndarray:
     return np.where(u & 0x80, 0x84 - t, t - 0x84).astype(np.int16)
 
 
+def alaw_encode(samples: np.ndarray) -> np.ndarray:
+    """G.711 A-law encode int16 samples → uint8 codes (CCITT G.711)."""
+    x = samples.astype(np.int32)
+    sign = np.where(x >= 0, 0x80, 0x00)
+    mag = np.where(x >= 0, x, -x) >> 3  # 13-bit magnitude [0, 4095]
+    mag = np.clip(mag, 0, 4095)
+    seg = np.zeros_like(mag)
+    seg[mag >= 32] = 1
+    seg[mag >= 64] = 2
+    seg[mag >= 128] = 3
+    seg[mag >= 256] = 4
+    seg[mag >= 512] = 5
+    seg[mag >= 1024] = 6
+    seg[mag >= 2048] = 7
+    shift = np.maximum(seg, 1)
+    quant = (mag >> shift) & 0x0F
+    aval = sign | (seg << 4) | quant
+    return (aval ^ 0x55).astype(np.uint8)
+
+
+def alaw_decode(codes: np.ndarray) -> np.ndarray:
+    """G.711 A-law decode uint8 codes → int16 samples."""
+    c = (codes.astype(np.int32) ^ 0x55) & 0xFF
+    sign = (c & 0x80) != 0
+    seg = (c & 0x70) >> 4
+    quant = c & 0x0F
+    val = np.where(
+        seg == 0,
+        (quant << 1) + 1,
+        ((quant << 1) + 33) << (seg - 1),
+    ) << 3
+    out = np.where(sign, val, -val)
+    return np.clip(out, _INT16_MIN, _INT16_MAX).astype(np.int16)
+
+
 class MuLawStage:
     """Telephony round-trip: 16 kHz lin16 → 8 kHz → μ-law → 8 kHz → 16 kHz.
 
@@ -737,6 +768,126 @@ class MuLawStage:
 
     def reset(self) -> None:
         pass
+
+
+class ALawStage:
+    """Telephony round-trip: 16 kHz lin16 → 8 kHz → A-law → 8 kHz → 16 kHz."""
+
+    def transform(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return chunk
+        samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        narrow = _resample(samples, 1, 2)
+        codes = alaw_encode(np.clip(np.rint(narrow), _INT16_MIN, _INT16_MAX).astype(np.int16))
+        decoded = alaw_decode(codes).astype(np.float64)
+        wide = _resample(decoded, 2, 1)
+        out = np.clip(np.rint(wide), _INT16_MIN, _INT16_MAX).astype(np.int16)
+        return out.tobytes()
+
+    def reset(self) -> None:
+        pass
+
+
+class G711Stage:
+    """G.711 codec transcoding stage (supporting μ-law and A-law)."""
+
+    def __init__(self, law: str = "mu") -> None:
+        self.law = law.lower()
+        if self.law in ("mu", "mulaw", "u", "ulaw", "pcmu"):
+            self._delegate = MuLawStage()
+        elif self.law in ("a", "alaw", "pcma"):
+            self._delegate = ALawStage()
+        else:
+            raise ValueError(f"unknown G.711 companding law {law!r} (expected 'mu' or 'a')")
+
+    def transform(self, chunk: bytes) -> bytes:
+        return self._delegate.transform(chunk)
+
+    def reset(self) -> None:
+        self._delegate.reset()
+
+
+class AmrWbStage:
+    """AMR-WB (Adaptive Multi-Rate Wideband / ITU-T G.722.2) codec artifact simulation.
+
+    AMR-WB is the standard 16 kHz wideband speech codec used in VoLTE and HD Voice
+    telephony. It covers 50 Hz to 7000 Hz with ACELP subband coding at 12.8 kHz
+    and high-band spectral synthesis for 6.4–7.0 kHz.
+
+    Artifacts simulated:
+    - 50 Hz – 7000 Hz wideband bandpass filter.
+    - Split-band 0–6.4 kHz ACELP downsampling/upsampling and LPC formant shaping.
+    - Codebook quantization noise (~32 dB SNR typical of 12.65 kbps mode).
+    - Upper band (6.4–7.0 kHz) energy envelope modulation and high-frequency synthesis.
+    - Seamless streaming across chunk boundaries via filter state carry.
+    """
+
+    SAMPLE_RATE = 16_000
+
+    def __init__(self, mode: str = "12.65k", seed: int = 0) -> None:
+        from scipy.signal import butter
+
+        nyq = self.SAMPLE_RATE / 2.0
+        self._b_hp, self._a_hp = butter(2, 50.0 / nyq, "highpass")
+        self._b_lp, self._a_lp = butter(4, 7000.0 / nyq, "lowpass")
+        self._b_split_lp, self._a_split_lp = butter(4, 6400.0 / nyq, "lowpass")
+        self._b_split_hp, self._a_split_hp = butter(4, 6400.0 / nyq, "highpass")
+
+        self.mode = mode
+        self.seed = seed
+        self.reset()
+
+    def transform(self, chunk: bytes) -> bytes:
+        from scipy.signal import lfilter
+
+        if not chunk:
+            return chunk
+        x = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+
+        # 1. Wideband bandpass (50 Hz - 7000 Hz)
+        y, self._zi_hp = lfilter(self._b_hp, self._a_hp, x, zi=self._zi_hp)
+        y, self._zi_lp = lfilter(self._b_lp, self._a_lp, y, zi=self._zi_lp)
+
+        # 2. Lower/upper band split at 6.4 kHz
+        core, self._zi_split_lp = lfilter(self._b_split_lp, self._a_split_lp, y, zi=self._zi_split_lp)
+        high, self._zi_split_hp = lfilter(self._b_split_hp, self._a_split_hp, y, zi=self._zi_split_hp)
+
+        # 3. Core ACELP subband processing (16 kHz -> 12.8 kHz -> ACELP quantization -> 16 kHz)
+        core_12k = _resample(core, 4, 5)
+        core_rms = float(np.sqrt(np.mean(core_12k**2))) if core_12k.size else 0.0
+        if core_rms > 1e-4:
+            q_snr_db = 32.0 if self.mode == "12.65k" else 36.0
+            noise_rms = core_rms * (10.0 ** (-q_snr_db / 20.0))
+            q_noise = self._rng.standard_normal(core_12k.size) * noise_rms
+            dist = 0.03 * np.tanh(core_12k / max(core_rms, 1.0)) * core_rms
+            core_12k = core_12k + q_noise + dist
+
+        core_out = _resample(core_12k, 5, 4)
+        if core_out.size != x.size:
+            if core_out.size < x.size:
+                core_out = np.pad(core_out, (0, x.size - core_out.size))
+            else:
+                core_out = core_out[: x.size]
+
+        # 4. Upper band (6.4 - 7.0 kHz) high-band synthesis
+        high_rms = float(np.sqrt(np.mean(high**2))) if high.size else 0.0
+        if high_rms > 1e-4:
+            hb_noise = self._rng.standard_normal(high.size)
+            hb_noise_rms = float(np.sqrt(np.mean(hb_noise**2)))
+            hb_synth = hb_noise * (high_rms / max(hb_noise_rms, 1e-6))
+            high_out = 0.6 * high + 0.4 * hb_synth
+        else:
+            high_out = high
+
+        out = np.clip(np.rint(core_out + high_out), _INT16_MIN, _INT16_MAX).astype(np.int16)
+        return out.tobytes()
+
+    def reset(self) -> None:
+        self._zi_hp = np.zeros(max(len(self._a_hp), len(self._b_hp)) - 1)
+        self._zi_lp = np.zeros(max(len(self._a_lp), len(self._b_lp)) - 1)
+        self._zi_split_lp = np.zeros(max(len(self._a_split_lp), len(self._b_split_lp)) - 1)
+        self._zi_split_hp = np.zeros(max(len(self._a_split_hp), len(self._b_split_hp)) - 1)
+        self._rng = np.random.default_rng(self.seed)
 
 
 class DropStage:
@@ -789,50 +940,187 @@ class DropStage:
         self._consec = 0
 
 
+class GilbertElliottDropStage:
+    """Gilbert-Elliott 2-state Markov chain burst packet loss modeling.
+
+    Models lossy wireless / VoIP packet networks with bursty drop characteristics:
+    - State 0 (Good / G): low loss probability p_loss_good (default 0.0).
+    - State 1 (Bad / B): high loss probability p_loss_bad (default 1.0).
+    - p_gb: transition probability P(G -> B) - burst initiation.
+    - p_bg: transition probability P(B -> G) - burst termination (average burst length = 1 / p_bg).
+
+    When a chunk is dropped, G.711-PLC-style repetition with exponential decay
+    is applied (first drop ×0.5, second ×0.25, etc.).
+    """
+
+    PLC_DECAY = 0.5
+    STATE_GOOD = 0
+    STATE_BAD = 1
+
+    def __init__(
+        self,
+        p_gb: float = 0.02,
+        p_bg: float = 0.25,
+        *,
+        p_loss_good: float = 0.0,
+        p_loss_bad: float = 1.0,
+        seed: int = 0,
+        drop_pct: float | None = None,
+        mean_burst_chunks: float = 3.0,
+    ) -> None:
+        if drop_pct is not None:
+            if not 0.0 <= drop_pct <= 100.0:
+                raise ValueError(f"drop_pct must be in [0, 100], got {drop_pct}")
+            p_bg = 1.0 / max(float(mean_burst_chunks), 1.0)
+            p_loss = min(max(drop_pct / 100.0, 0.0), 0.99)
+            p_gb = (p_loss * p_bg) / max(1.0 - p_loss, 1e-6)
+
+        if not 0.0 <= p_gb <= 1.0:
+            raise ValueError(f"p_gb must be in [0, 1], got {p_gb}")
+        if not 0.0 <= p_bg <= 1.0:
+            raise ValueError(f"p_bg must be in [0, 1], got {p_bg}")
+
+        self.p_gb = p_gb
+        self.p_bg = p_bg
+        self.p_loss_good = p_loss_good
+        self.p_loss_bad = p_loss_bad
+        self._seed = seed
+        self.reset()
+
+    @property
+    def current_state(self) -> str:
+        return "good" if self._state == self.STATE_GOOD else "bad"
+
+    @property
+    def drops_total(self) -> int:
+        return self._drops_total
+
+    def transform(self, chunk: bytes) -> bytes:
+        if not chunk:
+            return chunk
+
+        if self._state == self.STATE_GOOD:
+            if self._rng.random() < self.p_gb:
+                self._state = self.STATE_BAD
+        else:
+            if self._rng.random() < self.p_bg:
+                self._state = self.STATE_GOOD
+
+        loss_prob = self.p_loss_bad if self._state == self.STATE_BAD else self.p_loss_good
+        is_dropped = self._rng.random() < loss_prob
+
+        if is_dropped:
+            self._drops_total += 1
+            self._consec += 1
+            n = len(chunk) // 2
+            tail = b"\x00" if len(chunk) % 2 else b""
+            if self._prev.size == 0:
+                return b"\x00" * len(chunk)
+            ref = self._prev[:n]
+            if ref.size < n:
+                ref = np.concatenate([ref, np.zeros(n - ref.size)])
+            out = np.clip(np.rint(ref * self.PLC_DECAY**self._consec), _INT16_MIN, _INT16_MAX)
+            return out.astype(np.int16).tobytes() + tail
+
+        self._prev = np.frombuffer(chunk, dtype=np.int16).astype(np.float64)
+        self._consec = 0
+        return chunk
+
+    def reset(self) -> None:
+        self._state = self.STATE_GOOD
+        self._rng = random.Random(self._seed)
+        self._prev = np.zeros(0, dtype=np.float64)
+        self._consec = 0
+        self._drops_total = 0
+
+
 class JitterStage:
-    """Arrival-jitter approximation at chunk granularity (spec §11.3).
+    """Arrival-jitter simulation at chunk granularity (spec §11.3).
+
+    Supports multiple jitter profiles:
+    - ``"uniform"`` (default): standard bounded 1-chunk store-and-forward (legacy).
+    - ``"voip"``: VoIP network arrival jitter with lognormal delay variation queueing.
+    - ``"cellular"``: Cellular radio link jitter with HARQ / scheduling latency spikes.
 
     HONEST APPROXIMATION NOTE: true network jitter is a *timing* effect —
-    chunks arrive early/late relative to the pacer's wall-clock schedule —
-    and belongs at the pacer level, which this stage cannot reach (a chain
-    stage only transforms bytes). A micro time-warp of the audio itself
-    would be wrong (that's a different distortion). Instead this stage
-    models jitter as a bounded one-chunk store-and-forward: with probability
-    ``p`` a chunk is held back (an empty send this tick) and emitted
-    prepended to the next chunk — a net timing shift at one chunk period
-    (20 ms) granularity, which IS expressible as a chunk transform. ``p`` is
-    chosen so the *mean* added delay approximates ``max_jitter_ms / 2``
-    (uniform jitter in [0, max]): ``p = min(0.5, max_jitter_ms / 40)``.
-    Chunk loss is modelled separately by :class:`DropStage`. A chunk still
-    held at utterance end is emitted with the next chunk through the stage —
-    in the worker pipeline that is the SilenceKeeper's next frame, so no
-    audio is ever lost.
+    chunks arrive early/late relative to the pacer's wall-clock schedule.
+    In the audio transform chain, jitter is simulated by holding delayed chunks
+    in an arrival queue and releasing them in bursts when the queue catches up.
+    Total byte counts and chunk ordering are strictly preserved.
     """
 
     #: assumed chunk period for the delay-probability mapping (ms).
     CHUNK_PERIOD_MS = 20.0
 
-    def __init__(self, max_jitter_ms: float, seed: int) -> None:
+    def __init__(
+        self,
+        max_jitter_ms: float,
+        seed: int,
+        *,
+        profile: str = "uniform",
+    ) -> None:
         if max_jitter_ms < 0:
             raise ValueError(f"max_jitter_ms must be >= 0, got {max_jitter_ms}")
         self.max_jitter_ms = max_jitter_ms
+        self.profile = profile
         self._p_hold = min(0.5, max_jitter_ms / (2.0 * self.CHUNK_PERIOD_MS))
         self._seed = seed
-        self._rng = random.Random(seed)
-        self._held: bytes | None = None
+        self.reset()
 
     def transform(self, chunk: bytes) -> bytes:
-        if self._held is not None:
-            out, self._held = self._held + chunk, None
-            return out
-        if chunk and self._rng.random() < self._p_hold:
-            self._held = chunk
+        if not chunk:
+            return chunk
+
+        if self.profile == "uniform":
+            if self._held is not None:
+                out, self._held = self._held + chunk, None
+                return out
+            if self._rng.random() < self._p_hold:
+                self._held = chunk
+                return b""
+            return chunk
+
+        # VoIP / Cellular jitter queue simulation
+        self._queue.append(chunk)
+        self._tick += 1
+
+        if self.profile == "voip":
+            max_q = max(1, int(np.ceil(self.max_jitter_ms / self.CHUNK_PERIOD_MS)))
+            p_release = min(1.0, 0.4 + 0.6 * (len(self._queue) / max_q))
+            if len(self._queue) >= max_q or self._rng.random() < p_release:
+                out = b"".join(self._queue)
+                self._queue.clear()
+                return out
             return b""
-        return chunk
+        elif self.profile == "cellular":
+            max_q = max(2, int(np.ceil(self.max_jitter_ms * 1.5 / self.CHUNK_PERIOD_MS)))
+            is_spike = self._rng.random() < 0.20
+            if is_spike and len(self._queue) < max_q:
+                return b""
+            out = b"".join(self._queue)
+            self._queue.clear()
+            return out
+        else:
+            raise ValueError(f"unknown jitter profile {self.profile!r}")
 
     def reset(self) -> None:
         self._rng = random.Random(self._seed)
         self._held = None
+        self._queue: list[bytes] = []
+        self._tick = 0
+
+
+class NetworkJitterStage(JitterStage):
+    """Cellular / VoIP network jitter simulation stage."""
+
+    def __init__(
+        self,
+        max_jitter_ms: float,
+        seed: int,
+        *,
+        profile: str = "cellular",
+    ) -> None:
+        super().__init__(max_jitter_ms, seed, profile=profile)
 
 
 class VolumeFluctuationStage:
@@ -907,7 +1195,6 @@ def default_noise_dir() -> Path:
     env = os.environ.get(NOISE_DIR_ENV)
     if env:
         return Path(env)
-    # perturb.py → audiobus → src → libs/audiobus → libs → <repo>
     return Path(__file__).resolve().parents[4] / "datasets" / "noise"
 
 
@@ -959,13 +1246,11 @@ def chain_and_directives(
     bed phase (per-trial bed position). Pass ``scene=False`` in tests that
     need to assert the bare noise/degradation stage list.
 
-    NoiseSpec.dynamic_events=True upgrades the bed to the C2 dynamic event
-    scene (≥8 min stitched base + Poisson burst events); DegradationSpec.
-    volume_fluctuation=True appends VolumeFluctuationStage LAST on the line.
-
-    Degradation internal order: μ-law (the codec) → drops (lost packets of
-    the *coded* stream, PLC-concealed) → jitter (delayed delivery of
-    whatever survived) → [volume fluctuation].
+    Degradation internal order:
+    1. Codec (μ-law, A-law, or AMR-WB)
+    2. Drops / burst loss (lost packets of the coded stream, PLC-concealed)
+    3. Jitter (delayed delivery with cellular/VoIP jitter modeling)
+    4. [Volume fluctuation]
 
     The accent / behavior / barge-in axes produce no chain stage; they are
     returned as :class:`Directives` for the trial worker (TTS profile,
@@ -974,7 +1259,7 @@ def chain_and_directives(
     stages: list[PerturbationStage] = []
     seed = spec.seed if spec is not None and spec.seed is not None else 0
     seed_seq = np.random.SeedSequence(seed)
-    room_seq, vf_seq = seed_seq.spawn(2)
+    room_seq, vf_seq, amr_seq = seed_seq.spawn(3)
     environment = (
         spec.noise.bed
         if spec is not None and spec.noise is not None and spec.noise.bed in RoomStage.ENVIRONMENTS
@@ -982,9 +1267,6 @@ def chain_and_directives(
     )
     if scene:
         if environment is not None:
-            # C3 proximity persona: wet mix from the chain seed; ir_seed is a
-            # spawned-child state so the IR stream never correlates with other
-            # consumers of the same trial seed (RoomStage salts it per env).
             room_rng = np.random.default_rng(room_seq)
             wet_mix = float(room_rng.uniform(0.10, 0.30))
             ir_seed = int(room_seq.generate_state(1, dtype=np.uint32)[0])
@@ -993,7 +1275,6 @@ def chain_and_directives(
             stages.append(RoomStage())
     if spec is not None and spec.noise is not None:
         bed_pcm = load_bed(resolve_bed_path(spec.noise.bed, bed_dir))
-        # deterministic per-trial bed phase from the spec seed (even-aligned)
         offset = (seed * 7919) % max(len(bed_pcm) // 2, 1)
         offset -= offset % 2
         stages.append(
@@ -1011,15 +1292,35 @@ def chain_and_directives(
         stages.append(MicChannelStage(seed=seed))
     if spec is not None and spec.degradation is not None:
         deg = spec.degradation
-        if deg.mulaw_8k:
+        # 1. Codec transcoding
+        codec_name = (deg.codec or "").lower()
+        if deg.mulaw_8k or codec_name in ("mulaw", "g711", "g711_mulaw", "pcmu"):
             stages.append(MuLawStage())
-        if deg.drop_pct > 0.0:
+        elif codec_name in ("alaw", "g711_alaw", "pcma"):
+            stages.append(ALawStage())
+        elif deg.amr_wb or codec_name in ("amr-wb", "amr_wb", "amrwb"):
+            amr_seed = int(amr_seq.generate_state(1, dtype=np.uint32)[0])
+            stages.append(AmrWbStage(seed=amr_seed))
+
+        # 2. Packet loss modeling (Gilbert-Elliott burst loss vs Bernoulli drops)
+        if deg.burst_loss or deg.loss_model == "gilbert_elliott" or (deg.p_gb > 0.0 and deg.p_bg > 0.0):
+            p_gb = deg.p_gb if deg.p_gb > 0.0 else 0.02
+            p_bg = deg.p_bg if deg.p_bg > 0.0 else 0.25
+            drop_pct = deg.drop_pct if deg.drop_pct > 0.0 else None
+            stages.append(GilbertElliottDropStage(p_gb=p_gb, p_bg=p_bg, drop_pct=drop_pct, seed=seed))
+        elif deg.drop_pct > 0.0:
             stages.append(DropStage(deg.drop_pct, seed))
+
+        # 3. Network arrival jitter simulation
         if deg.jitter_ms > 0.0:
-            stages.append(JitterStage(deg.jitter_ms, seed))
+            profile = deg.jitter_profile if hasattr(deg, "jitter_profile") and deg.jitter_profile else "uniform"
+            stages.append(JitterStage(deg.jitter_ms, seed, profile=profile))
+
+        # 4. Line volume fluctuation
         if deg.volume_fluctuation:
             vf_seed = int(vf_seq.generate_state(1, dtype=np.uint32)[0])
             stages.append(VolumeFluctuationStage(vf_seed))
+
     directives = (
         Directives()
         if spec is None

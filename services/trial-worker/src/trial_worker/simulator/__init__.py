@@ -25,17 +25,29 @@ from trial_worker.simulator.live_native import (
 )
 from trial_worker.simulator.policy import (
     AgentPlayout,
+    BackchannelPolicy,
     TurnPolicy,
     TurnTrigger,
+    cognitive_think_pause,
+    ex_gaussian_variate,
     gap_range_for_persona,
+    has_alphanumeric_entity,
+    sample_fto,
 )
-from trial_worker.simulator.state import CallerAction, SimulatorState, SimulatorStateMachine
+from trial_worker.simulator.state import (
+    AffectiveState,
+    CallerAction,
+    SimulatorState,
+    SimulatorStateMachine,
+)
 
 __all__ = [
     "DEFAULT_BRAIN_MODEL",
     "END_CALL_DECLARATION",
     "END_CALL_REASONS",
+    "AffectiveState",
     "AgentPlayout",
+    "BackchannelPolicy",
     "BrainTurn",
     "CallerAction",
     "NativeSimulatorTurn",
@@ -50,6 +62,10 @@ __all__ = [
     "VertexLiveSimulatorBackend",
     "backend_kind",
     "build_live_simulator_config",
+    "cognitive_think_pause",
+    "ex_gaussian_variate",
     "gap_range_for_persona",
+    "has_alphanumeric_entity",
     "make_simulator_backend",
+    "sample_fto",
 ]

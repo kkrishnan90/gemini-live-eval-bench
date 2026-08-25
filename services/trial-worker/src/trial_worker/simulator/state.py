@@ -41,6 +41,52 @@ from eval_schemas.simulator_config import SimulatorConfig
 _POSITIVE_TOOL_CLASSIFICATIONS = frozenset({"valid", "duplicate"})
 
 
+@dataclass
+class AffectiveState:
+    """Dynamic emotional and cognitive state of the simulated caller."""
+
+    frustration: float = 0.0
+    confusion: float = 0.0
+    hurriedness: float = 0.0
+    relief: float = 0.0
+
+    def clamp(self) -> None:
+        """Clamp all dimensions to [0.0, 1.0]."""
+        self.frustration = max(0.0, min(1.0, round(float(self.frustration), 3)))
+        self.confusion = max(0.0, min(1.0, round(float(self.confusion), 3)))
+        self.hurriedness = max(0.0, min(1.0, round(float(self.hurriedness), 3)))
+        self.relief = max(0.0, min(1.0, round(float(self.relief), 3)))
+
+    @property
+    def primary_mood(self) -> str:
+        """Dominant mood ('neutral', 'frustrated', 'confused', 'hurried', 'relieved')."""
+        scores: dict[str, float] = {
+            "frustrated": self.frustration,
+            "confused": self.confusion,
+            "hurried": self.hurriedness,
+            "relieved": self.relief,
+        }
+        max_mood, max_val = max(scores.items(), key=lambda item: item[1])
+        if max_val < 0.25:
+            return "neutral"
+        return max_mood
+
+    def adjust(
+        self,
+        *,
+        frustration: float = 0.0,
+        confusion: float = 0.0,
+        hurriedness: float = 0.0,
+        relief: float = 0.0,
+    ) -> None:
+        """Add delta adjustments to each dimension and clamp."""
+        self.frustration += frustration
+        self.confusion += confusion
+        self.hurriedness += hurriedness
+        self.relief += relief
+        self.clamp()
+
+
 @dataclass(frozen=True)
 class CallerAction:
     """The only scenario instruction the simulator is allowed to see now."""
@@ -67,6 +113,7 @@ class SimulatorState:
     end_reason: str | None = None
     pairing_anomalies: int = 0
     discarded_agent_turns: int = 0
+    affective_state: AffectiveState = field(default_factory=AffectiveState)
 
 
 @dataclass
@@ -213,6 +260,54 @@ class SimulatorStateMachine:
             )
         )
         self.state = SimulatorState(scenario_id=scenario.scenario_id)
+
+    @property
+    def affective_state(self) -> AffectiveState:
+        return self.state.affective_state
+
+    @property
+    def primary_mood(self) -> str:
+        return self.state.affective_state.primary_mood
+
+    def adjust_affective_state(
+        self,
+        *,
+        frustration: float = 0.0,
+        confusion: float = 0.0,
+        hurriedness: float = 0.0,
+        relief: float = 0.0,
+    ) -> None:
+        """Directly adjust affective state dimensions with clamping."""
+        self.state.affective_state.adjust(
+            frustration=frustration,
+            confusion=confusion,
+            hurriedness=hurriedness,
+            relief=relief,
+        )
+        self._emit_audit(
+            "affective_state_adjusted",
+            affective_state=asdict(self.state.affective_state),
+            primary_mood=self.primary_mood,
+        )
+
+    def record_repeated_entity_request(self, entity_name: str = "") -> None:
+        """Agent asked for an entity that was already communicated; increases frustration."""
+        self.state.affective_state.adjust(frustration=0.20, confusion=0.05, relief=-0.10)
+        self._emit_audit(
+            "affective_state_repeated_entity",
+            entity_name=entity_name,
+            affective_state=asdict(self.state.affective_state),
+            primary_mood=self.primary_mood,
+        )
+
+    def record_elapsed_call_duration(self, elapsed_seconds: float) -> None:
+        """Adjust hurriedness based on elapsed call duration."""
+        if elapsed_seconds > 60.0:
+            added_hurriedness = min(0.4, (elapsed_seconds - 60.0) / 180.0 * 0.4)
+            self.state.affective_state.hurriedness = max(
+                self.state.affective_state.hurriedness, added_hurriedness
+            )
+            self.state.affective_state.clamp()
 
     @property
     def _two_phase_agent_evidence(self) -> bool:
@@ -845,11 +940,14 @@ class SimulatorStateMachine:
         stats = self._node_stats(self.current_action.action_id)
         stats["reprompt_count"] += 1
         stats["reprompt_sources"][source] = stats["reprompt_sources"].get(source, 0) + 1
+        self.state.affective_state.adjust(frustration=0.15, confusion=0.10, relief=-0.10)
         self._emit_audit(
             "condition_evidence_retry",
             action_id=self.current_action.action_id,
             source=source,
             retry_count=stats["reprompt_count"],
+            affective_state=asdict(self.state.affective_state),
+            primary_mood=self.primary_mood,
         )
 
     def mark_candidate_invalid(self, reason: str) -> None:
@@ -983,6 +1081,7 @@ class SimulatorStateMachine:
         ):
             self.state.committed_action_ids.pop()
         self.state.current_index = index - 1
+        self.state.affective_state.adjust(frustration=0.25, confusion=0.15, relief=-0.20)
         return self.current_action
 
     @property
@@ -1029,6 +1128,11 @@ class SimulatorStateMachine:
             if self.state.current_index < len(self._actions) - 1:
                 self.state.current_index += 1
                 self._current_action_agent_turn_start = len(self._agent_turns)
+            is_terminal = current.terminal or current.action_id == "closing"
+            if is_terminal:
+                self.state.affective_state.adjust(relief=0.40, frustration=-0.30, confusion=-0.20)
+            else:
+                self.state.affective_state.adjust(relief=0.20, frustration=-0.15, confusion=-0.10)
         return self.current_action
 
     def end_call(self, reason: str) -> None:
@@ -1093,6 +1197,7 @@ class SimulatorStateMachine:
 
 
 __all__ = [
+    "AffectiveState",
     "CallerAction",
     "ObservedToolEvidence",
     "SimulatorState",

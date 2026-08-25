@@ -198,3 +198,91 @@ def test_for_persona_preset_precedence() -> None:
     # Plain impatient personas keep the legacy mapping.
     plain = registry.for_persona(Persona(persona_id="p2", patience="impatient"))
     assert plain.name == "impatient"
+
+
+# ----------------------------------------------- New Phase 1 Disfluency tests
+
+
+def test_self_repair_with_em_dashes_and_editing_terms() -> None:
+    """Realistic self-repairs with em-dashes and editing terms (e.g. 'Den— uh, Denver')."""
+    text = "I need to travel to Denver tomorrow morning please"
+    repairs_found: list[str] = []
+    for seed in range(500):
+        out = humanize(text, random.Random(seed), intensity=2.0)
+        if "—" in out:
+            repairs_found.append(out)
+
+    assert len(repairs_found) > 10
+    # Verify structure: prefix + em-dash + editing term + full word
+    repair_pattern = re.compile(r"\b[A-Za-z]+—\s*(?:uh,|um,|I mean,|actually,|sorry,)\s*[A-Za-z]+")
+    assert any(repair_pattern.search(r) for r in repairs_found)
+
+
+def test_cognitive_load_pre_entity_hesitation() -> None:
+    """Cognitive load from codes/digit runs prompts pre-entity hesitations."""
+    from trial_worker.simulator.state import AffectiveState
+
+    text = "My confirmation code is XK7Q2P and my pin is 48291 thanks"
+    hesitations: list[str] = []
+    confused_state = AffectiveState(confusion=0.8, frustration=0.5)
+
+    for seed in range(500):
+        out = humanize(
+            text,
+            random.Random(seed),
+            intensity=1.5,
+            affective_state=confused_state,
+        )
+        if re.search(r"(?:um,|uh,|er,)\s*XK7Q2P", out) or re.search(r"(?:um,|uh,|er,)\s*48291", out):
+            hesitations.append(out)
+
+    assert len(hesitations) > 5
+    # Critical invariant: the protected entities themselves must remain intact
+    for h in hesitations:
+        assert "XK7Q2P" in h
+        assert "48291" in h
+
+
+def test_acoustic_phonation_tags_triggered_by_affective_state() -> None:
+    """Acoustic phonation tags [sighs], [inhale], [clears throat] fired by affective state."""
+    from trial_worker.simulator.state import AffectiveState
+
+    text = "I have already told you my account number three times"
+    frustrated = AffectiveState(frustration=0.9)
+    hurried = AffectiveState(hurriedness=0.9)
+    confused = AffectiveState(confusion=0.9)
+
+    sighs_count = sum(
+        "[sighs]" in humanize(text, random.Random(s), acoustic_cues=True, affective_state=frustrated)
+        for s in range(300)
+    )
+    assert sighs_count > 15
+
+    inhale_count = sum(
+        "[inhale]" in humanize(text, random.Random(s), acoustic_cues=True, affective_state=hurried)
+        for s in range(300)
+    )
+    assert inhale_count > 15
+
+    throat_count = sum(
+        "[clears throat]" in humanize(text, random.Random(s), acoustic_cues=True, affective_state=confused)
+        for s in range(300)
+    )
+    assert throat_count > 15
+
+
+def test_contrastive_stress_capitalization_under_frustration() -> None:
+    """Frustration triggers emphatic capitalized contrast words (e.g. MORNING, NOT, ALREADY)."""
+    from trial_worker.simulator.state import AffectiveState
+
+    text = "I need the morning flight, not the evening one please"
+    frustrated = AffectiveState(frustration=0.8)
+
+    stressed_found = []
+    for seed in range(300):
+        out = humanize(text, random.Random(seed), affective_state=frustrated)
+        if "MORNING" in out or "NOT" in out or "EVENING" in out:
+            stressed_found.append(out)
+
+    assert len(stressed_found) > 10
+

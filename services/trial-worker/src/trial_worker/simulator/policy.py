@@ -5,8 +5,8 @@ second VAD against Gemini's semantic VAD creates a false-positive race — §8
 corruption type 2). Turn-taking is playout-driven: the simulator speaks when
 
 (a) the playback clock reports agent speech end + a persona-dependent gap,
-    now drawn log-normal inside the persona band (D-GAPS) instead of
-    uniformly — real gaps cluster near the middle with an occasional tail;
+    drawn log-normal inside the persona band (D-GAPS) or via Ex-Gaussian FTO
+    sampling (biological ~200 ms modal gap with positive skewness);
 (b) a barge-in trigger fires (scripted hook and/or spontaneous, Phase 11 +
     D-BARGEIN), or
 (c) an agent-silence timeout elapses (agent never responded; take the turn
@@ -21,6 +21,7 @@ from __future__ import annotations
 import enum
 import math
 import random
+import re
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
@@ -57,6 +58,78 @@ _SPONTANEOUS_FRACTION_RANGE = (0.15, 0.6)
 
 #: Short acknowledgment tokens spoken during agent playout (D-BACKCHANNEL).
 BACKCHANNEL_TOKENS: tuple[str, ...] = ("mm-hm", "yeah", "okay", "right")
+
+#: Regex matching alphanumeric entities (e.g., flight numbers "UA482", confirmation
+#: codes "X9K2L", policy numbers "POL-481920", or long digit runs >= 5 digits).
+_ALPHANUMERIC_ENTITY_RE = re.compile(
+    r"\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{3,}\b|\b\d{5,}\b"
+)
+
+
+def has_alphanumeric_entity(text: str | None) -> bool:
+    """True if text contains long alphanumeric entities (codes, IDs, digit runs)."""
+    if not text:
+        return False
+    return bool(_ALPHANUMERIC_ENTITY_RE.search(text))
+
+
+def cognitive_think_pause(rng: random.Random | None = None) -> float:
+    """Draw a 2-4 s cognitive think-pause (in ms) when looking up/reciting entities."""
+    r = random.Random() if rng is None else rng
+    return r.uniform(*_THINK_PAUSE_RANGE_MS)
+
+
+def ex_gaussian_variate(
+    rng: random.Random,
+    mu: float = 150.0,
+    sigma: float = 80.0,
+    tau: float = 350.0,
+) -> float:
+    """Draw one sample from an Ex-Gaussian (Exponentially Modified Gaussian) distribution.
+
+    Z = X + Y where X ~ N(mu, sigma^2) and Y ~ Exp(1/tau).
+    Target defaults (mu=150 ms, sigma=80 ms, tau=350 ms) yield the biological
+    ~200 ms modal gap with human-like positive skewness.
+    """
+    x = rng.gauss(mu, sigma)
+    y = rng.expovariate(1.0 / tau) if tau > 0.0 else 0.0
+    return x + y
+
+
+def sample_fto(
+    rng: random.Random | int | str | None = None,
+    *,
+    mu: float = 150.0,
+    sigma: float = 80.0,
+    tau: float = 350.0,
+    dialog_act: str | None = None,
+    min_gap_ms: float = 0.0,
+    max_gap_ms: float = 4000.0,
+) -> float:
+    """Sample a Floor Transfer Offset (FTO) turn delay in ms.
+
+    Targets the biological ~200 ms modal gap with positive skewness
+    (mu=150 ms, sigma=80 ms, tau=350 ms).
+
+    Conditioned on dialog_act (if specified):
+      - "confirmation" / "answer" / "fast" / "agree": tighter, faster response (100-300 ms).
+      - "dispreferred" / "refusal" / "correction" / "disagree": delayed response (700-1200 ms).
+      - default / neutral: biological ~200 ms modal gap.
+    """
+    if rng is None:
+        r = random.Random()
+    elif isinstance(rng, (int, str)):
+        r = random.Random(rng)
+    else:
+        r = rng
+
+    if dialog_act in ("confirmation", "answer", "fast", "agree"):
+        mu, sigma, tau = 100.0, 40.0, 150.0
+    elif dialog_act in ("dispreferred", "refusal", "correction", "disagree"):
+        mu, sigma, tau = 500.0, 100.0, 400.0
+
+    val = ex_gaussian_variate(r, mu=mu, sigma=sigma, tau=tau)
+    return float(min(max(val, min_gap_ms), max_gap_ms))
 
 
 def gap_range_for_persona(persona: Persona | None) -> tuple[int, int]:
@@ -131,6 +204,8 @@ class TurnPolicy:
         fast_response_prob: float = 0.10,
         spontaneous_barge_in_prob: float = 0.0,
         noise_severity: float = 0.0,
+        use_fto: bool = False,
+        fto_params: tuple[float, float, float] = (150.0, 80.0, 350.0),
     ) -> None:
         """
         Args:
@@ -161,6 +236,9 @@ class TurnPolicy:
                 :attr:`effective_spontaneous_prob`), widens think-pause odds
                 by ``x(1 + severity)``, and lowers the fast-response floor
                 from 80 ms toward 60 ms. 0 keeps legacy behavior exactly.
+            use_fto: when True, gap draws sample from the Ex-Gaussian FTO
+                distribution targeting biological ~200 ms modal turn-taking.
+            fto_params: (mu, sigma, tau) parameters for Ex-Gaussian sampling.
         """
         self._clock = clock
         self._gap_range_ms = gap_ms if gap_ms is not None else gap_range_for_persona(persona)
@@ -172,6 +250,8 @@ class TurnPolicy:
         self.fast_response_prob = fast_response_prob
         self.spontaneous_barge_in_prob = spontaneous_barge_in_prob
         self.noise_severity = min(max(noise_severity, 0.0), 1.0)
+        self._use_fto = use_fto
+        self._fto_params = fto_params
 
     @property
     def gap_range_ms(self) -> tuple[int, int]:
@@ -190,14 +270,51 @@ class TurnPolicy:
         scaled = self.spontaneous_barge_in_prob * (0.5 + 2.5 * self.noise_severity)
         return min(max(scaled, 0.0), _MAX_EFFECTIVE_SPONTANEOUS_PROB)
 
-    def next_gap_ms(self) -> float:
+    def sample_fto(
+        self,
+        dialog_act: str | None = None,
+        *,
+        min_gap_ms: float = 0.0,
+        max_gap_ms: float = 4000.0,
+    ) -> float:
+        """Sample an Ex-Gaussian FTO turn delay using this policy's seeded RNG."""
+        mu, sigma, tau = self._fto_params
+        return sample_fto(
+            self._rng,
+            mu=mu,
+            sigma=sigma,
+            tau=tau,
+            dialog_act=dialog_act,
+            min_gap_ms=min_gap_ms,
+            max_gap_ms=max_gap_ms,
+        )
+
+    def next_gap_ms(
+        self,
+        *,
+        has_alphanumeric: bool = False,
+        text: str | None = None,
+        dialog_act: str | None = None,
+        use_fto: bool | None = None,
+    ) -> float:
         """Draw the next persona gap (seeded-deterministic sequence, D-GAPS).
 
-        Base draw is log-normal clipped to the persona band (median at the
-        geometric center); with the (noise-widened) think-pause probability it
-        is replaced by a long 2–4 s pause, with ``fast_response_prob`` it
-        drops below the band minimum down to the noise-scaled floor.
+        - If ``has_alphanumeric`` is True or ``text`` contains an alphanumeric entity,
+          returns a cognitive think-pause (2–4 s) for lookup/recitation.
+        - If ``use_fto`` is True (or policy enabled with use_fto=True), samples
+          from the biological Ex-Gaussian FTO distribution (~200 ms modal gap).
+        - Otherwise: base draw is log-normal clipped to the persona band (median at the
+          geometric center); with the (noise-widened) think-pause probability it
+          is replaced by a long 2–4 s pause, with ``fast_response_prob`` it
+          drops below the band minimum down to the noise-scaled floor.
         """
+        if has_alphanumeric or has_alphanumeric_entity(text):
+            return self._rng.uniform(*_THINK_PAUSE_RANGE_MS)
+
+        should_fto = self._use_fto if use_fto is None else use_fto
+        if should_fto:
+            return self.sample_fto(dialog_act=dialog_act)
+
         lo, hi = self._gap_range_ms
         think_prob = self.think_pause_prob * (1.0 + self.noise_severity)
         roll = self._rng.random()
@@ -235,6 +352,9 @@ class TurnPolicy:
         playout: AgentPlayout,
         *,
         utterance_duration_ms: float | None = None,
+        has_alphanumeric: bool = False,
+        text: str | None = None,
+        dialog_act: str | None = None,
     ) -> TurnTrigger:
         """Block until it is the simulator's turn to speak.
 
@@ -244,6 +364,9 @@ class TurnPolicy:
                 current utterance, required only for the barge-in path (the
                 bus cannot always know total duration up front; explicit
                 input keeps the math honest). Ignored when no barge-in fires.
+            has_alphanumeric: True if caller is looking up/reciting alphanumeric code.
+            text: optional caller text to inspect for alphanumeric entities.
+            dialog_act: optional dialog act conditioning for turn delay.
         """
         if not playout.is_playing and not await self._wait_for_speech_start(playout):
             return TurnTrigger.AGENT_SILENT_TIMEOUT
@@ -259,7 +382,8 @@ class TurnPolicy:
                 return TurnTrigger.BARGE_IN
 
         await playout.wait_agent_speech_end()
-        await self._clock.sleep_ms(self.next_gap_ms())
+        gap = self.next_gap_ms(has_alphanumeric=has_alphanumeric, text=text, dialog_act=dialog_act)
+        await self._clock.sleep_ms(gap)
         return TurnTrigger.AGENT_FINISHED
 
     async def _wait_for_speech_start(self, playout: AgentPlayout) -> bool:
@@ -277,6 +401,10 @@ class TurnPolicy:
 class BackchannelPolicy:
     """Short acknowledgment tokens spoken during agent playout (D-BACKCHANNEL).
 
+    Acts as a micro-continuer engine: emits low-intensity acknowledgments ("mm-hm",
+    "yeah", "okay", "right") during agent speech without seizing the floor or
+    interrupting the agent.
+
     ``prob=0`` (default) keeps the old zero-backchannel behavior; trials flip
     it on behind the ``enable_backchannels`` flag so metrics can't silently
     shift. Draws come from the injected seeded RNG only when consulted.
@@ -284,17 +412,66 @@ class BackchannelPolicy:
 
     tokens: tuple[str, ...] = BACKCHANNEL_TOKENS
 
-    def __init__(self, rng: random.Random, prob: float = 0.0) -> None:
+    def __init__(
+        self,
+        rng: random.Random | str | int,
+        prob: float = 0.0,
+        *,
+        tokens: tuple[str, ...] = BACKCHANNEL_TOKENS,
+        intensity: float = 0.5,
+    ) -> None:
         """
         Args:
             rng: seeded source of randomness (per trial).
             prob: chance per consultation of emitting a backchannel token.
+            tokens: tuple of short micro-continuer acknowledgment tokens.
+            intensity: low-intensity delivery volume/emphasis scale (0.0 to 1.0).
         """
-        self._rng = rng
+        if isinstance(rng, (str, int)):
+            self._rng = random.Random(rng)
+        else:
+            self._rng = rng
         self.prob = prob
+        self.tokens = tokens
+        self.intensity = min(max(intensity, 0.0), 1.0)
 
-    def maybe(self) -> str | None:
-        """A short token ("mm-hm" ...) or ``None`` this time."""
-        if self._rng.random() >= self.prob:
+    def maybe(self, monologue_duration_ms: float | None = None) -> str | None:
+        """A short token ("mm-hm" ...) or ``None`` this time.
+
+        If ``monologue_duration_ms`` is provided, evaluates whether the agent
+        has spoken long enough (>3 s) to scale the micro-continuer probability.
+        """
+        effective_prob = self.prob
+        if monologue_duration_ms is not None and monologue_duration_ms > 3000.0:
+            scaling = min(1.0 + (monologue_duration_ms - 3000.0) / 4000.0, 2.0)
+            effective_prob = min(self.prob * scaling, 0.85)
+
+        if self._rng.random() >= effective_prob:
             return None
         return self._rng.choice(self.tokens)
+
+    def should_backchannel(
+        self,
+        monologue_duration_ms: float,
+        cadence_ms: float = 4000.0,
+    ) -> bool:
+        """Check whether a micro-continuer should fire during an ongoing monologue."""
+        if monologue_duration_ms < 2500.0 or self.prob <= 0.0:
+            return False
+        return self._rng.random() < self.prob
+
+    def schedule_backchannel(
+        self,
+        utterance_duration_ms: float,
+        min_offset_ms: float = 1200.0,
+    ) -> float | None:
+        """Schedule the playout offset (in ms) for a micro-continuer acknowledgment.
+
+        Returns offset in ms from utterance onset, or None if no continuer fires.
+        Never places acknowledgment at the very beginning or end of utterance
+        to prevent accidental barge-in or floor collision.
+        """
+        if utterance_duration_ms < 2500.0 or self._rng.random() >= self.prob:
+            return None
+        latest_offset = max(min_offset_ms + 100.0, utterance_duration_ms - 600.0)
+        return self._rng.uniform(min_offset_ms, latest_offset)

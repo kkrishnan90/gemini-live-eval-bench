@@ -10,7 +10,13 @@ from pathlib import Path
 
 import numpy as np
 from audiobus.downlink import EARPIECE_GAIN_DB, make_downlink_renderer
-from audiobus.recorder import ChannelRecorder, JsonlEventSink, TrialRecorder
+from audiobus.recorder import (
+    DEFAULT_COMFORT_NOISE_DBFS,
+    ChannelRecorder,
+    JsonlEventSink,
+    TrialRecorder,
+    apply_telephony_filter,
+)
 from audiobus.types import SAMPLE_RATE_AGENT, SAMPLE_RATE_USER, EventSink, VirtualClock
 from eval_schemas import BusEvent
 
@@ -611,3 +617,228 @@ def test_record_user_tolerates_normal_grid_cadence(tmp_path: Path) -> None:
     # only close-time session padding follows (t=300 ms)
     assert params.nframes == int(300 * 16)
     assert np.all(frames[lead + 640 :] == 0)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 ACRE: Comfort Noise / Room Tone Tests
+# ---------------------------------------------------------------------------
+
+
+class TestComfortNoise:
+    def test_comfort_noise_level_and_frame_count(self, tmp_path: Path) -> None:
+        """Comfort noise write_silence generates exact frames with calibrated RMS level (~-55 dBFS)."""
+        for rate, expected_frames in ((16_000, 16_000), (24_000, 24_000)):
+            path = tmp_path / f"comfort_{rate}.wav"
+            rec = ChannelRecorder(path, rate, comfort_noise_dbfs=-55.0, seed=42)
+            rec.write_silence(1000.0)  # 1 second
+            rec.close()
+
+            params, payload = read_wav(path)
+            assert params.nframes == expected_frames
+            samples = np.frombuffer(payload, dtype=np.int16).astype(np.float64)
+            # Must NOT be digital silence
+            assert not np.all(samples == 0)
+            # Level in dBFS: 20 * log10(rms / 32768)
+            measured_rms = float(np.sqrt(np.mean(samples**2)))
+            measured_dbfs = 20.0 * np.log10(measured_rms / 32768.0)
+            assert -58.0 <= measured_dbfs <= -52.0, (
+                f"Expected ~-55 dBFS, got {measured_dbfs:.2f} dBFS at {rate} Hz"
+            )
+
+    def test_comfort_noise_filter_continuity_no_boundary_click(self, tmp_path: Path) -> None:
+        """Sequential write_silence calls preserve filter state across chunk boundaries."""
+        path = tmp_path / "continuity.wav"
+        rec = ChannelRecorder(path, 16_000, comfort_noise_dbfs=-55.0, seed=123)
+        # Write 500 ms in 100 ms increments
+        for _ in range(5):
+            rec.write_silence(100.0)
+        rec.close()
+
+        _, payload = read_wav(path)
+        samples = np.frombuffer(payload, dtype=np.int16).astype(np.float64)
+        assert len(samples) == 8000  # 500 ms at 16 kHz
+
+        # Check sample-to-sample diffs across boundaries (1600, 3200, 4800, 6400)
+        # Lowpass/bandpass noise has smooth sample-to-sample transitions; no step jumps > 200
+        for boundary in (1600, 3200, 4800, 6400):
+            step = abs(samples[boundary] - samples[boundary - 1])
+            assert step < 300, f"Discontinuity at boundary {boundary}: jump {step}"
+
+    def test_comfort_noise_seed_determinism(self, tmp_path: Path) -> None:
+        """Identical seed produces identical room tone; different seed produces different tone."""
+        path_a = tmp_path / "seed_a.wav"
+        path_a2 = tmp_path / "seed_a2.wav"
+        path_b = tmp_path / "seed_b.wav"
+
+        for p, s in ((path_a, 7), (path_a2, 7), (path_b, 99)):
+            rec = ChannelRecorder(p, 16_000, comfort_noise_dbfs=-55.0, seed=s)
+            rec.write_silence(200.0)
+            rec.close()
+
+        _, payload_a = read_wav(path_a)
+        _, payload_a2 = read_wav(path_a2)
+        _, payload_b = read_wav(path_b)
+
+        assert payload_a == payload_a2
+        assert payload_a != payload_b
+
+    def test_write_silence_call_level_override(self, tmp_path: Path) -> None:
+        """Calling write_silence(..., comfort_noise_dbfs=...) overrides instance default."""
+        path = tmp_path / "override.wav"
+        rec = ChannelRecorder(path, 16_000)  # default: None (digital zero)
+        rec.write_silence(100.0)  # writes zeros
+        rec.write_silence(100.0, comfort_noise_dbfs=-55.0)  # writes comfort noise
+        rec.close()
+
+        _, payload = read_wav(path)
+        samples = np.frombuffer(payload, dtype=np.int16)
+        # First 100 ms (1600 samples) must be all zeros
+        assert np.all(samples[:1600] == 0)
+        # Second 100 ms (1600 samples) must have comfort noise
+        assert not np.all(samples[1600:] == 0)
+        rms_val = np.sqrt(np.mean(samples[1600:].astype(np.float64) ** 2))
+        assert rms_val > 10.0
+
+    def test_trial_recorder_with_comfort_noise(self, tmp_path: Path) -> None:
+        """TrialRecorder(comfort_noise_dbfs=-55.0) injects room tone into silence gaps across all legs."""
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-comfort"
+        rec = TrialRecorder(trial_dir, clock, comfort_noise_dbfs=-55.0, seed=10)
+
+        # Record 100 ms user audio at t=200 ms (so 0..200 ms is silence)
+        clock.advance(200.0)
+        rec.record_user(sine_pcm(440.0, 100, SAMPLE_RATE_USER))
+        clock.advance(100.0)
+        rec.close()
+
+        for filename in ("user.wav", "agent.wav", "agent_heard.wav", "user_dry.wav"):
+            _, payload = read_wav(trial_dir / filename)
+            samples = np.frombuffer(payload, dtype=np.int16).astype(np.float64)
+            # Must contain non-zero comfort noise
+            assert not np.all(samples == 0), f"{filename} should contain comfort noise"
+            measured_rms = float(np.sqrt(np.mean(samples**2)))
+            assert measured_rms > 10.0, f"{filename} RMS {measured_rms} is too low"
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 ACRE: Spatial Binaural Master & Telephony Bandpass Tests
+# ---------------------------------------------------------------------------
+
+
+class TestSpatialBinauralMaster:
+    def test_spatial_master_stereo_output_and_manifest(self, tmp_path: Path) -> None:
+        """TrialRecorder with spatial_master=True or binaural_master=True outputs 2-channel master."""
+        for flag_name, kwargs in (
+            ("spatial", {"spatial_master": True}),
+            ("binaural", {"binaural_master": True}),
+        ):
+            clock = VirtualClock()
+            trial_dir = tmp_path / f"trial-{flag_name}"
+            rec = TrialRecorder(trial_dir, clock, **kwargs)
+
+            rec.record_user(sine_pcm(440.0, 200, SAMPLE_RATE_USER))
+            clock.advance(100.0)
+            rec.record_agent(sine_pcm(880.0, 200, SAMPLE_RATE_AGENT), start_ms=100.0)
+            clock.advance(200.0)
+            rec.close()
+
+            cparams, _ = read_wav(trial_dir / "conversation.wav")
+            assert cparams.nchannels == 2
+            assert cparams.framerate == SAMPLE_RATE_AGENT
+
+            manifest = json.loads((trial_dir / "manifest.json").read_text())
+            assert manifest["channels"]["conversation"]["channels"] == 2
+            assert manifest["channels"]["conversation"]["filename"] == "conversation.wav"
+
+    def test_spatial_crossfeed_agent_source(self, tmp_path: Path) -> None:
+        """Agent source is primarily on Left channel with 0.35x crossfeed (0.4 ms delay) on Right."""
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-spatial-agent"
+        rec = TrialRecorder(trial_dir, clock, spatial_master=True)
+
+        # Agent only (500 Hz tone, 24 kHz)
+        agent_pcm = sine_pcm(500.0, 300, SAMPLE_RATE_AGENT)
+        rec.record_agent(agent_pcm, start_ms=0.0)
+        clock.advance(300.0)
+        rec.close()
+
+        with wave.open(str(trial_dir / "conversation.wav"), "rb") as w:
+            frames = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, 2)
+
+        # Left = direct agent; Right = 0.35 * agent (delayed 0.4 ms = 10 samples)
+        # Skip filter onset transient (first 100 samples)
+        interior = frames[200:5000].astype(np.float64)
+        left_rms = np.sqrt(np.mean(interior[:, 0] ** 2))
+        right_rms = np.sqrt(np.mean(interior[:, 1] ** 2))
+
+        assert left_rms > 0
+        assert right_rms > 0
+        # Right / Left ratio should be approximately 0.35 (within ±0.08 due to telephony filtering)
+        ratio = right_rms / left_rms
+        assert 0.28 <= ratio <= 0.42, f"Expected crossfeed ratio ~0.35, got {ratio:.3f}"
+
+        # Check the 10-sample delay (0.4 ms at 24 kHz) on the initial rise
+        # The right channel rise must start after the left channel rise
+        left_signal = np.abs(frames[:100, 0])
+        right_signal = np.abs(frames[:100, 1])
+        left_onset = np.where(left_signal > 500)[0][0]
+        right_onset = np.where(right_signal > 500 * 0.35)[0][0]
+        assert right_onset >= left_onset + 8, (
+            f"Expected ~10 samples delay on right channel, got left={left_onset}, right={right_onset}"
+        )
+
+    def test_spatial_crossfeed_user_source(self, tmp_path: Path) -> None:
+        """User source is primarily on Right channel with 0.35x crossfeed (0.4 ms delay) on Left."""
+        clock = VirtualClock()
+        trial_dir = tmp_path / "trial-spatial-user"
+        rec = TrialRecorder(trial_dir, clock, binaural_master=True)
+
+        # User only (500 Hz tone, 16 kHz)
+        user_pcm = sine_pcm(500.0, 300, SAMPLE_RATE_USER)
+        rec.record_user(user_pcm)
+        clock.advance(300.0)
+        rec.close()
+
+        with wave.open(str(trial_dir / "conversation.wav"), "rb") as w:
+            frames = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, 2)
+
+        # Right = direct user; Left = 0.35 * user (delayed 0.4 ms = 10 samples)
+        interior = frames[200:5000].astype(np.float64)
+        left_rms = np.sqrt(np.mean(interior[:, 0] ** 2))
+        right_rms = np.sqrt(np.mean(interior[:, 1] ** 2))
+
+        assert left_rms > 0
+        assert right_rms > 0
+        ratio = left_rms / right_rms
+        assert 0.28 <= ratio <= 0.42, f"Expected crossfeed ratio ~0.35, got {ratio:.3f}"
+
+
+class TestTelephonyBandpassWarmth:
+    def test_telephony_filter_attenuates_out_of_band(self) -> None:
+        """Telephony filter preserves 300-3400 Hz and attenuates <300 Hz and >3400 Hz."""
+        sample_rate = 24_000
+        n_samples = 24_000  # 1 second
+
+        def steady_ratio(freq_hz: float) -> float:
+            t = np.arange(n_samples) / sample_rate
+            sine_wave = np.sin(2 * np.pi * freq_hz * t) * 10000.0
+            filtered = apply_telephony_filter(sine_wave, sample_rate)
+            # Skip first 1000 samples for filter transient settling
+            return float(np.sqrt(np.mean(filtered[1000:] ** 2)) / np.sqrt(np.mean(sine_wave[1000:] ** 2)))
+
+        in_band_gain = steady_ratio(1000.0)
+        low_out_gain = steady_ratio(80.0)
+        high_out_gain = steady_ratio(6000.0)
+
+        # In-band (1 kHz) passes with near unit gain (+ warmth)
+        assert 0.95 <= in_band_gain <= 1.25
+        # 80 Hz is heavily attenuated (>15 dB attenuation relative to in-band)
+        assert low_out_gain < 0.2 * in_band_gain
+        # 6000 Hz is heavily attenuated (>15 dB attenuation relative to in-band)
+        assert high_out_gain < 0.2 * in_band_gain
+
+    def test_telephony_filter_empty_input(self) -> None:
+        """apply_telephony_filter handles empty array gracefully."""
+        res = apply_telephony_filter(np.array([], dtype=np.float64))
+        assert len(res) == 0
+

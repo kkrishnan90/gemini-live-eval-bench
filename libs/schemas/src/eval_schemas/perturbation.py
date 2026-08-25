@@ -17,8 +17,15 @@ class DegradationSpec(StrictModel):
     """Channel degradation: telephony round-trip plus lossy-network profile."""
 
     mulaw_8k: bool = False
+    amr_wb: bool = False  # AMR-WB wideband codec simulation
+    codec: str | None = None  # explicit codec tier: "mulaw", "g711", "alaw", "amr-wb"
     drop_pct: float = 0.0  # stochastic chunk drops, e.g. 0.5-2.0
+    burst_loss: bool = False  # Gilbert-Elliott 2-state Markov burst packet loss
+    loss_model: str = "bernoulli"  # "bernoulli" or "gilbert_elliott"
+    p_gb: float = 0.0  # Gilbert-Elliott P(Good -> Bad) transition probability
+    p_bg: float = 0.0  # Gilbert-Elliott P(Bad -> Good) transition probability
     jitter_ms: float = 0.0  # +/- jitter, e.g. 20-60
+    jitter_profile: str = "uniform"  # "uniform", "voip", "cellular"
     volume_fluctuation: bool = False  # G1: slow seeded gain wander within +/-3 dB
 
 

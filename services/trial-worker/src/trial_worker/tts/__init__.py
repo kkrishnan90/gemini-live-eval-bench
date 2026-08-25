@@ -7,7 +7,11 @@ PCM ready for the uphill audio bus.
 
 from trial_worker.tts.base import TtsAdapter, TtsError, VoiceProfile
 from trial_worker.tts.chirp3 import Chirp3Adapter
-from trial_worker.tts.gemini_tts import DEFAULT_GEMINI_TTS_MODEL, GeminiTtsAdapter
+from trial_worker.tts.gemini_tts import (
+    DEFAULT_GEMINI_TTS_MODEL,
+    GeminiTtsAdapter,
+    TtsStyleConfig,
+)
 from trial_worker.tts.registry import DEFAULT_PROFILE_NAME, VoiceRegistry, make_adapter
 
 __all__ = [
@@ -17,6 +21,7 @@ __all__ = [
     "GeminiTtsAdapter",
     "TtsAdapter",
     "TtsError",
+    "TtsStyleConfig",
     "VoiceProfile",
     "VoiceRegistry",
     "make_adapter",

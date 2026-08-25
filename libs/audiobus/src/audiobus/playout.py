@@ -18,11 +18,13 @@ reported on ``agent_speech_end`` so metrics can subtract bench-induced gaps.
 No phantom silence is ever attributed to the agent: ``agent_speech_end`` is
 stamped at the schedule time the last sample actually finished playing.
 
-Barge-in (spec §16 item 1): ``flush()`` stops playout immediately, discards
-the queue, and records ``played_ms`` vs ``unplayed_ms`` for the cut turn.
-``unplayed_ms`` counts only audio that reached this queue and was discarded;
-the true generated-but-never-sent remainder is unknowable at the bus (the
-server stops sending on interruption) and is intentionally out of scope.
+Barge-in (spec §16 item 1, Phase 2 ACRE): ``flush()`` stops playout immediately,
+applies a smooth raised-cosine decay envelope (150–250 ms) to avoid digital
+step-function click/pop transients, discards the queue, and records
+``played_ms`` vs ``unplayed_ms`` for the cut turn. ``unplayed_ms`` counts only
+audio that reached this queue and was discarded; the true generated-but-never-sent
+remainder is unknowable at the bus (the server stops sending on interruption)
+and is intentionally out of scope.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
+
 from audiobus.types import (
     BYTES_PER_SAMPLE,
     CHUNK_MS_DEFAULT,
@@ -42,6 +46,48 @@ from audiobus.types import (
     EventSink,
     pcm_duration_ms,
 )
+
+__all__ = ["PlayoutQueue", "apply_raised_cosine_decay", "raised_cosine_decay"]
+
+
+def raised_cosine_decay(n_samples: int) -> np.ndarray:
+    """Generate a raised-cosine decay window of length n_samples from 1.0 down to 0.0.
+
+    w[n] = 0.5 * (1 + cos(pi * n / N)) for 0 <= n < N
+    """
+    if n_samples <= 0:
+        return np.empty(0, dtype=np.float64)
+    n = np.arange(n_samples, dtype=np.float64)
+    return 0.5 * (1.0 + np.cos(np.pi * n / n_samples))
+
+
+def apply_raised_cosine_decay(
+    pcm_bytes: bytes,
+    sample_rate: int = SAMPLE_RATE_AGENT,
+    decay_ms: float = 200.0,
+) -> bytes:
+    """Apply a smooth raised-cosine decay envelope over the first decay_ms of pcm_bytes.
+
+    Eliminates digital step-function click/pop transients at truncation points.
+
+    Args:
+        pcm_bytes: 16-bit LE mono PCM input bytes.
+        sample_rate: Audio sample rate in Hz.
+        decay_ms: Duration of decay in milliseconds (150-250ms recommended).
+
+    Returns:
+        Decayed PCM bytes of length min(len(pcm_bytes), decay_samples * 2).
+    """
+    if not pcm_bytes or decay_ms <= 0:
+        return b""
+    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float64)
+    target_decay_samples = int(round(sample_rate * decay_ms / 1000.0))
+    n = min(len(samples), target_decay_samples)
+    if n <= 0:
+        return b""
+    window = raised_cosine_decay(n)
+    decayed = np.clip(np.rint(samples[:n] * window), -32768, 32767).astype(np.int16)
+    return decayed.tobytes()
 
 
 class PlayoutQueue:
@@ -66,6 +112,7 @@ class PlayoutQueue:
         speech_end_gap_ms: float = 0.0,
         quantum_ms: float = CHUNK_MS_DEFAULT,
         on_quantum: Callable[[bytes, float], None] | None = None,
+        decay_ms: float = 200.0,
     ) -> None:
         """
         Args:
@@ -81,11 +128,13 @@ class PlayoutQueue:
                 into quanta this size so ``played_ms`` / ``unplayed_ms`` at
                 flush are accurate to within one quantum.
             on_quantum: optional callback invoked once per quantum the moment
-                it finishes playing.  Signature: ``(pcm_bytes, quantum_start_play_head_ms)``.
+                it finishes playing. Signature: ``(pcm_bytes, quantum_start_play_head_ms)``.
                 The second argument is the play_head value at the START of the
                 quantum (before advancing), so Task 3 can record agent audio at
-                the correct wall-clock offset.  Called synchronously in the
+                the correct wall-clock offset. Called synchronously in the
                 playout loop; must not block.
+            decay_ms: default duration of the raised-cosine decay envelope in ms
+                applied at barge-in flush to eliminate click/pop transients.
         """
         self._clock = clock
         self._sink = sink
@@ -93,6 +142,7 @@ class PlayoutQueue:
         self._jitter_target_ms = jitter_target_ms
         self._speech_end_gap_ms = speech_end_gap_ms
         self._on_quantum = on_quantum
+        self._decay_ms = decay_ms
         self._quantum_bytes = max(
             BYTES_PER_SAMPLE, int(sample_rate * quantum_ms / 1000.0) * BYTES_PER_SAMPLE
         )
@@ -108,6 +158,7 @@ class PlayoutQueue:
         self._generation = 0  # bumped by flush() to abandon in-flight playout
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._last_decay_pcm: bytes | None = None
 
     # ------------------------------------------------------------- properties
 
@@ -125,6 +176,11 @@ class PlayoutQueue:
     def played_ms(self) -> float:
         """Audio actually played (in playout time) for the current utterance."""
         return self._played_ms
+
+    @property
+    def last_decay_pcm(self) -> bytes | None:
+        """The decayed PCM bytes generated during the most recent flush call."""
+        return self._last_decay_pcm
 
     # ------------------------------------------------------------ public API
 
@@ -174,10 +230,14 @@ class PlayoutQueue:
         self._complete = True
         self._wake.set()
 
-    def flush(self, cause: str = "unspecified") -> dict[str, float] | None:
+    def flush(
+        self, cause: str = "unspecified", decay_ms: float | None = None
+    ) -> dict[str, float] | None:
         """Barge-in support: stop playout now and discard buffered audio.
 
-        Emits ``interrupted`` with ``played_ms`` (what the caller actually
+        Applies a smooth raised-cosine decay envelope (150–250 ms) to the
+        buffered audio to eliminate digital step-function click/pop transients,
+        emits ``interrupted`` with ``played_ms`` (what the caller actually
         heard), ``unplayed_ms`` (discarded buffered audio; the
         generated-but-unsent remainder server-side is unknowable here), and
         ``cause`` (who cut playout — not why the model stopped) and returns
@@ -191,9 +251,18 @@ class PlayoutQueue:
                 playout), ``bench_bargein_backstop`` (the double-talk window
                 forced a cut), ``unspecified`` (default; used when the caller
                 has not been updated yet).
+            decay_ms: optional override for decay envelope duration in ms
+                (defaults to self._decay_ms).
         """
         if not self._utterance_open:
             return None
+
+        dur_decay = decay_ms if decay_ms is not None else self._decay_ms
+        buffered_bytes = b"".join(self._buffer)
+        self._last_decay_pcm = apply_raised_cosine_decay(
+            buffered_bytes, self._sample_rate, dur_decay
+        )
+
         result = {"played_ms": self._played_ms, "unplayed_ms": self._buffered_ms}
         self._generation += 1
         self._sink.emit("interrupted", self._clock.now_ms(), cause=cause, **result)

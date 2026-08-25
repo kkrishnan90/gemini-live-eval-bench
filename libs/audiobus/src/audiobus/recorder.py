@@ -15,6 +15,15 @@ accumulating float. ``write_silence`` rounds the requested duration to the
 nearest whole frame (Python ``round``, ties-to-even); at 16 kHz one frame is
 0.0625 ms so the worst-case rounding error is ~31 µs per call and it never
 accumulates.
+
+Phase 2 (ACRE - Acoustic Continuity & Realism Engine):
+- Comfort Noise / Ambient Room Tone generation: injects continuous low-level
+  filtered room tone (-55 dBFS pink/brown/air noise) to eliminate guillotine
+  digital silence while maintaining sample-rate consistency and timeline alignment.
+- Binaural Spatial Crossfeed mixing: creates realistic binaural separation with
+  interaural time delay (Δt = +0.4 ms) and crossfeed attenuation (0.35).
+- Telephony bandpass filtering (300 Hz - 3400 Hz) with subtle warmth for
+  deployment-faithful phone acoustics.
 """
 
 from __future__ import annotations
@@ -27,7 +36,7 @@ from typing import Any
 
 import numpy as np
 from eval_schemas import BusEvent
-from scipy.signal import resample_poly
+from scipy.signal import butter, lfilter, resample_poly
 
 from .types import (
     BYTES_PER_SAMPLE,
@@ -36,7 +45,37 @@ from .types import (
     Clock,
 )
 
-__all__ = ["ChannelRecorder", "JsonlEventSink", "TrialRecorder"]
+__all__ = [
+    "DEFAULT_COMFORT_NOISE_DBFS",
+    "ChannelRecorder",
+    "JsonlEventSink",
+    "TrialRecorder",
+    "apply_telephony_filter",
+]
+
+DEFAULT_COMFORT_NOISE_DBFS: float = -55.0
+
+
+def apply_telephony_filter(
+    samples: np.ndarray, sample_rate: int = SAMPLE_RATE_AGENT
+) -> np.ndarray:
+    """Apply telephony bandpass (300 Hz to 3400 Hz) with subtle warmth.
+
+    Passband: 300 - 3400 Hz (2nd-order Butterworth).
+    Subtle warmth: low-mid emphasis around 400-600 Hz to emulate phone acoustics.
+    """
+    if len(samples) == 0:
+        return samples
+    nyquist = sample_rate / 2.0
+    low = 300.0 / nyquist
+    high = 3400.0 / nyquist
+    b, a = butter(2, [low, high], btype="bandpass")
+    filtered = lfilter(b, a, samples)
+    # Subtle warmth: gentle low-mid coloring (1st-order lowpass at 600 Hz)
+    bw, aw = butter(1, 600.0 / nyquist, btype="lowpass")
+    warmth = lfilter(bw, aw, filtered)
+    out = filtered + 0.12 * warmth
+    return out
 
 
 class ChannelRecorder:
@@ -45,11 +84,21 @@ class ChannelRecorder:
     Frames are written incrementally; ``close()`` finalizes the RIFF header.
     Markers are (position_ms, label) pairs pinned to the exact write position
     at the time of the ``mark`` call.
+
+    Supports continuous comfort noise / ambient room tone generation on
+    ``write_silence`` to prevent digital silence clamping.
     """
 
-    def __init__(self, path: Path, sample_rate: int) -> None:
+    def __init__(
+        self,
+        path: Path,
+        sample_rate: int,
+        comfort_noise_dbfs: float | None = None,
+        seed: int | None = None,
+    ) -> None:
         self.path = Path(path)
         self.sample_rate = sample_rate
+        self.comfort_noise_dbfs = comfort_noise_dbfs
         self.markers: list[tuple[float, str]] = []
         self._frames_written = 0
         self._closed = False
@@ -57,6 +106,23 @@ class ChannelRecorder:
         self._wav.setnchannels(1)
         self._wav.setsampwidth(BYTES_PER_SAMPLE)
         self._wav.setframerate(sample_rate)
+
+        # Comfort noise / ambient room tone filter state
+        self._seed = seed
+        self._rng = np.random.default_rng(seed)
+        nyquist = sample_rate / 2.0
+        # 2nd-order bandpass 30 Hz - 500 Hz for warm room tone / air noise
+        low_cut = min(30.0 / nyquist, 0.49)
+        high_cut = min(500.0 / nyquist, 0.49)
+        if low_cut >= high_cut:
+            high_cut = min(0.49, low_cut * 2)
+        self._noise_b, self._noise_a = butter(2, [low_cut, high_cut], btype="bandpass")
+        self._noise_zi = np.zeros(max(len(self._noise_a), len(self._noise_b)) - 1)
+        # Compute filter theoretical unit-variance response RMS for level calibration
+        impulse = np.zeros(1024)
+        impulse[0] = 1.0
+        h = lfilter(self._noise_b, self._noise_a, impulse)
+        self._filter_gain = max(float(np.sqrt(np.sum(h**2))), 1e-6)
 
     @property
     def empty(self) -> bool:
@@ -80,16 +146,32 @@ class ChannelRecorder:
         self._wav.writeframes(pcm)
         self._frames_written += len(pcm) // BYTES_PER_SAMPLE
 
-    def write_silence(self, duration_ms: float) -> None:
-        """Append zeros for ``duration_ms``, rounded to the nearest frame.
+    def write_silence(self, duration_ms: float, comfort_noise_dbfs: float | None = None) -> None:
+        """Append comfort noise or zeros for ``duration_ms``, rounded to the nearest frame.
 
         Used to keep the WAV timeline aligned with the bus clock across gaps;
-        the caller decides when a gap occurred.
+        the caller decides when a gap occurred. If ``comfort_noise_dbfs`` (or instance
+        default ``self.comfort_noise_dbfs``) is set, continuous low-level filtered
+        room tone is injected instead of digital zeros.
         """
         frames = round(duration_ms * self.sample_rate / 1000.0)
         if frames <= 0:
             return
-        self._wav.writeframes(b"\x00" * (frames * BYTES_PER_SAMPLE))
+        level_dbfs = (
+            comfort_noise_dbfs if comfort_noise_dbfs is not None else self.comfort_noise_dbfs
+        )
+        if level_dbfs is None:
+            self._wav.writeframes(b"\x00" * (frames * BYTES_PER_SAMPLE))
+        else:
+            target_rms = 32768.0 * (10.0 ** (level_dbfs / 20.0))
+            raw_noise = self._rng.standard_normal(frames)
+            filtered, self._noise_zi = lfilter(
+                self._noise_b, self._noise_a, raw_noise, zi=self._noise_zi
+            )
+            # Scale to exact target RMS
+            scaled = filtered * (target_rms / self._filter_gain)
+            pcm_samples = np.clip(np.rint(scaled), -32768, 32767).astype(np.int16)
+            self._wav.writeframes(pcm_samples.tobytes())
         self._frames_written += frames
 
     def mark(self, label: str) -> float:
@@ -143,9 +225,10 @@ class TrialRecorder:
     pre-chain TTS truth), ``agent.wav`` (24 kHz, raw model audio as played),
     ``agent_heard.wav`` (24 kHz, raw agent PCM through the caller-heard
     downlink rendering), ``conversation.wav`` (24 kHz listening master — mono
-    dual-leg sum by default, legacy stereo matrix behind ``stereo_master``),
-    and ``bus_events.jsonl``; on ``close()`` finalizes all and writes
-    ``manifest.json`` describing them.
+    dual-leg sum by default, spatial/binaural crossfeed master with
+    ``spatial_master`` / ``binaural_master``, or legacy stereo matrix with
+    ``stereo_master``), and ``bus_events.jsonl``; on ``close()`` finalizes all
+    and writes ``manifest.json`` describing them.
     """
 
     USER_WAV = "user.wav"
@@ -163,6 +246,10 @@ class TrialRecorder:
         clock: Clock,
         downlink_transform: Callable[[bytes], bytes] | None = None,
         stereo_master: bool = False,
+        spatial_master: bool = False,
+        binaural_master: bool = False,
+        comfort_noise_dbfs: float | None = None,
+        seed: int = 42,
     ) -> None:
         self.dir_path = Path(dir_path)
         self.dir_path.mkdir(parents=True, exist_ok=True)
@@ -170,11 +257,35 @@ class TrialRecorder:
         self.start_time_ms = clock.now_ms()
         self.downlink_transform = downlink_transform
         self.stereo_master = stereo_master
+        self.spatial_master = spatial_master or binaural_master
+        self.binaural_master = self.spatial_master
+        self.comfort_noise_dbfs = comfort_noise_dbfs
+        self.seed = seed
         self._closed = False
-        self.user = ChannelRecorder(self.dir_path / self.USER_WAV, SAMPLE_RATE_USER)
-        self.agent = ChannelRecorder(self.dir_path / self.AGENT_WAV, SAMPLE_RATE_AGENT)
-        self.agent_heard = ChannelRecorder(self.dir_path / self.AGENT_HEARD_WAV, SAMPLE_RATE_AGENT)
-        self.user_dry = ChannelRecorder(self.dir_path / self.USER_DRY_WAV, SAMPLE_RATE_USER)
+        self.user = ChannelRecorder(
+            self.dir_path / self.USER_WAV,
+            SAMPLE_RATE_USER,
+            comfort_noise_dbfs=comfort_noise_dbfs,
+            seed=seed,
+        )
+        self.agent = ChannelRecorder(
+            self.dir_path / self.AGENT_WAV,
+            SAMPLE_RATE_AGENT,
+            comfort_noise_dbfs=comfort_noise_dbfs,
+            seed=seed + 1,
+        )
+        self.agent_heard = ChannelRecorder(
+            self.dir_path / self.AGENT_HEARD_WAV,
+            SAMPLE_RATE_AGENT,
+            comfort_noise_dbfs=comfort_noise_dbfs,
+            seed=seed + 2,
+        )
+        self.user_dry = ChannelRecorder(
+            self.dir_path / self.USER_DRY_WAV,
+            SAMPLE_RATE_USER,
+            comfort_noise_dbfs=comfort_noise_dbfs,
+            seed=seed + 3,
+        )
         self.events = JsonlEventSink(self.dir_path / self.EVENTS_JSONL)
         self.user_timeline_origin_ms: float = 0.0
         self._sealed_at_ms: float | None = None
@@ -259,17 +370,23 @@ class TrialRecorder:
         return pos
 
     def _generate_master(self) -> None:
-        """Generate conversation.wav, a diagnostic mono sum.
+        """Generate conversation.wav, a diagnostic mono sum or stereo/spatial master.
 
         Default: MONO dual-leg sum — ``clip(user_resampled_to_24k +
         agent_heard)`` sample-wise. This is a diagnostic mono sum of two different
         listening perspectives (model-ear user leg + caller-ear agent leg); NOT
-        a physically recordable signal. A true single-perspective master lands
-        in Phase 3. With ``stereo_master=True`` the legacy center-weighted matrix
-        is kept instead:
+        a physically recordable signal.
 
-        left  = 0.68 × user + 0.34 × agent_heard
-        right = 0.34 × user + 0.68 × agent_heard
+        With ``spatial_master=True`` or ``binaural_master=True``:
+        Binaural spatial crossfeed mixing with telephony bandpass (300-3400 Hz) and
+        subtle warmth:
+          Left  = S_agent + 0.35 * S_user(dt = +0.4 ms)
+          Right = S_user  + 0.35 * S_agent(dt = +0.4 ms)
+
+        With ``stereo_master=True``:
+        Legacy center-weighted matrix:
+          Left  = 0.68 * S_user + 0.34 * S_agent
+          Right = 0.34 * S_user + 0.68 * S_agent
 
         The user stream is resampled from 16 kHz to 24 kHz (3:2 polyphase) to
         match the agent channel's sample rate; all mixing is clipping-safe.
@@ -299,7 +416,30 @@ class TrialRecorder:
         elif len(a_samples) > target_len:
             a_samples = a_samples[:target_len]
 
-        if self.stereo_master:
+        if self.spatial_master or self.binaural_master:
+            u = u_resampled.astype(np.float64)
+            a = a_samples.astype(np.float64)
+            # Binaural spatial crossfeed mixing:
+            # Left  = S_agent + 0.35 * S_user(dt = +0.4 ms)
+            # Right = S_user  + 0.35 * S_agent(dt = +0.4 ms)
+            delay_samples = max(1, round(0.4 * SAMPLE_RATE_AGENT / 1000.0))  # 10 samples at 24 kHz
+            u_delayed = np.pad(u, (delay_samples, 0))[:target_len] if target_len > 0 else u
+            a_delayed = np.pad(a, (delay_samples, 0))[:target_len] if target_len > 0 else a
+
+            left = a + 0.35 * u_delayed
+            right = u + 0.35 * a_delayed
+
+            # Telephony bandpass filtering (300 Hz - 3400 Hz) with subtle warmth
+            left_filtered = apply_telephony_filter(left, SAMPLE_RATE_AGENT)
+            right_filtered = apply_telephony_filter(right, SAMPLE_RATE_AGENT)
+
+            left_out = np.clip(np.rint(left_filtered), -32768, 32767)
+            right_out = np.clip(np.rint(right_filtered), -32768, 32767)
+
+            master_frames = np.column_stack((left_out, right_out)).astype(np.int16).tobytes()
+            nchannels = 2
+            self._master_frames = len(left_out)
+        elif self.stereo_master:
             u = u_resampled.astype(np.float64)
             a = a_samples.astype(np.float64)
             # Legacy listening master: both voices in both ears with mild
@@ -379,7 +519,9 @@ class TrialRecorder:
                     "filename": self.CONVERSATION_WAV,
                     "sample_rate": SAMPLE_RATE_AGENT,
                     "duration_ms": getattr(self, "_master_frames", 0) * 1000.0 / SAMPLE_RATE_AGENT,
-                    "channels": 2 if self.stereo_master else 1,
+                    "channels": 2
+                    if (self.stereo_master or self.spatial_master or self.binaural_master)
+                    else 1,
                 },
             },
             "events": {"filename": self.EVENTS_JSONL, "count": self.events.count},

@@ -27,6 +27,7 @@ from typing import Any
 
 from eval_schemas.scenario import DecisionNode, EntitySpec, Persona, Scenario
 from google.genai import types
+from trial_worker.simulator.state import AffectiveState
 
 DEFAULT_BRAIN_MODEL = "gemini-3.5-flash"
 DEFAULT_TEMPERATURE = 0.7
@@ -141,12 +142,68 @@ _NATURAL_SPEECH_SECTION = (
     "fine to use an occasional conversational filler ('um', 'well', 'you know'), a "
     "false start you immediately correct, or a brief aside. Write text that is easy to "
     "speak aloud naturally: contractions, everyday words, and a rhythm that carries "
-    "natural prosody rather than formal written prose. If any of this conflicts with "
-    "the HARD RULES above, follow the HARD RULES — they always take precedence."
+    "natural prosody rather than formal written prose.\n\n"
+    "### Surface Stylistic Realization & Pragmatics\n"
+    "- Indirect speech acts: Formulate requests naturally using conversational pragmatics "
+    "('Could you check if...', 'I was hoping to change...', 'Is there any way to...').\n"
+    "- Safe episodic rambling anchors: You may include brief, grounded everyday context "
+    "('I'm on my way to pick up the kids', 'I'm parked outside right now') to sound authentic, "
+    "provided it never introduces false constraints, changes your actual goal, or conflicts with HARD RULES.\n"
+    "- Conversational cadence: Balance direct answers with natural conversational flow.\n"
+    "If any of this conflicts with the HARD RULES above, follow the HARD RULES — they always take precedence."
 )
 
 #: Severity at or above which overlap-talker phrasing is also allowed (F4).
 _OVERLAP_SEVERITY_THRESHOLD = 0.66
+
+
+def _emotional_state_section(affective_state: AffectiveState) -> str:
+    """Emotional directive prompt block conditioned on the caller's affective state."""
+    mood = affective_state.primary_mood
+    frust = affective_state.frustration
+    conf = affective_state.confusion
+    hurr = affective_state.hurriedness
+    rel = affective_state.relief
+
+    if mood == "frustrated":
+        return (
+            f"## Current Emotional State: FRUSTRATED (frustration: {frust:.2f})\n"
+            "You are feeling annoyed, impatient, or irritated (e.g. from repetitions, delays, "
+            "or unhelpful responses). Express this naturally through:\n"
+            "- Sharper, shorter phrasing and exasperated remarks ('Look, I already gave you that...', 'Can we please just get this resolved?').\n"
+            "- Contrastive emphasis or exasperated sighs when repeating information.\n"
+            "- Boundary invariant: NEVER fabricate data, alter your goal invariants, or violate decision rules out of frustration."
+        )
+    elif mood == "confused":
+        return (
+            f"## Current Emotional State: CONFUSED (confusion: {conf:.2f})\n"
+            "You are feeling uncertain, hesitant, or unclear about what the agent is asking. Express this naturally through:\n"
+            "- Hesitations, clarifying questions, or asking the agent to repeat/clarify ('Wait, which number do you mean?', 'Is that the one on the card?').\n"
+            "- Pausing to check information before confirming.\n"
+            "- Boundary invariant: NEVER invent fake information or agree to incorrect choices; stick to your true entities and goal invariants."
+        )
+    elif mood == "hurried":
+        return (
+            f"## Current Emotional State: HURRIED (hurriedness: {hurr:.2f})\n"
+            "You are in a rush and need to complete this quickly. Express this naturally through:\n"
+            "- Brisk, concise sentences and urgent requests ('Quickly please', 'I have to jump on another call in two minutes').\n"
+            "- Urging the agent forward while still providing necessary details.\n"
+            "- Boundary invariant: Do not skip necessary verifications or truncate critical entity numbers."
+        )
+    elif mood == "relieved":
+        return (
+            f"## Current Emotional State: RELIEVED (relief: {rel:.2f})\n"
+            "You are feeling relieved and appreciative as progress is made or your issue is resolved. Express this naturally through:\n"
+            "- Warm, thankful phrasing ('Oh wonderful, thank you so much!', 'That's a huge relief').\n"
+            "- Pleasant and cooperative tone for remaining closing steps.\n"
+            "- Boundary invariant: Confirm details accurately and maintain proper closing goodbye discipline."
+        )
+    else:
+        return (
+            "## Current Emotional State: NEUTRAL\n"
+            "You are calm, attentive, and cooperative. Speak in a balanced conversational tone, "
+            "responding clearly and helpfully to the agent."
+        )
 
 _STRUGGLE_MODE_SECTION = (
     "## Struggling through a bad line\n"
@@ -328,6 +385,7 @@ class SimulatorBrain:
         *,
         entity_rng_seed: int | None = None,
         noise_severity: float | None = None,
+        affective_state: AffectiveState | None = None,
     ) -> None:
         """
         Args:
@@ -352,6 +410,9 @@ class SimulatorBrain:
                 never fabricate data over a mishearing. At >= 0.66 overlap-
                 talker phrasing is also allowed (without any bracketed stage
                 directions — those would be read aloud).
+            affective_state: dynamic emotional and cognitive state from the
+                simulator state machine (frustration, confusion, hurriedness,
+                relief).
         """
         self._client = client
         self.model_id = model_id
@@ -359,11 +420,16 @@ class SimulatorBrain:
         self._persona = persona
         self._temperature = temperature
         self.noise_severity = noise_severity if noise_severity is not None else 0.0
+        self.affective_state = affective_state if affective_state is not None else AffectiveState()
         self._entity_rng = random.Random(
             DEFAULT_ENTITY_RNG_SEED if entity_rng_seed is None else entity_rng_seed
         )
         self._history: list[dict[str, Any]] = []
         self._pending_end_reason: str | None = None
+
+    def set_affective_state(self, state: AffectiveState) -> None:
+        """Update the current affective state for subsequent turns."""
+        self.affective_state = state
 
     @property
     def history(self) -> list[dict[str, Any]]:
@@ -372,8 +438,11 @@ class SimulatorBrain:
 
     # ----------------------------------------------------------- prompt build
 
-    def system_prompt(self) -> str:
+    def system_prompt(self, affective_state: AffectiveState | None = None) -> str:
         s = self._scenario
+        current_affective = (
+            affective_state if affective_state is not None else self.affective_state
+        )
         sections: list[str] = [
             "You are simulating a human CUSTOMER on a phone call with a customer-service "
             "voice agent. You are the USER, never the agent. Speak naturally, in short "
@@ -401,6 +470,8 @@ class SimulatorBrain:
         )
         # Appended AFTER the hard rules so metric rules keep precedence (B2).
         sections.append(_NATURAL_SPEECH_SECTION)
+        # Dynamic emotional directive based on affective state
+        sections.append(_emotional_state_section(current_affective))
         # Struggle mode sits after natural speech, still below the HARD RULES
         # (F4/D2); the ending-the-call section stays untouched and last.
         if self.noise_severity > 0:
@@ -423,13 +494,17 @@ class SimulatorBrain:
         """The simulator speaks first when the agent stays silent at connect."""
         return await self.next_utterance("")
 
-    async def next_utterance(self, agent_said: str) -> BrainTurn:
+    async def next_utterance(
+        self, agent_said: str, *, affective_state: AffectiveState | None = None
+    ) -> BrainTurn:
         """Decide the user's next move given what the agent just said.
 
         ``agent_said`` is recorded as a ``user``-role turn (the brain *is*
         the model; the agent is its interlocutor). Empty string means the
         agent has not spoken — produce the opening utterance.
         """
+        if affective_state is not None:
+            self.affective_state = affective_state
         self._history.append(
             {"role": "user", "parts": [{"text": agent_said or _OPENING_PLACEHOLDER}]}
         )

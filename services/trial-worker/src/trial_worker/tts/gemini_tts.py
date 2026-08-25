@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 from audiobus.uplink import resample_to_16k
@@ -37,6 +38,107 @@ _DEFAULT_OUTPUT_RATE = 24_000
 _STREAM_GUARD_SAMPLES = 1_024
 
 _RATE_RE = re.compile(r"rate=(\d+)")
+_BRACKETED_TAG_RE = re.compile(r"\[([a-zA-Z\s]+)\]")
+
+_TAG_STYLE_HINTS: dict[str, str] = {
+    "sighs": "with an audible sigh",
+    "sigh": "with an audible sigh",
+    "inhale": "with an audible sharp breath",
+    "clears throat": "clearing throat before speaking",
+    "clear throat": "clearing throat before speaking",
+    "laughs": "chuckling naturally",
+    "gasp": "with a slight gasp",
+    "pause": "with a brief natural pause",
+}
+
+
+@dataclass
+class TtsStyleConfig:
+    """Multi-dimensional style prompt configuration for Gemini-TTS.
+
+    Supports orthogonal dimensions of vocal styling:
+      - role: persona / identity (e.g. "elderly caller", "busy professional")
+      - emotion: affective disposition (e.g. "frustrated", "confused", "hurried", "relieved", "calm")
+      - pace: cadence and rate (e.g. "fast-paced, rushing", "slow, deliberate")
+      - acoustic_environment: acoustic scene context (e.g. "calling from a noisy street", "airport terminal")
+      - accent: regional / language accent (e.g. "strong French accent", "Indian English accent")
+      - custom_prompt: explicit natural language directive overriding or augmenting dimensions
+    """
+
+    role: str | None = None
+    emotion: str | None = None
+    pace: str | None = None
+    acoustic_environment: str | None = None
+    accent: str | None = None
+    custom_prompt: str | None = None
+
+    def compose_prompt(self, base_prompt: str | None = None) -> str | None:
+        """Compose all active dimensions into a cohesive natural-language style prompt."""
+        parts: list[str] = []
+
+        lead = self.custom_prompt or base_prompt
+        if lead:
+            parts.append(lead.rstrip(".:;,"))
+
+        descriptors: list[str] = []
+        if self.emotion:
+            descriptors.append(self.emotion)
+        if self.role:
+            descriptors.append(self.role)
+        if descriptors:
+            role_desc = f"Speak as a {' '.join(descriptors)}"
+            if not lead or role_desc.lower() not in lead.lower():
+                parts.append(role_desc)
+
+        if self.pace:
+            pace_desc = f"with a {self.pace} pace"
+            if not lead or self.pace.lower() not in lead.lower():
+                parts.append(pace_desc)
+
+        if self.acoustic_environment:
+            env_desc = f"in a {self.acoustic_environment}"
+            if not lead or self.acoustic_environment.lower() not in lead.lower():
+                parts.append(env_desc)
+
+        if self.accent:
+            accent_desc = f"with a {self.accent}"
+            if not lead or self.accent.lower() not in lead.lower():
+                parts.append(accent_desc)
+
+        if not parts:
+            return None
+        return ", ".join(parts)
+
+
+def _process_text_and_style(
+    text: str,
+    profile: VoiceProfile,
+    style_config: TtsStyleConfig | None = None,
+) -> tuple[str, str | None]:
+    """Extract bracketed acoustic tags; compose multi-dimensional style prompt."""
+    found_tags = _BRACKETED_TAG_RE.findall(text)
+    tag_instructions: list[str] = []
+    for tag in found_tags:
+        cleaned_tag = tag.strip().lower()
+        hint = _TAG_STYLE_HINTS.get(cleaned_tag, f"naturally expressing {cleaned_tag}")
+        if hint not in tag_instructions:
+            tag_instructions.append(hint)
+
+    # Remove bracketed tags from the spoken text so TTS does not read them literally
+    clean_text = _BRACKETED_TAG_RE.sub("", text)
+    clean_text = re.sub(r"[ \t]+", " ", clean_text).strip()
+
+    config = style_config or TtsStyleConfig()
+    composed_style = config.compose_prompt(profile.style_prompt)
+
+    if tag_instructions:
+        cue_style = f"Speak {', '.join(tag_instructions)}"
+        if composed_style:
+            composed_style = f"{composed_style}, {cue_style}"
+        else:
+            composed_style = cue_style
+
+    return clean_text, composed_style
 
 
 class GeminiTtsAdapter:
@@ -59,15 +161,18 @@ class GeminiTtsAdapter:
     def model_id(self) -> str:
         return self._model_id
 
-    async def synthesize(self, text: str, profile: VoiceProfile) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        profile: VoiceProfile,
+        *,
+        style_config: TtsStyleConfig | None = None,
+    ) -> bytes:
         """Synthesize ``text`` with ``profile`` → 16 kHz 16-bit LE mono PCM."""
         from google.genai import types
 
-        contents = text
-        if profile.style_prompt:
-            # Gemini-TTS style control is natural language: the instruction
-            # is simply prepended to the text to speak.
-            contents = f"{profile.style_prompt}: {text}"
+        clean_text, style_prompt = _process_text_and_style(text, profile, style_config)
+        contents = f"{style_prompt}: {clean_text}" if style_prompt else clean_text
 
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
@@ -97,7 +202,13 @@ class GeminiTtsAdapter:
             )
         return resample_to_16k(pcm, rate)
 
-    async def synthesize_stream(self, text: str, profile: VoiceProfile) -> AsyncIterator[bytes]:
+    async def synthesize_stream(
+        self,
+        text: str,
+        profile: VoiceProfile,
+        *,
+        style_config: TtsStyleConfig | None = None,
+    ) -> AsyncIterator[bytes]:
         """Streaming synthesis: yield 16 kHz PCM blocks as audio is generated.
 
         Blocks become available at generation speed instead of after the full
@@ -112,9 +223,9 @@ class GeminiTtsAdapter:
         """
         from google.genai import types
 
-        contents = text
-        if profile.style_prompt:
-            contents = f"{profile.style_prompt}: {text}"
+        clean_text, style_prompt = _process_text_and_style(text, profile, style_config)
+        contents = f"{style_prompt}: {clean_text}" if style_prompt else clean_text
+
         config = types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(

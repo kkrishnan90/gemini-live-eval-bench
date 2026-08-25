@@ -505,3 +505,56 @@ def test_old_failed_tool_does_not_rewind_after_newer_success() -> None:
 
     assert machine.retry_previous_action_if_requested() is None
     assert machine.current_action.action_id == "helper"
+
+
+def test_affective_state_defaults_and_clamping() -> None:
+    from trial_worker.simulator.state import AffectiveState
+
+    state = AffectiveState()
+    assert state.frustration == 0.0
+    assert state.confusion == 0.0
+    assert state.hurriedness == 0.0
+    assert state.relief == 0.0
+    assert state.primary_mood == "neutral"
+
+    state.adjust(frustration=1.5, confusion=-0.5, hurriedness=0.8, relief=0.2)
+    assert state.frustration == 1.0
+    assert state.confusion == 0.0
+    assert state.hurriedness == 0.8
+    assert state.relief == 0.2
+    assert state.primary_mood == "frustrated"
+
+
+def test_affective_state_primary_mood_determination() -> None:
+    from trial_worker.simulator.state import AffectiveState
+
+    assert AffectiveState().primary_mood == "neutral"
+    assert AffectiveState(frustration=0.6).primary_mood == "frustrated"
+    assert AffectiveState(confusion=0.7).primary_mood == "confused"
+    assert AffectiveState(hurriedness=0.8).primary_mood == "hurried"
+    assert AffectiveState(relief=0.9).primary_mood == "relieved"
+
+
+def test_state_machine_affective_state_triggers() -> None:
+    machine = SimulatorStateMachine(scenario())
+    assert machine.primary_mood == "neutral"
+
+    # Condition retry increases frustration and confusion
+    machine.record_condition_retry("test_retry")
+    assert machine.affective_state.frustration > 0.0
+    assert machine.affective_state.confusion > 0.0
+
+    # Repeated entity request
+    machine.record_repeated_entity_request("order_id")
+    assert machine.affective_state.frustration >= 0.35
+
+    # Elapsed duration
+    machine.record_elapsed_call_duration(120.0)
+    assert machine.affective_state.hurriedness > 0.0
+
+    # Milestone commit increases relief and reduces frustration
+    prev_frust = machine.affective_state.frustration
+    machine.commit_current_action("opening")
+    assert machine.affective_state.relief > 0.0
+    assert machine.affective_state.frustration < prev_frust
+
