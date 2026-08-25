@@ -138,7 +138,10 @@ async def generate_scenario(
     tools_hint = ", ".join(workflow.tool_sequence) or "(none)"
     in_workflow = [t for t in tools or [] if t.name in set(workflow.tool_sequence)]
     tool_schemas = (
-        json.dumps([{"name": t.name, "parameters": t.parameters} for t in in_workflow], indent=2)
+        json.dumps(
+            [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in in_workflow],
+            indent=2,
+        )
         if in_workflow
         else "(schemas not provided; use plausible argument names)"
     )
@@ -149,7 +152,11 @@ async def generate_scenario(
         "workflow: user goal, decision tree, persona, initial DB, ground-truth DB and "
         "expected tool calls. Hard rules:\n"
         "1. Every entity value mentioned in the goal or decision tree exists verbatim "
-        "in the initial DB (as a record id, key or field value).\n"
+        "in the initial DB (as a record id, key or field value). DB format: JSON object "
+        "mapping collection names (e.g. 'policyholders', 'policies', 'riders', 'orders', 'menu') "
+        "to record objects keyed by their primary ID (e.g. policy_number, rider_id, order_id). "
+        "All fields needed for verification or tool execution (e.g. 'dob' in policyholders, "
+        "'mobile_last4' in riders) must exist in the initial DB record.\n"
         "2. The ground-truth DB is EXACTLY the initial DB after executing the required "
         "expected tool calls in order — no extra or missing fields.\n"
         "3. The decision tree is total: every node has a non-empty condition and a "
@@ -170,17 +177,22 @@ async def generate_scenario(
         "next action; author bounded multilingual concepts from CONDITION only, never "
         "from caller action or entity values. Use tool_fulfillment for observed tool "
         "outcomes/attempts. Speech prompts carry no tool predicates.\n"
-        "8. HARD RULE — every AgentSpeechPredicate MUST include at least one "
+        "8. HARD RULE — Speech predicate variants MUST NEVER contain any entity value "
+        "(e.g., specific item names, sizes, toppings, times, prices, account IDs, phone "
+        "numbers, addresses). Variants check conversational concepts (e.g. 'Can I confirm "
+        "your order?', 'What size would you like?'), NOT dynamic slot values. Any variant "
+        "containing an entity value causes deterministic rejection (entity_value_leakage).\n"
+        "9. HARD RULE — every AgentSpeechPredicate MUST include at least one "
         "forbidden_cues entry (phrases the agent must NOT say on this path — e.g. "
         'refusal lines such as "I can\'t", "I\'m unable to", "that\'s against policy") '
         "or at least one negation_cues entry. Predicates without either are "
         "deterministically rejected; never emit a bare predicate.\n"
-        "9. Speech predicates use bounded Devanagari, Romanized-Hindi, and English "
+        "10. Speech predicates use bounded Devanagari, Romanized-Hindi, and English "
         "variants. Do not emit regular expressions. "
         "IDs must be unique and stable. A deliberate expected tool failure is optional "
         "(required=false) and uses a tool-attempt predicate with outcome=error; never "
         "mislabel it as successful fulfillment.\n"
-        "10. Declare every tool call shape the agent is allowed to make. Required "
+        "11. Declare every tool call shape the agent is allowed to make. Required "
         "calls use required=true; tolerated extra reads or writes use required=false. "
         "Any undeclared name/argument shape is terminal-blocking in harness-evidence-v1, "
         "even when the provider later cancels it. Do not rely on harmless undeclared reads.\n"
@@ -201,6 +213,19 @@ async def generate_scenario(
             'policy") or at least one negation_cues entry. Re-emit each flagged '
             "predicate with those arrays populated; predicates without either are "
             "deterministically rejected."
+        )
+    if validation_feedback and "entity_value_leakage" in validation_feedback:
+        feedback += (
+            "\n\nEntity leakage fix (entity_value_leakage): Remove all specific scenario "
+            "entity values (e.g. specific sizes, toppings, prices, item names, account numbers, "
+            "dates, addresses) from AgentSpeechPredicate variants. Author abstract conversational "
+            "phrases only (e.g. 'Your order is placed' instead of 'Your large pizza with pepperoni is placed')."
+        )
+    if validation_feedback and "ambiguous_speech_predicates" in validation_feedback:
+        feedback += (
+            "\n\nAmbiguity fix (ambiguous_speech_predicates): Ensure different decision nodes "
+            "have mutually distinct, non-overlapping speech concepts and variants that cannot "
+            "match the same synthetic utterance."
         )
     user = (
         f"Use case: {use_case.use_case.name}\n"

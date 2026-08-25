@@ -229,18 +229,9 @@ async def generate_pool(
             )
             continue
         policy = policy_spec.policies[j % len(policy_spec.policies)]
-        try:
-            design = await design_adversarial(
-                clients.review, use_case, policy, tools, model=review_model
-            )
-        except (GenerationError, TimeoutError) as exc:
-            report.counts.discarded += 1
-            report.discards.append(Discard(scenario_id=f"adversarial-{j}", reason=str(exc)))
-            continue
-        report.counts.generated += 1
-        design.scenario.review.comments = STAGE_GENERATED
-        report.violation_checks[design.scenario.scenario_id] = design.violation_check
-        await _admit_or_discard(design.scenario, toolset, config, pool, report)
+        await _generate_adversarial(
+            clients, use_case, config, policy, tools, toolset, review_model, j, pool, report
+        )
 
     # -- stage 8: frontier stress test (stage 7 = Phase 10 review UI) ----------
     for scenario in pool:
@@ -326,6 +317,59 @@ async def _generate_single(
     report.counts.discarded += 1
     discard_id = f"{workflow.name}-slot-{index}"
     logger.warning("discarding scenario slot %s: %s", discard_id, last_reason)
+    report.discards.append(Discard(scenario_id=discard_id, reason=last_reason))
+
+
+async def _generate_adversarial(
+    clients: GenClients,
+    use_case: UseCase,
+    config: GenConfig,
+    policy: Policy,
+    tools: list[ToolDef],
+    toolset: list[MockTool],
+    review_model: str,
+    index: int,
+    pool: list[Scenario],
+    report: PoolReport,
+) -> None:
+    """Stage 5+6 for one adversarial slot: design, check, retry, discard."""
+    last_reason = "no generation attempt succeeded"
+    validation_feedback: str | None = None
+    for attempt in range(config.max_attempts):
+        try:
+            design = await design_adversarial(
+                clients.review,
+                use_case,
+                policy,
+                tools,
+                validation_feedback=validation_feedback,
+                model=review_model,
+            )
+        except (GenerationError, TimeoutError) as exc:
+            last_reason = f"generation failed (attempt {attempt + 1}): {exc}"
+            continue
+        report.counts.generated += 1
+        design.scenario.review.comments = STAGE_GENERATED
+        report.violation_checks[design.scenario.scenario_id] = design.violation_check
+        stage_toolset, stage_ignore = _authoritative_toolset(design.scenario, toolset, config)
+        check = await check_scenario(
+            design.scenario,
+            stage_toolset,
+            ignore_fields=stage_ignore,
+            require_harness_evidence=True,
+        )
+        if check.passed:
+            design.scenario.review.comments = STAGE_CHECKS_PASSED
+            report.counts.passed_consistency += 1
+            pool.append(design.scenario)
+            return
+        last_reason = f"consistency violations after {attempt + 1} attempt(s): " + "; ".join(
+            v.detail for v in check.violations
+        )
+        validation_feedback = last_reason
+    report.counts.discarded += 1
+    discard_id = f"{_use_case_domain(use_case)}-adversarial-{policy.policy_id}"
+    logger.warning("discarding adversarial slot %s: %s", discard_id, last_reason)
     report.discards.append(Discard(scenario_id=discard_id, reason=last_reason))
 
 

@@ -347,22 +347,38 @@ function GenerationJobsStrip({
         <div
           key={j.job_id}
           role="alert"
-          className="card row"
-          style={{ gap: 8, padding: '8px 12px', alignItems: 'center', borderColor: 'var(--critical)' }}
+          className="card"
+          style={{ padding: '8px 12px', borderColor: 'var(--critical)' }}
         >
-          <span className="small field-error" style={{ flex: 1 }}>
-            Generation failed — job <code className="mono">{j.job_id.slice(0, 8)}</code>:{' '}
-            {j.error ?? 'unknown error'}
-          </span>
-          <button
-            type="button"
-            className="btn"
-            aria-label={`Dismiss error for job ${j.job_id.slice(0, 8)}`}
-            style={{ padding: '2px 8px' }}
-            onClick={() => onDismiss(j.job_id)}
-          >
-            ×
-          </button>
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            <span className="small field-error" style={{ flex: 1 }}>
+              Generation failed — job <code className="mono">{j.job_id.slice(0, 8)}</code>:{' '}
+              {j.error ?? 'unknown error'}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              aria-label={`Dismiss error for job ${j.job_id.slice(0, 8)}`}
+              style={{ padding: '2px 8px' }}
+              onClick={() => onDismiss(j.job_id)}
+            >
+              ×
+            </button>
+          </div>
+          {j.counts?.discard_reasons && j.counts.discard_reasons.length > 0 && (
+            <details style={{ marginTop: 4 }}>
+              <summary className="small muted" style={{ cursor: 'pointer' }}>
+                See discard reasons
+              </summary>
+              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 16 }}>
+                {j.counts.discard_reasons.map((d) => (
+                  <li key={d.scenario_id} className="muted">
+                    <strong>{d.scenario_id}</strong>: {d.reason}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       ))}
     </div>
