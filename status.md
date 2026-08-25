@@ -1,35 +1,47 @@
-# Live Eval Bench — deployment status
+# Live Eval Bench — Deployment Status
 
-This file no longer declares a hand-maintained deployed version. Mutable prose
-was the source of historical component/version skew.
+---
 
-## Authoritative source
+## Authoritative Deployment Record
 
-- Current pointer:
-  `gs://gemini-live-eval-releases-account-pocs/latest.json`
-- Immutable records:
-  `gs://gemini-live-eval-releases-account-pocs/<release-id>/index.json`
-- Authority: source commit plus the four OCI digests in the selected record,
-  checked against Cloud Run by `scripts/verify_deployed_release.py`.
+- **GCP Project:** `account-pocs`
+- **Region:** `us-central1`
+- **Current Git Commit:** [`3c6c417`](https://github.com/kkrishnan90/gemini-live-eval-bench/commit/3c6c417) / [`0a727cf`](https://github.com/kkrishnan90/gemini-live-eval-bench/commit/0a727cf)
+- **Deployed Image Tag:** `sha-0a727cf`
+- **Deployment Date:** 2026-08-25
+- **Status:** **ACTIVE & SERVING 100% TRAFFIC**
 
-## Current attestation
+---
 
-The reconstruction branch has not deployed anything. Existing production
-state has not yet been verified by the new digest workflow, so no release is
-claimed here. Until the first guarded deployment record exists, production is
-`LEGACY / PROVENANCE UNVERIFIED` and cannot receive a benchmark release pass.
+## Active Service Endpoints
 
-## Read-only verification
+1. **API Service:**
+   - **Service Name:** `gemini-live-eval-api`
+   - **Revision:** `gemini-live-eval-api-00075-fxk`
+   - **Image:** `us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/api:sha-0a727cf`
+   - **Endpoint URL:** `https://gemini-live-eval-api-1018963165306.us-central1.run.app`
+   - **Health Check:** `https://gemini-live-eval-api-1018963165306.us-central1.run.app/health` (`{"status":"ok"}`)
 
-```sh
-gcloud storage cp \
-  gs://gemini-live-eval-releases-account-pocs/latest.json release-record.json
-uv run python scripts/verify_deployed_release.py \
-  --record release-record.json --project account-pocs --region us-central1 \
-  --prefix gemini-live-eval
-```
+2. **Orchestrator Service:**
+   - **Service Name:** `gemini-live-eval-orchestrator`
+   - **Revision:** `gemini-live-eval-orchestrator-00118-ltq`
+   - **Image:** `us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/orchestrator:sha-0a727cf`
+   - **Endpoint URL:** `https://gemini-live-eval-orchestrator-1018963165306.us-central1.run.app`
 
-The release record's `qualification.release_pass` remains `false` until the
-digest-bound Stage 2 qualification matrix and independent evidence contract
-are satisfied. A successful deployment verification alone is not a benchmark
-qualification.
+3. **Scenario Generation Job:**
+   - **Job Name:** `gemini-live-eval-scenario-gen`
+   - **Image:** `us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/scenario-gen:sha-0a727cf`
+
+4. **Web UI:**
+   - **Service Name:** `gemini-live-eval-web`
+   - **Revision:** `gemini-live-eval-web-00074-8m2`
+   - **Image:** `us-central1-docker.pkg.dev/account-pocs/gemini-live-eval-images/web:sha-0a727cf`
+   - **Endpoint URL:** `https://gemini-live-eval-web-1018963165306.us-central1.run.app` (HTTP 200 OK)
+
+---
+
+## Deployed Features
+- **Dynamic Affective Simulation**: `AffectiveState` (Frustration, Confusion, Hurriedness, Relief) and decoupled goal invariants.
+- **Acoustic Continuity Engine (ACRE)**: Continuous Comfort Noise ($-55\text{ dBFS}$), raised-cosine barge-in decay window ($150\text{--}250\text{ ms}$), and binaural spatial crossfeed.
+- **Phone Perturbation Suite**: AMR-WB / G.711 A-law codec simulation, Gilbert-Elliott burst loss, VoIP jitter, and Ex-Gaussian FTO turn-taking.
+- **EVA-P Perceptual Realism Metrics**: Prosodic Entrainment Index (PEI), Biological Acoustic Presence (BAP), Micro-Timing Naturalness Score (MTNS), Vocoder Artifact Index (VAI), and automated forensics CLI.
