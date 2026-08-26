@@ -1,4 +1,9 @@
 key.json
+credentials.json
+*-key.json
+service-account*.json
+.env
+*.pem
 .venv
 artifacts
 web/node_modules
