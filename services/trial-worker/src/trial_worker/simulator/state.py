@@ -934,8 +934,16 @@ class SimulatorStateMachine:
             },
         )
 
-    def record_condition_retry(self, source: str) -> None:
-        """Count one unresolved-condition reprompt actually emitted to the caller."""
+    def record_condition_retry(self, source: str) -> int:
+        """Count one unresolved-condition reprompt actually emitted to the caller.
+
+        Returns the action's total reprompt count so callers can bound the
+        reprompt loop (see live_native.MAX_CONDITION_REPROMPTS): an action
+        whose condition can never authorize (e.g. an undeclared-but-instructed
+        agent tool call keeping unbound_count > 0 at the terminal node) must
+        end as condition_evidence_exhausted instead of consuming the entire
+        trial budget re-asking the same question.
+        """
 
         stats = self._node_stats(self.current_action.action_id)
         stats["reprompt_count"] += 1
@@ -949,6 +957,7 @@ class SimulatorStateMachine:
             affective_state=asdict(self.state.affective_state),
             primary_mood=self.primary_mood,
         )
+        return int(stats["reprompt_count"])
 
     def mark_candidate_invalid(self, reason: str) -> None:
         """Persist an instrument-invalid outcome without inventing caller intent."""

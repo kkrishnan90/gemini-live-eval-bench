@@ -19,7 +19,6 @@ from eval_mocks.insurance import INSURANCE_IGNORE_FIELDS, insurance_toolset
 from eval_schemas import AgentConfig, Scenario, SimulatorConfig, SimulatorFeatureFlags
 from trial_worker.worker import TrialSpec, TrialWorker
 from eval_metrics.perceptual import (
-    evaluate_perceptual_realism,
     audit_audio_forensics,
     read_wav_mono,
 )
@@ -28,19 +27,27 @@ PROJECT = "account-pocs"
 LOCATION = "us-central1"
 OUTPUT_DIR = Path("/tmp/e2e_trial_playback_validated")
 
+
 def banner(title: str):
-    print(f"\n{'='*75}\n>>> {title}\n{'='*75}")
+    print(f"\n{'=' * 75}\n>>> {title}\n{'=' * 75}")
+
 
 async def main():
     banner("1. FETCHING SCENARIO & AGENT CONFIG FROM API")
-    client = httpx.Client(base_url="https://gemini-live-eval-api-1018963165306.us-central1.run.app", timeout=60.0)
+    client = httpx.Client(
+        base_url="https://gemini-live-eval-api-1018963165306.us-central1.run.app", timeout=60.0
+    )
 
     scenarios = client.get("/scenarios").json()
     if not scenarios:
         print("ERROR: No scenarios in API database.")
         sys.exit(1)
 
-    scenario_env = [s for s in scenarios if "coverage" in s["scenario"]["scenario_id"]][0] if any("coverage" in s["scenario"]["scenario_id"] for s in scenarios) else scenarios[0]
+    scenario_env = (
+        [s for s in scenarios if "coverage" in s["scenario"]["scenario_id"]][0]
+        if any("coverage" in s["scenario"]["scenario_id"] for s in scenarios)
+        else scenarios[0]
+    )
     scenario = Scenario.model_validate(scenario_env["scenario"])
     print(f"Scenario ID: {scenario.scenario_id}")
     print(f"Goal: {scenario.user_goal}")
@@ -55,6 +62,7 @@ async def main():
     perturbation = resolve_perturbation("noise-cafe-10db")
     # Add barge-in spec
     from eval_schemas import BargeInSpec
+
     perturbation.barge_in = BargeInSpec(prob=1.0, min_frac=0.3, max_frac=0.6, max_per_call=2)
 
     trial_dir = OUTPUT_DIR / trial_id
@@ -73,9 +81,8 @@ async def main():
         seed=42,
         simulator_release="vertex-live-native-v4-prefetched-transactional",
         feature_flags=SimulatorFeatureFlags(
-            live_native_enabled=True,
-            transactional_prefetch_enabled=True
-        )
+            live_native_enabled=True, transactional_prefetch_enabled=True
+        ),
     )
 
     spec = TrialSpec(
@@ -86,7 +93,7 @@ async def main():
         perturbation=perturbation,
         simulator_config=sim_config,
         trial_index=0,
-        seed=42
+        seed=42,
     )
 
     banner("3. EXECUTING LIVE GEMINI LIVE NATIVE TRIAL ON VERTEX AI")
@@ -102,7 +109,7 @@ async def main():
         live_client=live_client,
         genai_client=brain_client,
         toolset=toolset,
-        db_ignore_fields=INSURANCE_IGNORE_FIELDS
+        db_ignore_fields=INSURANCE_IGNORE_FIELDS,
     )
     elapsed = time.time() - start_t
     print(f"\nTrial execution completed in {elapsed:.1f} s")
@@ -141,20 +148,31 @@ async def main():
         print(f"Channel Loudness Delta: {abs(u_rms - a_rms):.2f} dB")
 
     if bus_events_file.exists():
-        events = [json.loads(line) for line in bus_events_file.read_text().splitlines() if line.strip()]
+        events = [
+            json.loads(line) for line in bus_events_file.read_text().splitlines() if line.strip()
+        ]
         print(f"\nTotal Bus Events Logged: {len(events)}")
-        barge_in_events = [e for e in events if "barge" in str(e).lower() or "interrupt" in str(e).lower() or e.get("event") == "agent_interrupted"]
+        barge_in_events = [
+            e
+            for e in events
+            if "barge" in str(e).lower()
+            or "interrupt" in str(e).lower()
+            or e.get("event") == "agent_interrupted"
+        ]
         print(f"Barge-In / Interruption Events ({len(barge_in_events)}):")
         for b in barge_in_events:
             print(f"  - {b}")
 
-    banner("5. COMPUTING EVA-P PERCEPTUAL REALISM SUITE")
-    eva_p = evaluate_perceptual_realism(trial_dir)
-    print(f"Composite EVA-P Score: {eva_p.composite_score:.4f}")
-    print(f"  - PEI (Prosodic Entrainment Index):       {eva_p.pei:.4f}")
-    print(f"  - BAP (Biological Acoustic Presence):     {eva_p.bap:.4f}")
-    print(f"  - MTNS (Micro-Timing Naturalness Score):  {eva_p.mtns:.4f}")
-    print(f"  - VAI (Vocoder Artifact Index):           {eva_p.vai:.4f}")
+    banner("5. COMPUTING EVA-P PERCEPTUAL REALISM & FORENSICS SUITE")
+    forensics = audit_audio_forensics(
+        trial_dir / "user.wav",
+        bus_events=events if bus_events_file.exists() else None,
+    )
+    for key, value in sorted(forensics.items()):
+        if isinstance(value, (int, float)):
+            print(f"  {key}: {value:.4f}")
+        else:
+            print(f"  {key}: {value}")
 
     banner("6. UPLOADING ARTIFACTS TO GCS")
     storage_client = storage.Client(project=PROJECT)
@@ -168,6 +186,7 @@ async def main():
             print(f"  Uploaded gs://gemini-live-eval-artifacts-account-pocs/{gcs_path}")
 
     banner("ALL OBJECTIVES ACCOMPLISHED SUCCESSFULLY!")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

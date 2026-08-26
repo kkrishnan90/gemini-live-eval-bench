@@ -45,6 +45,11 @@ MAX_PREFETCH_UTTERANCE_MS = 15_000
 PREFETCH_POST_AGENT_WAIT_S = 1.5
 MAX_PREFETCH_ATTEMPTS = 3
 MAX_RECOVERY_RETRIES = 3
+#: Hard cap on same-action condition reprompts. MAX_RECOVERY_RETRIES bounds
+#: only the rewind path; without this cap an unsatisfiable condition (e.g.
+#: unbound tool evidence permanently blocking the terminal node) reprompts
+#: until the 600 s trial deadline - observed live as 56 closing denials.
+MAX_CONDITION_REPROMPTS = 8
 
 _ALLOWED_END_REASONS = {
     "goal_resolved",
@@ -685,7 +690,14 @@ class VertexLiveSimulatorBackend:
         self._action_confirmed = True
         self._commit_action = authorized
         if not authorized and self._forced_end_reason is None:
-            self.state.record_condition_retry(source)
+            reprompts = self.state.record_condition_retry(source)
+            if reprompts > MAX_CONDITION_REPROMPTS:
+                # The condition is not converging (e.g. permanently unbound
+                # tool evidence at the terminal node). End as an invalid
+                # instrument candidate instead of looping to the deadline.
+                self._forced_end_reason = "condition_evidence_exhausted"
+                self.state.mark_candidate_invalid(self._forced_end_reason)
+                source = "bounded_reprompts_exhausted"
         if self._forced_end_reason is not None:
             instruction = (
                 f"In {self.language}, briefly say that you have already repeated the requested "
@@ -1515,7 +1527,10 @@ class VertexLiveSimulatorBackend:
                     model_condition_claim
                 )
                 if not self._commit_action:
-                    self.state.record_condition_retry(condition_source)
+                    reprompts = self.state.record_condition_retry(condition_source)
+                    if reprompts > MAX_CONDITION_REPROMPTS:
+                        self._forced_end_reason = "condition_evidence_exhausted"
+                        self.state.mark_candidate_invalid(self._forced_end_reason)
                 response = {
                     "approved": True,
                     "action_id": current.action_id,

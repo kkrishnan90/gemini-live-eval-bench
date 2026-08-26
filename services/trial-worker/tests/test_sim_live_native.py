@@ -22,6 +22,7 @@ from trial_worker.fakes import (
     turn_complete_msg,
 )
 from trial_worker.simulator.live_native import (
+    MAX_CONDITION_REPROMPTS,
     VertexLiveSimulatorBackend,
     build_live_simulator_config,
 )
@@ -1186,3 +1187,43 @@ async def test_naturalistic_activity_end_flushes_with_audio_stream_end(
 
     assert any(item.get("audio_stream_end") is True for item in sim_session.realtime_inputs)
     assert not any("activity_end" in item for item in sim_session.realtime_inputs)
+
+
+@pytest.mark.asyncio
+async def test_unconverging_condition_reprompts_are_bounded_not_deadline_bound(
+    tmp_path: Path,
+) -> None:
+    """A condition that never authorizes (e.g. permanently unbound tool
+    evidence at the terminal node) must end as condition_evidence_exhausted
+    after MAX_CONDITION_REPROMPTS, never loop until the 600 s trial deadline
+    (observed live: 56 closing denials -> end_reason=timeout -> gate rerun
+    storm)."""
+    state = SimulatorStateMachine(
+        conditional_scenario(),
+        SimulatorConfig(
+            condition_evidence_mode="harness_evidence",
+            evidence_contract_version="harness-evidence-v1",
+        ),
+    )
+    state.commit_current_action("opening")
+    # Condition never satisfies and the rewind path is NOT requested — this
+    # is the exact live deadlock shape (retry_previous_action_if_requested
+    # returns None so MAX_RECOVERY_RETRIES never engages).
+    state.authorize_current_condition = lambda _claim: (False, "missing_evidence")  # type: ignore[method-assign]
+    state.retry_previous_action_if_requested = lambda: None  # type: ignore[method-assign]
+    backend = VertexLiveSimulatorBackend(
+        {
+            "backend": "gemini_live_native",
+            "interaction_mode": "controlled",
+            "state_driver": "harness_context",
+        },
+        state,
+        AuditLog(tmp_path / "audit.jsonl", VirtualClock()),
+    )
+    backend._session = FakeLiveSession(turns=[])  # noqa: SLF001
+
+    for _ in range(MAX_CONDITION_REPROMPTS + 1):
+        await backend._inject_harness_action(initial=False)  # noqa: SLF001
+
+    assert backend._forced_end_reason == "condition_evidence_exhausted"  # noqa: SLF001
+    assert state.evidence_summary()["candidate_invalid_reason"] == ("condition_evidence_exhausted")
