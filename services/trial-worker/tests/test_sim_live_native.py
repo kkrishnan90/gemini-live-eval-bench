@@ -1227,3 +1227,45 @@ async def test_unconverging_condition_reprompts_are_bounded_not_deadline_bound(
 
     assert backend._forced_end_reason == "condition_evidence_exhausted"  # noqa: SLF001
     assert state.evidence_summary()["candidate_invalid_reason"] == ("condition_evidence_exhausted")
+
+
+def test_runtime_realization_rejects_hidden_harness_leak(tmp_path: Path) -> None:
+    """The hidden harness-context frame must never be speakable. Observed
+    live: the caller audibly said 'HIDDEN HARNESS STATE. Tool returns
+    verification success.' which reached the evaluated agent and tripped the
+    behavioral-fidelity gate. The runtime plausibility filter must reject it
+    exactly as the prefetch filter does."""
+    state = SimulatorStateMachine(
+        conditional_scenario(),
+        SimulatorConfig(
+            condition_evidence_mode="harness_evidence",
+            evidence_contract_version="harness-evidence-v1",
+        ),
+    )
+    backend = VertexLiveSimulatorBackend(
+        {
+            "backend": "gemini_live_native",
+            "interaction_mode": "controlled",
+            "state_driver": "harness_context",
+        },
+        state,
+        AuditLog(tmp_path / "audit.jsonl", VirtualClock()),
+    )
+    assert (
+        backend._action_output_is_plausible(  # noqa: SLF001
+            "HIDDEN HARNESS STATE. Tool returns verification success."
+        )
+        is False
+    )
+    assert (
+        backend._action_output_is_plausible(  # noqa: SLF001
+            "hidden harness pre-fashion"
+        )
+        is False
+    )
+    assert (
+        backend._action_output_is_plausible(  # noqa: SLF001
+            "The prefetch is ready now."
+        )
+        is False
+    )

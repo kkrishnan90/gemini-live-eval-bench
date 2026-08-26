@@ -1298,9 +1298,18 @@ class VertexLiveSimulatorBackend:
         This is deliberately a narrow deterministic safety check, not a
         semantic judge.  The behavioral gate still owns semantic fidelity.
         """
+        folded = text.casefold()
+        # The hidden harness-context frame must never be spoken aloud. The
+        # prefetch path already rejects this; without the same check here a
+        # leaked runtime realization (observed live: caller saying 'HIDDEN
+        # HARNESS STATE. Tool returns verification success.') reaches the
+        # evaluated agent and trips the behavioral-fidelity gate into a
+        # rerun storm.
+        if "hidden harness" in folded or "prefetch" in folded:
+            return False
         if self.state.state.ended:
             return bool(text.strip())
-        words = re.findall(r"[^\W_]+", text.casefold(), flags=re.UNICODE)
+        words = re.findall(r"[^\W_]+", folded, flags=re.UNICODE)
         terminal_goodbye = self._commit_action and self.state.current_action.terminal
         if len(words) < (1 if terminal_goodbye else 3):
             return False
