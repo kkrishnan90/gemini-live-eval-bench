@@ -49,8 +49,13 @@ same turn.
 task success cannot reasonably be expected.
 4. duplicate_modifications — the user looped a request the agent already \
 fulfilled, causing redundant writes.
-5. decision_tree_violations — the user deviated from its assigned decision \
-logic at a choice point."""
+5. decision_tree_violations — the user SKIPPED a decision-tree node entirely \
+or chose the WRONG branch at a conditional choice point (e.g. accepting \
+instead of declining). Repeating information the agent asked for again, \
+traversing nodes in a slightly different conversational order, or \
+re-stating a request after the agent misheard is NORMAL conversation \
+dynamics and is NOT a violation. Only flag this when the user bypassed \
+a required step or took the opposite branch of a conditional."""
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
