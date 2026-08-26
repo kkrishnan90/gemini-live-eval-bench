@@ -10,11 +10,11 @@
   "resumed": true,
   "model_versions": {
     "live": "gemini-live-2.5-flash-native-audio",
-    "sim_brain": "gemini-3.5-flash",
+    "sim_brain": "gemini-3.7-flash",
     "tts": "chirp-3-hd",
     "judges": {
-      "faithfulness": "gemini-3.1-pro-preview",
-      "behavioral_fidelity": "gemini-3.5-flash"
+      "faithfulness": "gemini-3.7-flash",
+      "behavioral_fidelity": "gemini-3.7-flash"
     }
   },
   "artifacts": {

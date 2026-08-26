@@ -108,13 +108,13 @@ Every model role in the bench, mapped to a current Vertex AI 1P model. **Pin exa
 | Role | Primary model | Why | Fallback (1P) |
 |---|---|---|---|
 | **Agent under test** | `gemini-live-2.5-flash-native-audio` (Vertex Live API, GA) | The subject of evaluation. Only GA native-audio Live model on Vertex. | — (fixed by scope) |
-| **User simulator brain** | `gemini-3.5-flash` (text, function calling, HIGH thinking) | Drives the caller: follows goal + decision tree + persona, decides each utterance, calls `end_call`. | `gemini-3.1-pro-preview` only after calibration |
+| **User simulator brain** | `gemini-3.7-flash` (text, function calling, HIGH thinking) | Drives the caller: follows goal + decision tree + persona, decides each utterance, calls `end_call`. | A pinned successor text model only after calibration |
 | **User simulator voice (TTS)** | **Cloud Text-to-Speech Chirp 3: HD** (`hi-IN-Chirp3-HD-Aoede` for the Zomato sample) | Low-latency speech synthesis without invoking another text LLM. | Another pinned Chirp 3 voice for the target locale |
-| **Text LLM-as-Judge** (Behavioral Fidelity, Faithfulness, Progression, Conciseness, Speakability) | `gemini-3.5-flash`, with `gemini-3.1-pro-preview` for Faithfulness; HIGH thinking | Judges read transcripts + tool traces. Use structured output (JSON schema) + temperature 0. | A pinned 3.5 Flash / 3.1 Pro tier model that passes calibration (§9.8) |
-| **LALM-as-Judge** (Speech Fidelity, User Speech Fidelity, Transcription Key Entities) | `gemini-3.5-flash` with audio input; HIGH thinking | The metrics in the bench that must *listen*. Gemini multimodal models accept WAV audio parts natively on Vertex. | `gemini-3.1-pro-preview` after audio-judge calibration |
+| **Text LLM-as-Judge** (Behavioral Fidelity, Faithfulness, Progression, Conciseness, Speakability) | `gemini-3.7-flash` (all text judges, Faithfulness included); HIGH thinking | Judges read transcripts + tool traces. Use structured output (JSON schema) + temperature 0. | A pinned text model that passes calibration (§9.8) |
+| **LALM-as-Judge** (Speech Fidelity, User Speech Fidelity, Transcription Key Entities) | `gemini-3.7-flash` with audio input; HIGH thinking | The metrics in the bench that must *listen*. Gemini multimodal models accept WAV audio parts natively on Vertex. | A pinned successor model after audio-judge calibration |
 | **Reference STT** (diagnostic WER, independent transcript cross-check) | **Cloud Speech-to-Text v2 — Chirp 3 / latest Chirp** | Independent ASR of the agent's audio channel; used for diagnostics only, never as ground truth for fidelity (that's the LALM judge's job). | Chirp 2 |
-| **Scenario generation backbone** | `gemini-3.5-flash` (drafting) + `gemini-3.1-pro-preview` (review/stress), HIGH thinking | SyGra-style joint generation of goals + DBs + ground truth (§6). | — |
-| **Frontier stress-test models** | `gemini-3.1-pro-preview`, HIGH thinking | Confirms each scenario is solvable before it can fail an agent (§6.4). | — |
+| **Scenario generation backbone** | `gemini-3.7-flash` (drafting, review, and stress), HIGH thinking | SyGra-style joint generation of goals + DBs + ground truth (§6). | — |
+| **Frontier stress-test models** | `gemini-3.7-flash`, HIGH thinking | Confirms each scenario is solvable before it can fail an agent (§6.4). | — |
 
 ### TTS decision rule
 

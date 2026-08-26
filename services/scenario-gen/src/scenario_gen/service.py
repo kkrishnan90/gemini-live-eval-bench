@@ -32,12 +32,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--entity-stress", type=float, default=0.5, help="Difficulty dial 0..1.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--brain-model", default=None, help="Override generation model.")
-    parser.add_argument("--review-model", default=None, help="Override Pro-tier model.")
+    parser.add_argument("--review-model", default=None, help="Override review/stress model.")
     parser.add_argument(
         "--stress-model",
         action="append",
         default=None,
-        help="Stress-test model (repeatable); default gemini-3.1-pro-preview.",
+        help="Stress-test model (repeatable); default gemini-3.7-flash.",
     )
     return parser
 
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         brain_model=args.brain_model,
         review_model=args.review_model,
-        stress_models=args.stress_model or ["gemini-3.1-pro-preview"],
+        stress_models=args.stress_model or ["gemini-3.7-flash"],
         output_dir=args.out,
     )
     client = _make_client()

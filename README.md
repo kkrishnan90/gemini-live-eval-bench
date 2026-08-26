@@ -243,8 +243,8 @@ across runs.
 | Purpose | Model |
 |---|---|
 | Agent under evaluation | `gemini-live-2.5-flash-native-audio` (Vertex, `us-central1`) |
-| Simulator brain and Flash judges | `gemini-3.5-flash`, `thinking_level=HIGH` |
-| Pro judges, scenario review and stress | `gemini-3.1-pro-preview`, `thinking_level=HIGH` |
+| Simulator brain and all text judges | `gemini-3.7-flash`, `thinking_level=HIGH` |
+| Scenario generation, review and stress | `gemini-3.7-flash`, `thinking_level=HIGH` |
 | Simulated caller speech | Cloud TTS `hi-IN-Chirp3-HD-Aoede` |
 
 Text models use the Vertex **global** endpoint; the Live native-audio session uses

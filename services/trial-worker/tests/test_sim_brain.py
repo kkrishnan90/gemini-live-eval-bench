@@ -131,7 +131,7 @@ def make_brain(responses: list[FakeResponse], scenario: Scenario, persona: Perso
 
 def test_model_id_recorded(scenario: Scenario, persona: Persona) -> None:
     brain, _ = make_brain([], scenario, persona)
-    assert brain.model_id == "gemini-3.5-flash"
+    assert brain.model_id == "gemini-3.7-flash"
     brain2, _ = make_brain([], scenario, persona, model_id="some-other-model")
     assert brain2.model_id == "some-other-model"
 
@@ -222,7 +222,7 @@ async def test_text_response(scenario: Scenario, persona: Persona) -> None:
     decls = config.tools[0].function_declarations
     assert [d.name for d in decls] == ["end_call"]
     assert config.temperature == 0.7
-    assert config.thinking_config.thinking_level.value == "LOW"
+    assert config.thinking_config.thinking_level.value == "HIGH"
 
 
 async def test_character_by_character_entity_is_tts_safe(
@@ -546,7 +546,9 @@ def test_system_prompt_affective_directives(scenario: Scenario, persona: Persona
     assert "thankful" in prompt_rel
 
 
-def test_system_prompt_pragmatics_and_rambling_anchors(scenario: Scenario, persona: Persona) -> None:
+def test_system_prompt_pragmatics_and_rambling_anchors(
+    scenario: Scenario, persona: Persona
+) -> None:
     brain, _ = make_brain([], scenario, persona)
     prompt = brain.system_prompt()
 
@@ -556,7 +558,9 @@ def test_system_prompt_pragmatics_and_rambling_anchors(scenario: Scenario, perso
     assert "Conversational cadence" in prompt
 
 
-async def test_brain_dynamic_affective_state_transition(scenario: Scenario, persona: Persona) -> None:
+async def test_brain_dynamic_affective_state_transition(
+    scenario: Scenario, persona: Persona
+) -> None:
     from trial_worker.simulator.state import AffectiveState
 
     brain, client = make_brain([text_response("Hello")], scenario, persona)
@@ -567,7 +571,8 @@ async def test_brain_dynamic_affective_state_transition(scenario: Scenario, pers
     assert "FRUSTRATED" in brain.system_prompt()
 
     # Pass in next_utterance
-    turn = await brain.next_utterance("Can I have your name?", affective_state=AffectiveState(confusion=0.85))
+    turn = await brain.next_utterance(
+        "Can I have your name?", affective_state=AffectiveState(confusion=0.85)
+    )
     assert turn.text == "Hello"
     assert "CONFUSED" in brain.system_prompt()
-

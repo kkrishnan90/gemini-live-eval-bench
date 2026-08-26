@@ -20,7 +20,7 @@ guarded to whole-call mode only; google-genai guarded behind the LLM gate).
 Usage::
 
     python scripts/abx_study.py artifacts/real artifacts/synthetic \\
-        --out abx_study.csv [--seed 0] [--judge-model gemini-3.5-flash]
+        --out abx_study.csv [--seed 0] [--judge-model gemini-3.7-flash]
 
     python scripts/abx_study.py artifacts/real artifacts/synthetic \\
         --mode whole_call --out wc_study.csv --out-dir wc_wavs/
@@ -329,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("synthetic_dir", help="directory of synthetic wav snippets")
     parser.add_argument("--out", default="abx_study.csv", help="study sheet path")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--judge-model", default="gemini-3.5-flash")
+    parser.add_argument("--judge-model", default="gemini-3.7-flash")
     parser.add_argument(
         "--mode",
         choices=["snippet", "whole_call"],

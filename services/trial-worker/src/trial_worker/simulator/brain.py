@@ -27,9 +27,10 @@ from typing import Any
 
 from eval_schemas.scenario import DecisionNode, EntitySpec, Persona, Scenario
 from google.genai import types
+
 from trial_worker.simulator.state import AffectiveState
 
-DEFAULT_BRAIN_MODEL = "gemini-3.5-flash"
+DEFAULT_BRAIN_MODEL = "gemini-3.7-flash"
 DEFAULT_TEMPERATURE = 0.7
 
 END_CALL_REASONS = (
@@ -204,6 +205,7 @@ def _emotional_state_section(affective_state: AffectiveState) -> str:
             "You are calm, attentive, and cooperative. Speak in a balanced conversational tone, "
             "responding clearly and helpfully to the agent."
         )
+
 
 _STRUGGLE_MODE_SECTION = (
     "## Struggling through a bad line\n"
@@ -440,9 +442,7 @@ class SimulatorBrain:
 
     def system_prompt(self, affective_state: AffectiveState | None = None) -> str:
         s = self._scenario
-        current_affective = (
-            affective_state if affective_state is not None else self.affective_state
-        )
+        current_affective = affective_state if affective_state is not None else self.affective_state
         sections: list[str] = [
             "You are simulating a human CUSTOMER on a phone call with a customer-service "
             "voice agent. You are the USER, never the agent. Speak naturally, in short "
@@ -529,7 +529,7 @@ class SimulatorBrain:
                 tools=[types.Tool(function_declarations=[END_CALL_DECLARATION])],
                 temperature=self._temperature,
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.LOW,
+                    thinking_level=types.ThinkingLevel.HIGH,
                 ),
             ),
         )

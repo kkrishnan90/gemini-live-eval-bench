@@ -779,6 +779,23 @@ describe('Transport — originMs offset correction (Task 6)', () => {
     transport.dispose()
   })
 
+  it('positionMs never runs backwards during the 50 ms scheduling pre-roll', () => {
+    const { ctx } = makeMockCtx()
+    vi.stubGlobal('AudioContext', vi.fn(() => ctx))
+
+    const mixBuffer = fakeBuffer(10)
+    const transport = new Transport(null, null, 10_000, { mixBuffer })
+    // play() schedules sources at ctx.currentTime + 0.05; ctx.currentTime has
+    // NOT advanced yet, so the raw elapsed term is −50 ms. positionMs must
+    // clamp at the seek position — pause() right after play(2000) used to
+    // rewind the playhead to 1950 ms (and play(0) → pause() to −50 ms).
+    transport.play(2000)
+    expect(transport.positionMs()).toBe(2000)
+    transport.pause()
+    expect(transport.positionMs()).toBe(2000)
+    transport.dispose()
+  })
+
   it('originMs=0 (legacy): mix path is unchanged — start(t0, fromBusMs/1000)', () => {
     const { ctx, createdSources } = makeMockCtx()
     vi.stubGlobal('AudioContext', vi.fn(() => ctx))

@@ -1207,6 +1207,24 @@ class TrialWorker:
                             if not speak_task.done():
                                 # Step 2: onset reached — run the double-talk
                                 # window from NOW (i.e. from actual speech onset).
+                                # Commit provenance for the drilldown classifier:
+                                # a subsequent server_yield cut within the
+                                # double-talk window is a genuine caller
+                                # barge-in, not a spontaneous model yield. The
+                                # native path emits the same event at onset
+                                # commit (see generate_and_play above).
+                                if tap.is_playing:
+                                    tee.emit(
+                                        "simulator_barge_in_trigger",
+                                        clock.now_ms(),
+                                        params={"backend": "tts_legacy"},
+                                    )
+                                else:
+                                    tee.emit(
+                                        "simulator_barge_in_missed",
+                                        clock.now_ms(),
+                                        params={"backend": "tts_legacy"},
+                                    )
                                 waiter = asyncio.ensure_future(tee.wait_agent_speech_end())
                                 try:
                                     await _race_clock(clock, waiter, BARGE_IN_MAX_OVERLAP_MS)

@@ -251,7 +251,15 @@ async def recompute_thresholds(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     trial_rows = await api_store.list_trials(run_id)
-    scored = [t for t in trial_rows if t.get("scores") is not None]
+    # failed_infra is run health, never quality evidence (§10): exclude it
+    # from the per-trial pass records exactly as passes_by_scenario does for
+    # the aggregates, so drill-down rows and cell denominators agree.
+    scored = [
+        t
+        for t in trial_rows
+        if t.get("scores") is not None
+        and str(getattr(t.get("state"), "value", t.get("state"))) != "failed_infra"
+    ]
     per_trial = recompute(scored, tset)
     try:
         expected_series_key = verified_run_series_key(run)

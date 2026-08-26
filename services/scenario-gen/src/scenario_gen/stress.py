@@ -1,6 +1,6 @@
 """Task 8.7 — pipeline stage 8: frontier stress test (text-only solve).
 
-A Pro-tier model solves each scenario over text with the REAL mock executor
+A stress-test text model solves each scenario over text with the REAL mock executor
 (audio bypassed): the system prompt casts it as the agent, tools are rendered
 as JSON, and each step it emits one structured action
 (``{action: call|respond|done, tool, args_json, message}``). Tool calls

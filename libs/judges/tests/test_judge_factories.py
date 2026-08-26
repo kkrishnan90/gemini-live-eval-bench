@@ -184,7 +184,7 @@ class TestFaithfulness:
         # S2S mishearing rule is baked into the pinned prompt.
         assert "Mishearing counts" in client.calls[0].config.system_instruction
 
-    def test_defaults_to_pro_tier(self):
+    def test_defaults_to_pinned_faithfulness_model(self):
         assert J.faithfulness_spec().model_id == J.DEFAULT_FAITHFULNESS_MODEL
 
     def test_rubric_matches_paper_severity_mapping(self):

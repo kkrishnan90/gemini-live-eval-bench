@@ -21,7 +21,7 @@ async def test_generate_json_retries_timeout_then_succeeds():
 
     result = await generate_json(
         client,
-        model="gemini-3.5-flash",
+        model="gemini-3.7-flash",
         system="test",
         user="test",
         schema=SCHEMA,
@@ -38,11 +38,11 @@ async def test_generate_json_reports_model_and_budget_after_timeout_exhaustion()
 
     with pytest.raises(
         GenerationError,
-        match=r"gemini-3\.1-pro-preview.*180s.*3 attempts",
+        match=r"gemini-3\.7-flash.*180s.*3 attempts",
     ):
         await generate_json(
             client,
-            model="gemini-3.1-pro-preview",
+            model="gemini-3.7-flash",
             system="test",
             user="test",
             schema=SCHEMA,
@@ -59,7 +59,7 @@ async def test_generate_json_does_not_retry_invalid_json():
     with pytest.raises(GenerationError, match="invalid JSON"):
         await generate_json(
             client,
-            model="gemini-3.5-flash",
+            model="gemini-3.7-flash",
             system="test",
             user="test",
             schema=SCHEMA,

@@ -28,8 +28,24 @@ interface RecomputeResponse {
   cells: CellResult[]
 }
 
-/** Trial ids embed `{run}-{config}-{scenario}-{cond}-t{n}` (orchestrator fanout). */
-export function trialInCell(trialId: string, configId: string, condition: string): boolean {
+/** Trial ids embed `{run}-{config}-{scenario}-{cond}-t{n}` (orchestrator fanout).
+ *
+ * With `ctx` (run id + the record's scenario id) the id is matched EXACTLY
+ * against the orchestrator format, so a config id that happens to be a
+ * suffix of another config id — or to appear inside the run id — can never
+ * pull another cell's trials into the drill-down. Without `ctx` the legacy
+ * substring heuristic applies (kept for callers that lack the scenario id).
+ */
+export function trialInCell(
+  trialId: string,
+  configId: string,
+  condition: string,
+  ctx?: { runId: string; scenarioId: string },
+): boolean {
+  if (ctx) {
+    const prefix = `${ctx.runId}-${configId}-${ctx.scenarioId}-${condition}-t`
+    return trialId.startsWith(prefix) && /^\d+$/.test(trialId.slice(prefix.length))
+  }
   return trialId.includes(`-${configId}-`) && new RegExp(`-${condition}-t\\d+$`).test(trialId)
 }
 
@@ -430,9 +446,14 @@ export function ResultsScreen() {
   const drillRecords = useMemo(() => {
     if (!drillCell || !perTrial.data) return []
     return perTrial.data.per_trial.filter((r) =>
-      trialInCell(r.trial_id, drillCell.config, drillCell.condition),
+      runId
+        ? trialInCell(r.trial_id, drillCell.config, drillCell.condition, {
+            runId,
+            scenarioId: r.scenario_id,
+          })
+        : trialInCell(r.trial_id, drillCell.config, drillCell.condition),
     )
-  }, [drillCell, perTrial.data])
+  }, [drillCell, perTrial.data, runId])
 
   const openDrill = (cell: CellResult) =>
     setDrillCell({ config: cell.agent_config_id, condition: cell.condition })

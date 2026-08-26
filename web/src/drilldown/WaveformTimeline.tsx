@@ -77,8 +77,16 @@ interface Props {
   dark: boolean
 }
 
-/** Max-abs peaks for a ms range of an AudioBuffer, one value per pixel bucket. */
-function peaksForRange(
+/** Max-abs peaks for a ms range of an AudioBuffer, one value per pixel bucket.
+ *
+ * The requested range keeps its OWN time scale even when it extends past the
+ * end of the buffer: samples beyond the WAV read as silence (zero peaks).
+ * Clamping the span to the buffer end (the old behavior) compressed the whole
+ * WAV into the requested pixel width — a v2 agent.wav (origin-shifted, shorter
+ * than the bus timeline) painted time-stretched and desynced from the audio.
+ *
+ * Exported so unit tests can pin the time-scale contract without a canvas. */
+export function peaksForRange(
   buffer: AudioBuffer,
   startMs: number,
   endMs: number,
@@ -86,12 +94,14 @@ function peaksForRange(
 ): Float32Array {
   const data = buffer.getChannelData(0)
   const s0 = Math.max(0, Math.floor((startMs / 1000) * buffer.sampleRate))
-  const s1 = Math.min(data.length, Math.ceil((endMs / 1000) * buffer.sampleRate))
+  const s1 = Math.ceil((endMs / 1000) * buffer.sampleRate)
   const out = new Float32Array(buckets)
   const span = Math.max(1, s1 - s0)
   for (let b = 0; b < buckets; b++) {
     const from = s0 + Math.floor((b / buckets) * span)
-    const to = s0 + Math.floor(((b + 1) / buckets) * span)
+    // Reads past the buffer are silence; cap the scan at the data length so
+    // long silent tails cost nothing.
+    const to = Math.min(data.length, s0 + Math.floor(((b + 1) / buckets) * span))
     let peak = 0
     for (let i = from; i < to; i += 4) {
       const v = Math.abs(data[i] ?? 0)

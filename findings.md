@@ -38,6 +38,11 @@
 - Multi-goal caller fidelity also needs explicit completion-state rules: treat agent commitments as fulfilled, never request them again, and close only after every goal has been verbally addressed. Temperature 0.0 plus these rules reduced the retained run to one valid regeneration (20%).
 - Final backend evidence is `run-zomato-e2e-v031`: all five conditions scored, no infrastructure failures, 50 complete GCS artifacts, and zero Cloud Run error logs.
 
+## Model migration (this change, supersedes the 2026-07-14 pin notes above)
+- All Gemini TEXT model usage (simulator brain, all 8 judges incl. Faithfulness, scenario generation/review/stress, scripts) now pins `gemini-3.7-flash` with `thinking_level=HIGH` — including the simulator brain, which previously ran LOW thinking.
+- The historical notes above about `gemini-3.5-flash`/`gemini-3.1-pro-preview` describe past verified runs and are retained as history; they are no longer the active defaults.
+- Unchanged: `gemini-live-2.5-flash-native-audio` (Live agent + live-native simulator backend), `gemini-2.5-flash-tts` / Chirp 3 HD (TTS). The Live model still rejects `thinking_config` (config_builder guardrail stays).
+
 ## Environment notes
 - AUTH UNBLOCKED 2026-07-14: `superuser-svc-act@account-pocs.iam.gserviceaccount.com` credentialed; GOOGLE_CLOUD_PROJECT=account-pocs; env GOOGLE_CLOUD_LOCATION=global → OVERRIDE to us-central1 for Live API calls.
 - terraform apply still deliberately deferred to Phase 12 (no cloud resources needed locally; avoids idle Cloud SQL cost).

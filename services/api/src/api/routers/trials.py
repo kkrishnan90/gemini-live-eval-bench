@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
-from fastapi import APIRouter, HTTPException, Request
 
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
 from ..models import ArtifactLinksResponse, TrialDetail
 from ..storage import FakeGcsLinker, GcsStorageLinker, link_artifacts
 
@@ -22,14 +23,18 @@ class RecordTrialRequest(BaseModel):
 
 
 @router.put("/{trial_id}/record", status_code=200)
-async def record_trial(
-    request: Request, trial_id: str, body: RecordTrialRequest
-) -> dict[str, Any]:
+async def record_trial(request: Request, trial_id: str, body: RecordTrialRequest) -> dict[str, Any]:
     import sqlalchemy as sa
-    from orchestrator.db import trials, TrialState, _now
+    from orchestrator.db import TrialState, _now, trials
 
     store = request.app.state.store
-    target_state = TrialState(body.state)
+    try:
+        target_state = TrialState(body.state)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=(f"invalid trial state {body.state!r} (known: {[s.value for s in TrialState]})"),
+        ) from exc
     values = {
         "state": target_state,
         "updated_at": _now(),

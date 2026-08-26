@@ -18,7 +18,7 @@ import os
 import sys
 from typing import NoReturn
 
-MODEL = os.environ.get("CHECK_MODEL", "gemini-3.5-flash")
+MODEL = os.environ.get("CHECK_MODEL", "gemini-3.7-flash")
 
 
 def fail(msg: str, code: int = 1) -> NoReturn:

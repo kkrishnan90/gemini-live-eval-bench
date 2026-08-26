@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class GenClients:
-    """Injected google-genai clients: brain (generation) + review (Pro tier)."""
+    """Injected google-genai clients: brain (generation) + review (review/stress)."""
 
     brain: Any
     review: Any = None

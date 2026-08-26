@@ -20,10 +20,10 @@ from typing import Any
 
 from google.genai import types
 
-#: Brain/generation default (live-verified on account-pocs; findings.md).
-DEFAULT_BRAIN_MODEL = "gemini-3.5-flash"
+#: Brain/generation default (HIGH thinking; see findings.md model migration).
+DEFAULT_BRAIN_MODEL = "gemini-3.7-flash"
 #: Consistency/adversarial passes + stress-test default.
-DEFAULT_REVIEW_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_REVIEW_MODEL = "gemini-3.7-flash"
 
 LLM_TIMEOUT_S = 180.0
 LLM_MAX_ATTEMPTS = 3

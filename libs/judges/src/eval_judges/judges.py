@@ -5,9 +5,9 @@ Each factory returns a typed wrapper around a pinned :class:`JudgeSpec`
 parse the structured verdict into an output dataclass and keep the raw
 :class:`JudgeResult` attached for audit.
 
-Model defaults: ``gemini-3.5-flash`` (live-verified against account-pocs,
-findings.md) for everything except Faithfulness, which defaults to the
-Pro tier per §9.2 ("highest-stakes judge in the bench"). All overridable.
+Model defaults: ``gemini-3.7-flash`` with HIGH thinking for every judge,
+including Faithfulness (§9.2, "highest-stakes judge in the bench" — same
+model, still overridable per judge). All overridable.
 
 Prompts live in ``eval_judges/prompts/*.md`` inside the package so they ship
 with the wheel; schemas use ``propertyOrdering`` so the model emits the
@@ -24,10 +24,10 @@ from eval_judges.core import Judge, JudgeParseError, JudgeResult, JudgeSpec
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
-DEFAULT_JUDGE_MODEL = "gemini-3.5-flash"
-#: Pro tier for the highest-stakes judge (§9.2), live-verified with HIGH
-#: thinking on the GLOBAL Vertex endpoint (account-pocs, 2026-07-14).
-DEFAULT_FAITHFULNESS_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_JUDGE_MODEL = "gemini-3.7-flash"
+#: Faithfulness (§9.2, highest-stakes judge) now shares the same pinned
+#: text model; keep it separately overridable for calibration experiments.
+DEFAULT_FAITHFULNESS_MODEL = "gemini-3.7-flash"
 
 #: The five §8 corruption types, verbatim in spirit — rendered into the
 #: Behavioral Fidelity prompt (and reusable by calibration tooling).

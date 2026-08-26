@@ -22,7 +22,7 @@ def make_spec(tmp_path, prompt: str = "Goal: {goal}\nTrace: {trace}\n") -> Judge
     prompt_file.write_text(prompt, encoding="utf-8")
     return JudgeSpec(
         name="test_judge",
-        model_id="gemini-3.5-flash",
+        model_id="gemini-3.7-flash",
         prompt_file=prompt_file,
         response_schema={
             "type": "object",
@@ -79,7 +79,7 @@ class TestJudgeRun:
 
         assert result.parsed == {"analysis": "fine", "rating": 3}
         assert result.rationale_first is True
-        assert result.model_id == "gemini-3.5-flash"
+        assert result.model_id == "gemini-3.7-flash"
         assert result.prompt_hash == make_spec(tmp_path).prompt_hash
         assert result.usage["total_token_count"] == 150
 

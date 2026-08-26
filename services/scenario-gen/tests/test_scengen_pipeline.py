@@ -276,8 +276,8 @@ async def test_model_routing_brain_vs_review(fake_client, telco_use_case, config
         system = call.config.system_instruction or ""
         marker = system.split("\n", 1)[0]
         by_marker.setdefault(marker, set()).add(call.model)
-    assert by_marker[JOINTGEN_STAGE_MARKER] == {"gemini-3.5-flash"}  # brain default
-    assert by_marker[ADVERSARIAL_STAGE_MARKER] == {"gemini-3.1-pro-preview"}
+    assert by_marker[JOINTGEN_STAGE_MARKER] == {"gemini-3.7-flash"}  # brain default
+    assert by_marker[ADVERSARIAL_STAGE_MARKER] == {"gemini-3.7-flash"}
     assert by_marker[STRESS_STAGE_MARKER] == {"fake-pro"}  # config override
 
 

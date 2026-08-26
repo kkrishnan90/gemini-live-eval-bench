@@ -14,7 +14,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { hatchExtent, starvedExtents, unconfirmedExtents, WaveformTimeline } from './WaveformTimeline'
+import { hatchExtent, peaksForRange, starvedExtents, unconfirmedExtents, WaveformTimeline } from './WaveformTimeline'
 import type { AgentSegment, Interruption, TimelineModel } from '../lib/timeline'
 
 /** Build a minimal interrupted AgentSegment for test use. */
@@ -356,3 +356,39 @@ describe('WaveformTimeline — uplink_delivery_unconfirmed tooltip buttons on us
     expect(screen.queryByRole('button', { name: /unconfirmed delivery/i })).toBeNull()
   })
 })
+
+// ---------------------------------------------------------------------------
+// peaksForRange — time-scale contract for buffers shorter than the bus range
+// ---------------------------------------------------------------------------
+
+describe('peaksForRange — buffer shorter than the requested range', () => {
+  /** Fake mono AudioBuffer: 1 kHz sample rate, given samples. */
+  function fakeAudioBuffer(samples: number[]): AudioBuffer {
+    const data = new Float32Array(samples)
+    return {
+      sampleRate: 1000,
+      duration: samples.length / 1000,
+      getChannelData: () => data,
+    } as unknown as AudioBuffer
+  }
+
+  it('keeps the range time scale: content stays in the first half, tail reads silent', () => {
+    // 1000 samples (1 s) of full-scale signal, but the requested range is
+    // 2000 ms (the bus timeline). With 20 buckets each bucket covers 100 ms:
+    // buckets 0-9 cover the WAV, buckets 10-19 are past the end (silence).
+    // The OLD clamped-span behavior stretched the 1 s WAV across all 20
+    // buckets — painting the waveform at 2x slow motion vs the audio.
+    const buf = fakeAudioBuffer(new Array<number>(1000).fill(1))
+    const peaks = peaksForRange(buf, 0, 2000, 20)
+    for (let b = 0; b < 10; b++) expect(peaks[b], 'bucket ' + b).toBe(1)
+    for (let b = 10; b < 20; b++) expect(peaks[b], 'bucket ' + b).toBe(0)
+  })
+
+  it('is unchanged when the range matches the buffer exactly', () => {
+    const buf = fakeAudioBuffer([...new Array<number>(500).fill(1), ...new Array<number>(500).fill(0)])
+    const peaks = peaksForRange(buf, 0, 1000, 10)
+    for (let b = 0; b < 5; b++) expect(peaks[b]).toBe(1)
+    for (let b = 5; b < 10; b++) expect(peaks[b]).toBe(0)
+  })
+})
+

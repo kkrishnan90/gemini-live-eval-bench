@@ -99,9 +99,16 @@ export class Transport {
   /** Current playhead position in bus ms. */
   positionMs(): number {
     if (!this._playing || !this.ctx) return this.startedAtBusMs
+    // startedAtCtxTime is the SCHEDULED start (ctx.currentTime + 50 ms pre-roll
+    // at play()). During that pre-roll the elapsed term is negative; clamp to
+    // the seek position so pause()/seek() right after play() can never walk
+    // the playhead backwards (play(0) → pause() used to yield −50 ms).
     return Math.min(
       this.durationMs,
-      this.startedAtBusMs + (this.ctx.currentTime - this.startedAtCtxTime) * 1000,
+      Math.max(
+        this.startedAtBusMs,
+        this.startedAtBusMs + (this.ctx.currentTime - this.startedAtCtxTime) * 1000,
+      ),
     )
   }
 

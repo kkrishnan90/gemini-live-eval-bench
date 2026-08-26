@@ -259,6 +259,24 @@ describe('trialInCell — trial ids link numbers to their trials (10.8)', () => 
     expect(trialInCell(id, 'abstracted-v2', 'noise-cafe')).toBe(true)
     expect(trialInCell(id, 'abstracted-v2', 'clean')).toBe(false)
   })
+
+  it('never attributes a trial to a config whose id is a suffix of the real config', () => {
+    // Config ids are user-chosen: with configs "v1" AND "baseline-v1" in one
+    // run, baseline-v1's trials must not leak into the v1 drill-down cell.
+    const id = 'run-x-baseline-v1-scn-042-clean-t3'
+    const ctx = { runId: 'run-x', scenarioId: 'scn-042' }
+    expect(trialInCell(id, 'baseline-v1', 'clean', ctx)).toBe(true)
+    expect(trialInCell(id, 'v1', 'clean', ctx)).toBe(false)
+  })
+
+  it('never attributes a trial to a config that also appears inside the run id', () => {
+    // run "demo-cfgA-smoke" with configs cfgA and cfgB: cfgB's trial contains
+    // "-cfgA-" via the run id, but belongs to cfgB only.
+    const id = 'demo-cfgA-smoke-cfgB-s1-clean-t0'
+    const ctx = { runId: 'demo-cfgA-smoke', scenarioId: 's1' }
+    expect(trialInCell(id, 'cfgB', 'clean', ctx)).toBe(true)
+    expect(trialInCell(id, 'cfgA', 'clean', ctx)).toBe(false)
+  })
 })
 
 describe('<ResultsScreen /> — model badge (Task 9)', () => {

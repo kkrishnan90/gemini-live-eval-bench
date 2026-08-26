@@ -133,7 +133,7 @@ class GenConfig(StrictModel):
     seed: int = 0
     brain_model: str | None = None  # None -> stage default
     review_model: str | None = None
-    stress_models: list[str] = Field(default_factory=lambda: ["gemini-3.1-pro-preview"])
+    stress_models: list[str] = Field(default_factory=lambda: ["gemini-3.7-flash"])
     ignore_fields: list[str] = Field(default_factory=list)  # hashing ignore patterns
     output_dir: str | None = None  # default persistence sink target
 

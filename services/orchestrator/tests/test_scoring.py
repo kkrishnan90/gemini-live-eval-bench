@@ -34,7 +34,7 @@ class FakeJudge:
             violations=self.violations,
             rationale="auditable fake rationale",
             result=SimpleNamespace(
-                model_id="gemini-3.5-flash",
+                model_id="gemini-3.7-flash",
                 prompt_hash="a" * 64,
                 usage={"total_token_count": 10},
             ),
@@ -128,7 +128,7 @@ async def test_default_score_runner_populates_all_thresholded_metrics(tmp_path):
         }
     ]
     # Existing audit triple untouched.
-    assert faithfulness_audit["model"] == "gemini-3.5-flash"
+    assert faithfulness_audit["model"] == "gemini-3.7-flash"
     assert faithfulness_audit["prompt_hash"] == "a" * 64
     # Other judges keep the plain audit shape (no rating/violations bleed).
     assert set(payload["judges"]["progression"]) == {"model", "prompt_hash", "usage"}

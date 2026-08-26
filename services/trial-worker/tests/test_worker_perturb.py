@@ -309,6 +309,17 @@ async def test_bargein_produces_real_overlap_and_backstop_cut(tmp_path: Path) ->
         f"should be ≈{BARGE_IN_MAX_OVERLAP_MS} ms (±40 ms)"
     )
 
+    # Committed-overlap provenance: the legacy TTS path must record the same
+    # simulator_barge_in_trigger the native path emits, between speech onset
+    # and the cut, so the drill-down can classify a server_yield in the
+    # double-talk window as a caller barge-in instead of a model yield.
+    triggers = [e for e in events if e["type"] == "simulator_barge_in_trigger"]
+    assert triggers, "legacy barge-in emitted no simulator_barge_in_trigger event"
+    assert us["timestamp_ms"] <= triggers[0]["timestamp_ms"] <= cut["timestamp_ms"], (
+        f"trigger at {triggers[0]['timestamp_ms']:.1f} ms must lie between speech "
+        f"onset ({us['timestamp_ms']:.1f}) and the cut ({cut['timestamp_ms']:.1f})"
+    )
+
 
 async def test_barge_in_prob_zero_never_interrupts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

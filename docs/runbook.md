@@ -238,8 +238,8 @@ same normalization boundary.
 | Purpose | Model / service | Reasoning |
 |---|---|---|
 | Live agent under evaluation | `gemini-live-2.5-flash-native-audio` | Native-audio model; unchanged |
-| Simulator brain and Flash judges | `gemini-3.5-flash` | `thinking_level=HIGH` |
-| Pro judges and scenario review/stress | `gemini-3.1-pro-preview` | `thinking_level=HIGH` |
+| Simulator brain and all text judges | `gemini-3.7-flash` | `thinking_level=HIGH` |
+| Scenario generation, review and stress | `gemini-3.7-flash` | `thinking_level=HIGH` |
 | Zomato simulated caller speech | Cloud TTS `hi-IN-Chirp3-HD-Aoede` | Audio synthesis only |
 
 Do not substitute `gemini-2.5-flash` or `gemini-2.5-pro` for any text,

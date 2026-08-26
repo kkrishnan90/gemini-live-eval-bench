@@ -64,6 +64,25 @@ describe('buildTimeline — live-trial-5 bus events → marker positions', () =>
     expect(calls[1]?.busMs).toBeCloseTo(59637.46198300214, 6)
   })
 
+  it("maps session.py's tool_call_cancellation events to tool_cancellation markers", () => {
+    // session.py emits type='tool_call_cancellation' with the cancelled ids
+    // in .payload — the old filter only knew 'tool_cancellation' and silently
+    // dropped every real cancellation from the timeline.
+    const m = buildTimeline(null, [], [
+      {
+        timestamp_ms: 1234,
+        type: 'tool_call_cancellation',
+        turn: 3,
+        payload: { ids: ['fc-1', 'fc-2'] },
+      },
+    ])
+    expect(m.toolMarkers).toHaveLength(1)
+    expect(m.toolMarkers[0]?.kind).toBe('tool_cancellation')
+    expect(m.toolMarkers[0]?.busMs).toBe(1234)
+    expect(m.toolMarkers[0]?.turn).toBe(3)
+    expect(m.toolMarkers[0]?.payload).toEqual({ ids: ['fc-1', 'fc-2'] })
+  })
+
   it('keeps interruption markers even when they precede any agent playout segment', () => {
     // live-trial-5's interrupted events fire during user turn 3, before the
     // final agent segment begins — not attributable to a played turn.
@@ -505,6 +524,82 @@ describe('agent segments — starvation and malformed inputs', () => {
     const model = buildTimeline(null, bus, [])
     expect(model.agentSegments).toHaveLength(1)
   })
+
+  it('consumes the flush marker of a pending-less interrupted so later flushes stay paired', () => {
+    // A flush can cut audio that was buffered but NEVER started playing
+    // (jitter gate still holding): the recorder pins a flush marker for that
+    // interrupted event too (the tap subscribes to every tee interrupted
+    // event), but there is no agent_speech_start, hence no pending segment.
+    // The mapper must still consume flushMarks[0] there — otherwise the
+    // SECOND interrupted event pairs with the FIRST flush position and every
+    // later utterance's audio plays from the wrong wav offset.
+    const manifest: TrialManifest = {
+      channels: {
+        user: { filename: 'user.wav', sample_rate: 16000, duration_ms: 20000, markers: [] },
+        agent: {
+          filename: 'agent.wav',
+          sample_rate: 24000,
+          duration_ms: 20000,
+          // flush 1: pending-less cut pinned at 0 ms; flush 2: real barge-in
+          // pinned at 4200 ms (3000 played + 1200 of decay/rounding tail).
+          markers: [
+            [0, 'flush'],
+            [4200, 'flush'],
+          ],
+        },
+      },
+      events: { filename: 'bus_events.jsonl', count: 0 },
+      bus_time_ms_at_close: 20000,
+    }
+    const bus: BusEvent[] = [
+      // Cut of never-started buffered audio: no agent_speech_start before it.
+      { timestamp_ms: 500, type: 'interrupted', played_ms: 0, unplayed_ms: 800 },
+      { timestamp_ms: 1000, type: 'agent_speech_start', turn_hint: 1 },
+      { timestamp_ms: 4000, type: 'interrupted', played_ms: 3000, unplayed_ms: 2000 },
+      { timestamp_ms: 6000, type: 'agent_speech_start', turn_hint: 2 },
+      { timestamp_ms: 9000, type: 'agent_speech_end', duration_ms: 3000, starved_ms: 0 },
+    ]
+    const model = buildTimeline(manifest, bus, [])
+    expect(model.agentSegments).toHaveLength(2)
+    // Utterance 2 must start at the SECOND flush position (4200), not the
+    // first (0): the pending-less interrupted consumed flushMarks[0].
+    expect(model.agentSegments[1]?.wavStartMs).toBe(4200)
+  })
+
+  it('accounts refilled underruns on an interrupted utterance (WAV holds played + starved)', () => {
+    // An underrun that refilled BEFORE the cut was gap-filled into agent.wav;
+    // the extent and the next utterance's wav offset must include it, exactly
+    // like the agent_speech_end path.
+    const bus: BusEvent[] = [
+      { timestamp_ms: 0, type: 'agent_speech_start', turn_hint: 1 },
+      { timestamp_ms: 1500, type: 'underrun', starved_ms: 500 }, // silence [1000, 1500]
+      { timestamp_ms: 3000, type: 'interrupted', played_ms: 2500, unplayed_ms: 700 },
+      { timestamp_ms: 5000, type: 'agent_speech_start', turn_hint: 2 },
+      { timestamp_ms: 7000, type: 'agent_speech_end', duration_ms: 2000, starved_ms: 0 },
+    ]
+    const model = buildTimeline(null, bus, [])
+    const [cut, next] = model.agentSegments
+    expect(cut?.starvedMs).toBe(500)
+    expect(cut?.starvedSpans).toEqual([{ startMs: 1000, durMs: 500 }])
+    expect(cut?.busEndMs).toBe(3000) // 2500 played + 500 starved
+    // No flush marker in this bundle → cumulative bookkeeping must advance by
+    // played + starved (the WAV contains the gap-filled silence).
+    expect(next?.wavStartMs).toBe(3000)
+  })
+
+  it('subtracts accumulated starvation from the timestamp-derived played fallback', () => {
+    // No played_ms on the interrupted event: the timestamp rides out the
+    // starvation gap, so played = ts - start - starved.
+    const bus: BusEvent[] = [
+      { timestamp_ms: 0, type: 'agent_speech_start' },
+      { timestamp_ms: 1500, type: 'underrun', starved_ms: 500 },
+      { timestamp_ms: 3000, type: 'interrupted' },
+    ]
+    const model = buildTimeline(null, bus, [])
+    expect(model.agentSegments[0]?.durationMs).toBe(2500) // 3000 - 0 - 500 starved
+    expect(model.agentSegments[0]?.busEndMs).toBe(3000) // played + starved rides to the cut stamp
+    expect(model.agentSegments[0]?.starvedMs).toBe(500)
+  })
 })
 
 describe('normalizeUtterance', () => {
@@ -650,6 +745,51 @@ describe('interruption classification from cause field', () => {
     )
     expect(t.interruptions[0]?.kind).toBe('caller_bargein')
     expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('finds the barge-in trigger on the BUS stream (where the worker actually emits it)', () => {
+    // worker.py emits simulator_barge_in_trigger via the tee sink →
+    // recorder.events → bus_events.jsonl. A server_yield cut inside the
+    // 2000 ms window after a BUS-stream trigger is a caller barge-in, not
+    // a spontaneous model yield.
+    const t = buildTimeline(
+      null,
+      [
+        { timestamp_ms: 4500, type: 'simulator_barge_in_trigger' },
+        {
+          timestamp_ms: 5000,
+          type: 'interrupted',
+          cause: 'server_yield',
+          played_ms: 800,
+          unplayed_ms: 400,
+        },
+      ],
+      [],
+    )
+    expect(t.interruptions).toHaveLength(1)
+    expect(t.interruptions[0]?.kind).toBe('caller_bargein')
+    expect(t.interruptions[0]?.provenance).toBe('cause')
+  })
+
+  it('ignores a bus trigger outside the 2000 ms lookback (or after the cut)', () => {
+    const before = buildTimeline(
+      null,
+      [
+        { timestamp_ms: 2500, type: 'simulator_barge_in_trigger' }, // 2500 ms before — too old
+        { timestamp_ms: 5000, type: 'interrupted', cause: 'server_yield' },
+      ],
+      [],
+    )
+    expect(before.interruptions[0]?.kind).toBe('model_yield')
+    const after = buildTimeline(
+      null,
+      [
+        { timestamp_ms: 5000, type: 'interrupted', cause: 'server_yield' },
+        { timestamp_ms: 5200, type: 'simulator_barge_in_trigger' }, // after the cut
+      ],
+      [],
+    )
+    expect(after.interruptions[0]?.kind).toBe('model_yield')
   })
 
   it('classifies bench causes as bench_cut', () => {

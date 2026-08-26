@@ -300,15 +300,29 @@ function agentSegments(bus: BusEvent[], manifest: TrialManifest | null): AgentSe
         num(e.duration_ms) ?? Math.max(0, e.timestamp_ms - pending.busStartMs - starvedMs)
       close(durationMs, starvedMs, pendingStarvedSpans)
       pendingStarvedSpans = []
-    } else if (e.type === 'interrupted' && pending) {
+    } else if (e.type === 'interrupted') {
       // Barge-in: playout was cut after played_ms; there will be no
       // agent_speech_end for this utterance. Only played_ms of audio reached
-      // the caller (and the WAV). Interrupted segments carry no starvation.
-      const playedMs = num(e.played_ms) ?? Math.max(0, e.timestamp_ms - pending.busStartMs)
-      close(playedMs, 0, [])
+      // the caller. Underruns that REFILLED before the cut were gap-filled
+      // into agent.wav (each recorded underrun event implies a refill), so
+      // the WAV holds played + Σstarved content — account for both, exactly
+      // as the agent_speech_end path does. The interrupted event itself
+      // carries no starved_ms; the accumulated underrun spans are the truth.
+      if (pending) {
+        const starvedMs = pendingStarvedSpans.reduce((s, sp) => s + sp.durMs, 0)
+        // played_ms from the event is already starvation-free (playout-time
+        // accounting); the timestamp-derived fallback must subtract the gaps.
+        const playedMs =
+          num(e.played_ms) ?? Math.max(0, e.timestamp_ms - pending.busStartMs - starvedMs)
+        close(playedMs, starvedMs, pendingStarvedSpans)
+      }
       pendingStarvedSpans = []
-      // The recorder pinned the wav position at this flush — authoritative
-      // over cumulative bookkeeping when present.
+      // The recorder pins ONE flush marker per interrupted event (the tap
+      // subscribes to the tee), INCLUDING flushes of audio that was buffered
+      // but never started playing (no agent_speech_start → no pending here).
+      // Consume the mark unconditionally so later flush marks stay paired
+      // with their own interrupted events; it is authoritative over
+      // cumulative bookkeeping when present.
       const mark = flushMarks[flushesSeen++]
       if (mark !== undefined) wavCursor = mark
     }
@@ -342,7 +356,9 @@ const INTERRUPT_ATTACH_TOLERANCE_MS = 250
 const INTERRUPT_DEDUPE_WINDOW_MS = 1000
 
 /** How far before a bus `interrupted` event (in bus time) we look for a
- *  `simulator_barge_in_trigger` audit event to confirm the cause. */
+ *  `simulator_barge_in_trigger` event to confirm the cause. The worker emits
+ *  the trigger through the tee sink onto the BUS stream (bus_events.jsonl);
+ *  we also accept it from the audit stream for hand-written legacy bundles. */
 const BARGE_IN_TRIGGER_LOOKBACK_MS = 2000
 
 function attachInterruptions(
@@ -359,6 +375,12 @@ function attachInterruptions(
   // barge-ins.  bench_cut and other cause-provenance markers DO emit genuinely
   // independent audit notices, so those are NOT deduped here.
   const serverYieldBusMs = new Set<number>()
+  // Committed barge-in evidence. The worker emits simulator_barge_in_trigger
+  // on the BUS stream (tee → recorder.events → bus_events.jsonl); accept the
+  // audit stream too so hand-written fixtures keep working.
+  const bargeInTriggerMs = [...bus, ...audit]
+    .filter((e) => e.type === 'simulator_barge_in_trigger')
+    .map((e) => e.timestamp_ms)
 
   // (a) bus `interrupted` = playout cuts. Classification depends on the
   //     Task-1 `cause` field when present (provenance:'cause'); legacy bundles
@@ -399,11 +421,8 @@ function attachInterruptions(
         // server_yield = model self-interrupted. Classify as caller_bargein iff
         // a committed simulator barge-in trigger exists within the lookback
         // window (the trigger is what actually caused the model to yield).
-        const hasCommittedBargeIn = audit.some(
-          (a) =>
-            a.type === 'simulator_barge_in_trigger' &&
-            a.timestamp_ms <= busMs &&
-            busMs - a.timestamp_ms <= BARGE_IN_TRIGGER_LOOKBACK_MS,
+        const hasCommittedBargeIn = bargeInTriggerMs.some(
+          (t) => t <= busMs && busMs - t <= BARGE_IN_TRIGGER_LOOKBACK_MS,
         )
         kind = hasCommittedBargeIn ? 'caller_bargein' : 'model_yield'
         // Record this timestamp so the audit pass can skip the co-emitted notice.
@@ -478,16 +497,19 @@ function attachInterruptions(
 }
 
 function toolMarkers(audit: BusEvent[]): ToolMarker[] {
-  const kinds = new Set(['tool_call', 'tool_response', 'tool_cancellation'])
+  // session.py emits Live API cancellations as 'tool_call_cancellation'
+  // (with the cancelled ids in .payload); accept the short historical name
+  // too. Both normalize to the 'tool_cancellation' marker kind.
+  const kinds = new Set(['tool_call', 'tool_response', 'tool_cancellation', 'tool_call_cancellation'])
   return audit
     .filter((e) => kinds.has(e.type))
     .map((e) => ({
       busMs: e.timestamp_ms,
-      kind: e.type as ToolMarker['kind'],
+      kind: (e.type === 'tool_call_cancellation' ? 'tool_cancellation' : e.type) as ToolMarker['kind'],
       name: typeof e.tool_name === 'string' ? e.tool_name : '(unknown tool)',
       callId: typeof e.tool_call_id === 'string' ? e.tool_call_id : null,
       turn: num(e.turn),
-      payload: (e.arguments ?? e.response ?? {}) as Record<string, unknown>,
+      payload: (e.arguments ?? e.response ?? e.payload ?? {}) as Record<string, unknown>,
     }))
 }
 
